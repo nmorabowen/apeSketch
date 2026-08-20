@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import json
+import math
 from pathlib import Path
 from typing import Any
 
@@ -469,6 +470,69 @@ class Document:
         )
 
     @staticmethod
+    def _width_at_pressure(base: float, pressure: float, kind: str, tip: str) -> float:
+        """Match client-side widthAtPressure in board.js."""
+        p = max(0.0, min(1.0, pressure))
+        if kind == "fountain":
+            return base * (0.45 + p * 1.8)
+        if kind == "chalk":
+            return base * (0.55 + p * 1.05)
+        if tip == "square":
+            return base * (0.4 + p * 1.2)
+        if tip == "chisel":
+            return base * (0.5 + p * 1.0)
+        return base * (0.35 + p * 1.3)
+
+    @staticmethod
+    def _append_stroke_svg(parts: list[str], sid: str, stroke: Stroke) -> None:
+        points = stroke.points
+        if len(points) < 2:
+            return
+        kind = stroke.style.kind
+        tip = stroke.style.tip if stroke.style.tip in {"round", "square", "chisel"} else "round"
+        color = stroke.style.color
+        base = stroke.style.width
+        linecap = "butt" if tip == "chisel" else ("square" if tip == "square" else "round")
+        linejoin = "miter" if tip == "square" else "round"
+        opacity = "0.7" if kind == "chalk" else "1"
+
+        if tip == "chisel":
+            for i in range(1, len(points)):
+                a = points[i - 1]
+                b = points[i]
+                dx = b.x - a.x
+                dy = b.y - a.y
+                length = math.hypot(dx, dy) or 1.0
+                seg_p = (a.pressure + b.pressure) * 0.5
+                w = Document._width_at_pressure(base, seg_p, kind, tip)
+                nx = (-dy / length) * w * 0.55
+                ny = (dx / length) * w * 0.55
+                quad = (
+                    f"{a.x - nx:.2f},{a.y - ny:.2f} "
+                    f"{a.x + nx:.2f},{a.y + ny:.2f} "
+                    f"{b.x + nx:.2f},{b.y + ny:.2f} "
+                    f"{b.x - nx:.2f},{b.y - ny:.2f}"
+                )
+                parts.append(
+                    f'<polygon data-stroke-id="{sid}" data-kind="{kind}" data-tip="{tip}" '
+                    f'points="{quad}" fill="{color}" fill-opacity="{opacity}"/>'
+                )
+            return
+
+        for i in range(1, len(points)):
+            a = points[i - 1]
+            b = points[i]
+            seg_p = (a.pressure + b.pressure) * 0.5
+            width = Document._width_at_pressure(base, seg_p, kind, tip)
+            d = f"M{a.x:.2f},{a.y:.2f} L{b.x:.2f},{b.y:.2f}"
+            parts.append(
+                f'<path data-stroke-id="{sid}" data-kind="{kind}" data-tip="{tip}" '
+                f'd="{d}" fill="none" stroke="{color}" stroke-width="{width:.3f}" '
+                f'stroke-opacity="{opacity}" '
+                f'stroke-linecap="{linecap}" stroke-linejoin="{linejoin}"/>'
+            )
+
+    @staticmethod
     def _page_to_svg(page: Page, *, assets: Any | None = None) -> str:
         parts = [
             f'<svg xmlns="http://www.w3.org/2000/svg" width="{page.width}" '
@@ -544,22 +608,6 @@ class Document:
             stroke = page.strokes[sid]
             if len(stroke.points) == 0:
                 continue
-            d_parts: list[str] = []
-            for i, point in enumerate(stroke.points):
-                cmd = "M" if i == 0 else "L"
-                d_parts.append(f"{cmd}{point.x:.2f},{point.y:.2f}")
-            d = " ".join(d_parts)
-            opacity = "0.7" if stroke.style.kind == "chalk" else "1"
-            width = stroke.style.width * (1.6 if stroke.style.kind == "chalk" else 1.0)
-            tip = stroke.style.tip if stroke.style.tip in {"round", "square", "chisel"} else "round"
-            linecap = "butt" if tip == "chisel" else ("square" if tip == "square" else "round")
-            linejoin = "miter" if tip == "square" else "round"
-            parts.append(
-                f'<path data-stroke-id="{sid}" data-kind="{stroke.style.kind}" '
-                f'data-tip="{tip}" d="{d}" '
-                f'fill="none" stroke="{stroke.style.color}" stroke-width="{width}" '
-                f'stroke-opacity="{opacity}" '
-                f'stroke-linecap="{linecap}" stroke-linejoin="{linejoin}"/>'
-            )
+            Document._append_stroke_svg(parts, sid, stroke)
         parts.append("</svg>")
         return "\n".join(parts)

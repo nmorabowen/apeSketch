@@ -116,7 +116,29 @@ def test_ink_kinds_and_background() -> None:
     assert restored.strokes()[0].style.kind == "chalk"
 
 
-def test_append_unknown_stroke_fails() -> None:
+def test_svg_pressure_varying_width() -> None:
+    doc = Document()
+    doc.apply(
+        BeginStroke(
+            stroke_id="p1",
+            author="test",
+            style=StrokeStyle(color="#111111", width=4, kind="pen", tip="round"),
+        )
+    )
+    doc.apply(
+        AppendPoints(
+            stroke_id="p1",
+            points=(
+                InkPoint(10, 10, 0.0, 0.2),
+                InkPoint(20, 10, 8.0, 0.5),
+                InkPoint(30, 10, 16.0, 0.9),
+            ),
+        )
+    )
+    doc.apply(EndStroke(stroke_id="p1"))
+    svg = Document._page_to_svg(doc.page())
+    assert 'stroke-width="3.220"' in svg
+    assert 'stroke-width="5.040"' in svg
     doc = Document()
     with pytest.raises(DocumentError):
         doc.apply(

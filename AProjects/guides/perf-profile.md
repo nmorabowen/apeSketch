@@ -38,6 +38,8 @@ scene size), plus:
 - **trend** lines on the HUD (`vs ~30s`) for redraw/stamp/commit
 - **server day** line from `/api/perf/summary`
 - Fixed **fps** via a dedicated rAF loop (not “redraws per second”)
+- **coalesce** — samples ingested per `pointermove` via `getCoalescedEvents()` (stylus often >1)
+- **live_stroke_ms** — open-stroke layer paint + blit (should stay quiet while drawing)
 
 ## Erase hot path (client)
 
@@ -57,6 +59,22 @@ Partial / stroke erase should stay snappy as scenes grow. Current tactics:
 9. **Point decimation** — drop near-duplicate samples on capture and erase commit
 10. **Grid layer cache** — blit cached grid (invalidates on pan/zoom/background)
 
+## Draw capture (client)
+
+Ink `pointermove` now consumes **coalesced** Pointer Events, not one sample
+per frame. Stylus hardware often queues several `(x, y, t, pressure)` samples
+between animation frames; skipping them made fast strokes look polygonal.
+
+- `getCoalescedEvents()` when the browser provides it; otherwise the current event
+- Duplicate `(x, y, t)` samples (including the `pointerdown` sample echoed on first move) are dropped
+- HUD **coalesce** line: samples per move-event. Stylus should sit above `1`; mouse stays near `1`
+- Open stroke lives in a packed `Float32Array` (`[x,y,t,p,…]`) that grows by doubling; live paint reads it in place
+- Network `append_points` still runs at 32 ms, but **commit decimation** keeps pressure jumps and extrema, not only distance
+- While the pen is down, a **base frame** (grid + committed ink + images/text) is cached; each move only redraws the open stroke (`live_ms` on the HUD)
+- Display synthesis (canvas only): centripetal Catmull-Rom on long segments, velocity taper, fountain pressure inertia, optional 1-frame predicted tip (faded). Raw samples still go to the Document.
+
+Targets (medium tier, `bench:draw`): **`live_ms` p95 &lt; 4 ms**, first-frame **`input_to_glass` p95 &lt; 25 ms**, simulated **coalesce &gt; 1** / move.
+
 ## Desktop vs tablet feel
 
 Tablets often feel smoother because the canvas is smaller. Desktop lag was
@@ -71,7 +89,12 @@ uncapped devicePixelRatio. Current mitigations:
 ```bash
 python -m apeSketch --port 9972 --no-browser
 node scripts/bench_erase.mjs
+node scripts/bench_draw.mjs
 ```
+
+Draw bench writes `.apeSketch/perf/_bench_draw.json` (`live_stroke_*`,
+`input_to_glass_*`, `coalesced_per_frame`, `points_raw` vs `points_committed`).
+Erase bench still writes `_bench_high_medium.json`.
 
 ## Workflow while developing
 

@@ -631,13 +631,13 @@
     </div>
     <div class="label">Tip</div>
     <div class="tip-row">
-      <button type="button" class="tip-shape active" data-tip="round" title="Round tip">
+      <button type="button" class="tip-shape active" data-tip="round" title="Round tip · pressure-sensitive">
         <svg viewBox="0 0 24 24" aria-hidden="true"><circle cx="12" cy="12" r="6"/></svg>
       </button>
-      <button type="button" class="tip-shape" data-tip="square" title="Square tip">
+      <button type="button" class="tip-shape" data-tip="square" title="Square tip · pressure-sensitive">
         <svg viewBox="0 0 24 24" aria-hidden="true"><rect x="6" y="6" width="12" height="12" rx="1"/></svg>
       </button>
-      <button type="button" class="tip-shape" data-tip="chisel" title="Chisel tip">
+      <button type="button" class="tip-shape" data-tip="chisel" title="Chisel tip · pressure-sensitive">
         <svg viewBox="0 0 24 24" aria-hidden="true"><path d="M7 17L17 7"/><path d="M9 19l6-6"/><path d="M5 15l6-6"/></svg>
       </button>
     </div>
@@ -710,6 +710,7 @@
     <div class="session-actions">
       <button type="button" id="btn-session-save" title="Save now">Save</button>
       <button type="button" id="btn-session-new" title="New blank session">New</button>
+      <button type="button" id="btn-session-open" title="Open a .apesketch.json file">Open file</button>
     </div>
     <div class="sep" aria-hidden="true"></div>
     <div class="label">Open</div>
@@ -717,6 +718,7 @@
   </aside>
 
   <input type="file" id="file-image" accept="image/png,image/jpeg,image/webp,image/gif" hidden />
+  <input type="file" id="file-open" accept=".json,.apesketch.json,application/json" hidden />
   <div id="text-editor" contenteditable="true" hidden spellcheck="true" role="textbox" aria-multiline="true" aria-label="Edit text" data-placeholder="Type here"></div>
 
   <div class="dock dock-view" aria-label="View">
@@ -753,6 +755,7 @@
   </div>
 
   <pre id="perf-hud"></pre>
+  <script src="/brush.js"></script>
   <script src="/board.js"></script>
 </body>
 </html>
