@@ -8,6 +8,7 @@ from __future__ import annotations
 import argparse
 import asyncio
 import json
+import os
 import socket
 import threading
 import webbrowser
@@ -23,6 +24,7 @@ from apeSketch.host.perf_store import append_sample, summarize
 from apeSketch.host.qr_svg import board_qr_svg
 from apeSketch.host.session_store import SessionStore
 from apeSketch.session import SketchSession
+from apeSketch.substrate import export_filename, title_from_open_request
 
 STATIC_DIR = Path(__file__).resolve().parent / "static"
 REPO_ROOT = Path(__file__).resolve().parents[3]
@@ -31,16 +33,98 @@ DEFAULT_HOST = "0.0.0.0"
 DEFAULT_PORT = 9966
 ASSET_DIR = REPO_ROOT / ".apeSketch" / "assets"
 SESSIONS_DIR = REPO_ROOT / ".apeSketch" / "sessions"
+HOST_STAMP = "host.json"
 AUTOSAVE_DELAY_S = 0.8
+
+
+def _is_desk_lan(ip: str) -> bool:
+    """Home/office Wi-Fi. Skip loopback, link-local, and Tailscale CGNAT."""
+    parts = ip.split(".")
+    if len(parts) != 4:
+        return False
+    try:
+        nums = [int(part) for part in parts]
+    except ValueError:
+        return False
+    first, second = nums[0], nums[1]
+    if first == 127 or first == 169:
+        return False
+    if first == 100 and 64 <= second <= 127:
+        return False
+    if first == 10:
+        return True
+    if first == 192 and second == 168:
+        return True
+    return first == 172 and 16 <= second <= 31
+
+
+def _lan_candidates() -> list[str]:
+    found: list[str] = []
+    try:
+        for info in socket.getaddrinfo(socket.gethostname(), None, socket.AF_INET):
+            ip = info[4][0]
+            if _is_desk_lan(ip) and ip not in found:
+                found.append(ip)
+    except OSError:
+        pass
+    return found
 
 
 def _lan_ip() -> str:
     try:
         with socket.socket(socket.AF_INET, socket.SOCK_DGRAM) as sock:
             sock.connect(("8.8.8.8", 80))
-            return sock.getsockname()[0]
+            guess = sock.getsockname()[0]
+        if _is_desk_lan(guess):
+            return guess
     except OSError:
-        return "127.0.0.1"
+        pass
+    candidates = _lan_candidates()
+    return candidates[0] if candidates else "127.0.0.1"
+
+
+def _path_or_env(cli: str | None, env_name: str) -> Path | None:
+    raw = (cli or os.environ.get(env_name) or "").strip()
+    if not raw:
+        return None
+    return Path(raw).expanduser().resolve()
+
+
+def resolve_instance(
+    *,
+    root: str | None = None,
+    sessions: str | None = None,
+    assets: str | None = None,
+) -> tuple[Path, Path, Path]:
+    """Bind this process to a folder (Workbench ``tools/apeSketch`` or ``.apeSketch``)."""
+    root_path = _path_or_env(root, "APESKETCH_ROOT")
+    sessions_path = _path_or_env(sessions, "APESKETCH_SESSION_SKETCHES")
+    assets_path = _path_or_env(assets, "APESKETCH_ASSETS")
+    if root_path is None:
+        root_path = (REPO_ROOT / ".apeSketch").resolve()
+    if sessions_path is None:
+        files = root_path / "files"
+        sessions_path = files if files.is_dir() else (root_path / "sessions")
+    if assets_path is None:
+        pictures = root_path / "pictures"
+        assets_path = pictures if pictures.is_dir() else (root_path / "assets")
+    sessions_path.mkdir(parents=True, exist_ok=True)
+    assets_path.mkdir(parents=True, exist_ok=True)
+    return root_path, sessions_path, assets_path
+
+
+def write_host_stamp(root: Path, payload: dict[str, Any]) -> Path:
+    path = root / HOST_STAMP
+    path.write_text(json.dumps(payload, indent=2) + "\n", encoding="utf-8")
+    return path
+
+
+def clear_host_stamp(root: Path) -> None:
+    path = root / HOST_STAMP
+    try:
+        path.unlink()
+    except OSError:
+        pass
 
 
 class SessionHttpServer(ThreadingHTTPServer):
@@ -52,15 +136,68 @@ class SessionHttpServer(ThreadingHTTPServer):
         advertise_host: str,
         ws_port: int,
         store: SessionStore,
+        instance_root: Path | None = None,
+        sessions_dir: Path | None = None,
+        assets_dir: Path | None = None,
+        http_only: bool = False,
     ) -> None:
         self.session = session
         self.advertise_host = advertise_host
         self.ws_port = ws_port
         self.store = store
+        self.instance_root = (
+            instance_root.resolve() if instance_root is not None else (REPO_ROOT / ".apeSketch")
+        )
+        self.sessions_dir = sessions_dir.resolve() if sessions_dir is not None else store.root
+        self.assets_dir = assets_dir.resolve() if assets_dir is not None else ASSET_DIR
+        self.http_only = http_only
         self._autosave_timer: threading.Timer | None = None
         self._autosave_lock = threading.Lock()
         super().__init__(address, SessionHttpHandler)
         session.on_change(lambda _msg: self.schedule_autosave())
+
+    def host_payload(self) -> dict[str, Any]:
+        http_port = int(self.server_address[1])
+        return {
+            "pid": os.getpid(),
+            "root": str(self.instance_root),
+            "sessions": str(self.sessions_dir),
+            "assets": str(self.assets_dir),
+            "http_port": http_port,
+            "ws_port": 0 if self.http_only else self.ws_port,
+            "advertise_host": self.live_advertise(),
+            "http_only": self.http_only,
+        }
+
+    def live_advertise(self) -> str:
+        """Current desk LAN IP — Wi-Fi can move after the process starts."""
+        host = _lan_ip()
+        self.advertise_host = host
+        return host
+
+    def pair_payload(self) -> dict[str, Any]:
+        host = self.live_advertise()
+        http_port = int(self.server_address[1])
+        board = f"http://{host}:{http_port}/"
+        pair = f"http://{host}:{http_port}/pair"
+        if self.http_only:
+            return {
+                "room": self.session.room_code,
+                "token": self.session.token,
+                "ws": "",
+                "board": board,
+                "pair": pair,
+                "http_port": http_port,
+                "ws_port": 0,
+                "http_only": True,
+            }
+        info = self.session.pair_info(host=host, port=self.ws_port)
+        info["board"] = board
+        info["pair"] = pair
+        info["http_port"] = http_port
+        info["ws_port"] = self.ws_port
+        info["http_only"] = False
+        return info
 
     def session_payload(self) -> dict[str, Any]:
         return {
@@ -160,6 +297,13 @@ class SessionHttpHandler(BaseHTTPRequestHandler):
                 no_store=True,
             )
             return
+        if path == "/selection.js":
+            self._send_file(
+                STATIC_DIR / "selection.js",
+                "text/javascript; charset=utf-8",
+                no_store=True,
+            )
+            return
         if path == "/pair":
             self._send_file(
                 STATIC_DIR / "pair.html",
@@ -170,21 +314,14 @@ class SessionHttpHandler(BaseHTTPRequestHandler):
         if path == "/api/snapshot":
             self._send_json(200, self.server.session.snapshot_message())
             return
+        if path == "/api/host":
+            self._send_json(200, self.server.host_payload())
+            return
         if path == "/api/sessions":
             self._send_json(200, self.server.session_payload())
             return
         if path == "/api/pair":
-            info = self.server.session.pair_info(
-                host=self.server.advertise_host,
-                port=self.server.ws_port,
-            )
-            info["board"] = f"http://{self.server.advertise_host}:{self.server.server_address[1]}/"
-            info["pair"] = (
-                f"http://{self.server.advertise_host}:{self.server.server_address[1]}/pair"
-            )
-            info["http_port"] = self.server.server_address[1]
-            info["ws_port"] = self.server.ws_port
-            self._send_json(200, info)
+            self._send_json(200, self.server.pair_payload())
             return
         if path == "/api/perf/summary":
             self._send_json(200, summarize(root=REPO_ROOT))
@@ -230,7 +367,7 @@ class SessionHttpHandler(BaseHTTPRequestHandler):
             self.send_header("Content-Length", str(len(raw)))
             self.send_header(
                 "Content-Disposition",
-                f'attachment; filename="apesketch-{self.server.session.document.revision}.json"',
+                f'attachment; filename="{export_filename(product="apeSketch", revision=self.server.session.document.revision)}"',
             )
             self.send_header("Cache-Control", "no-store")
             self._cors()
@@ -238,11 +375,7 @@ class SessionHttpHandler(BaseHTTPRequestHandler):
             self.wfile.write(raw)
             return
         if path == "/api/pair/qr.svg":
-            info = self.server.session.pair_info(
-                host=self.server.advertise_host,
-                port=self.server.ws_port,
-            )
-            board = f"http://{self.server.advertise_host}:{self.server.server_address[1]}/"
+            board = str(self.server.pair_payload()["board"])
             try:
                 svg = board_qr_svg(board)
             except DocumentError as exc:
@@ -343,6 +476,40 @@ class SessionHttpHandler(BaseHTTPRequestHandler):
                     raise DocumentError("id required")
                 self.server.flush_autosave()
                 meta, doc = self.server.store.load(sid)
+                self.server.session.replace_document(
+                    doc,
+                    session_id=meta.id,
+                    session_title=meta.title,
+                )
+                self._send_json(
+                    200,
+                    {
+                        "session": meta.to_dict(),
+                        "snapshot": self.server.session.snapshot_message(),
+                        **self.server.session_payload(),
+                    },
+                )
+            except DocumentError as exc:
+                self._send_json(400, {"error": str(exc)})
+            except OSError as exc:
+                self._send_json(500, {"error": str(exc)})
+            return
+        if parsed.path == "/api/sessions/open":
+            try:
+                payload = self._read_json_object()
+                doc_raw = payload.get("document")
+                if not isinstance(doc_raw, dict):
+                    raise DocumentError("document object required")
+                title = payload.get("title")
+                filename = payload.get("filename")
+                if title is not None and not isinstance(title, str):
+                    raise DocumentError("title must be a string")
+                if filename is not None and not isinstance(filename, str):
+                    raise DocumentError("filename must be a string")
+                label = title_from_open_request(title, filename)
+                self.server.flush_autosave()
+                doc = Document.from_dict({str(k): v for k, v in doc_raw.items()})
+                meta = self.server.store.create(doc, title=label)
                 self.server.session.replace_document(
                     doc,
                     session_id=meta.id,
@@ -565,6 +732,18 @@ async def _run_ws(session: SketchSession, host: str, port: int) -> None:
         await asyncio.Future()
 
 
+def _title_from_open_request(title: str | None, filename: str | None) -> str:
+    if isinstance(title, str) and title.strip():
+        return title.strip()
+    if isinstance(filename, str) and filename.strip():
+        stem = Path(filename.strip()).stem
+        if stem.endswith(".apesketch"):
+            stem = stem[: -len(".apesketch")]
+        if stem.strip():
+            return stem.strip()
+    return "Untitled"
+
+
 def _resolve_startup_document(
     store: SessionStore,
     *,
@@ -598,9 +777,24 @@ def main(argv: list[str] | None = None) -> None:
         help="serve HTTP board without WebSocket (POST /api/op only)",
     )
     parser.add_argument(
+        "--root",
+        default=None,
+        help="instance folder (Workbench: tools/apeSketch). Env: APESKETCH_ROOT",
+    )
+    parser.add_argument(
+        "--sessions",
+        default=None,
+        help="session library directory. Env: APESKETCH_SESSION_SKETCHES",
+    )
+    parser.add_argument(
+        "--assets",
+        default=None,
+        help="asset / pictures directory. Env: APESKETCH_ASSETS",
+    )
+    parser.add_argument(
         "--load",
         default=None,
-        help="open a saved session id or a .apesketch.json path",
+        help="open a saved session id or a .ape.json / .apesketch.json path",
     )
     parser.add_argument(
         "--resume",
@@ -609,13 +803,18 @@ def main(argv: list[str] | None = None) -> None:
     )
     args = parser.parse_args(argv)
 
-    store = SessionStore(SESSIONS_DIR)
+    instance_root, sessions_dir, assets_dir = resolve_instance(
+        root=args.root,
+        sessions=args.sessions,
+        assets=args.assets,
+    )
+    store = SessionStore(sessions_dir)
     document, session_id, session_title = _resolve_startup_document(
         store,
         load=args.load,
         resume=args.resume,
     )
-    session = SketchSession(document, assets=AssetStore(ASSET_DIR))
+    session = SketchSession(document, assets=AssetStore(assets_dir))
     session.bind_session(session_id, session_title)
     http_port = args.port
     ws_port = args.ws_port if args.ws_port is not None else http_port + 1
@@ -627,45 +826,51 @@ def main(argv: list[str] | None = None) -> None:
         advertise_host=advertise,
         ws_port=ws_port,
         store=store,
+        instance_root=instance_root,
+        sessions_dir=sessions_dir,
+        assets_dir=assets_dir,
+        http_only=args.http_only,
     )
     thread = threading.Thread(target=http.serve_forever, daemon=True)
     thread.start()
+    stamp = write_host_stamp(instance_root, http.host_payload())
 
     board_url = f"http://{advertise}:{http_port}/"
     print(f"apeSketch board  {board_url}", flush=True)
     print(f"apeSketch pair   http://{advertise}:{http_port}/pair", flush=True)
     print(f"apeSketch room   {session.room_code}", flush=True)
+    print(f"apeSketch root   {instance_root}", flush=True)
+    print(f"apeSketch stamp  {stamp}", flush=True)
     if session.session_id:
         print(
             f"apeSketch session {session.session_id} · {session.session_title}",
             flush=True,
         )
     else:
-        print(f"apeSketch sessions {SESSIONS_DIR}", flush=True)
+        print(f"apeSketch sessions {sessions_dir}", flush=True)
 
     if not args.no_browser:
         webbrowser.open(f"http://127.0.0.1:{http_port}/")
 
-    if args.http_only:
-        print("apeSketch mode   HTTP only (no WS)", flush=True)
+    try:
+        if args.http_only:
+            print("apeSketch mode   HTTP only (no WS)", flush=True)
+            try:
+                threading.Event().wait()
+            except KeyboardInterrupt:
+                pass
+            return
+
+        pair = session.pair_info(host=advertise, port=ws_port)
+        print(f"apeSketch ws     {pair['ws']}", flush=True)
         try:
-            threading.Event().wait()
+            asyncio.run(_run_ws(session, args.host, ws_port))
         except KeyboardInterrupt:
             pass
-        finally:
-            http.flush_autosave()
-            http.shutdown()
-        return
-
-    pair = session.pair_info(host=advertise, port=ws_port)
-    print(f"apeSketch ws     {pair['ws']}", flush=True)
-    try:
-        asyncio.run(_run_ws(session, args.host, ws_port))
-    except KeyboardInterrupt:
-        pass
     finally:
         http.flush_autosave()
         http.shutdown()
+        clear_host_stamp(instance_root)
 
 
 if __name__ == "__main__":
