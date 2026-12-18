@@ -1,4 +1,4 @@
-"""Consolidated .ape.json substrate helpers."""
+"""Consolidated ape* substrate helpers (ADR 0008, suffix per ADR 0014)."""
 
 from __future__ import annotations
 
@@ -14,6 +14,8 @@ from apeSketch.substrate import (
 
 
 def test_title_from_filename_handles_family_extensions():
+    assert title_from_filename("bridge.ape") == "bridge"
+    assert title_from_filename("Bridge.APE") == "Bridge"
     assert title_from_filename("bridge.ape.json") == "bridge"
     assert title_from_filename("notes.apesketch.json") == "notes"
     assert title_from_filename("legacy.json") == "legacy"
@@ -23,6 +25,7 @@ def test_title_from_filename_handles_family_extensions():
 def test_title_from_open_request_prefers_explicit_title():
     assert title_from_open_request("Bridge", "other.ape.json") == "Bridge"
     assert title_from_open_request("  ", "notes.ape.json") == "notes"
+    assert title_from_open_request("  ", "notes.ape") == "notes"
     assert title_from_open_request(None, None) == "Untitled"
 
 
@@ -34,6 +37,12 @@ def test_envelope_helpers():
 
 
 def test_export_filename():
-    assert export_filename(product="apeSketch", revision=3) == "apesketch-3.ape.json"
-    assert export_filename(product="apeSketch", revision=3, stamp=99) == "apesketch-99.ape.json"
+    assert export_filename(product="apeSketch", revision=3) == "apesketch-3.ape"
+    assert export_filename(product="apeSketch", revision=3, stamp=99) == "apesketch-99.ape"
     assert export_filename(product="apeSketch", revision=3).endswith(APE_FILE_EXTENSION)
+
+
+def test_family_suffix_is_single_part():
+    # ADR 0014: Windows and macOS associate on the last extension only.
+    assert APE_FILE_EXTENSION == ".ape"
+    assert APE_FILE_EXTENSION.count(".") == 1

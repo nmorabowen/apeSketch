@@ -5947,7 +5947,7 @@
       .catch((err) => setStatus(String(err.message || err)));
   };
   document.getElementById("btn-export-json").onclick = () => {
-    exportFromApi("/api/export/json", `apesketch-${Date.now()}.json`)
+    exportFromApi("/api/export/json", `apesketch-${Date.now()}.ape`)
       .then(() => setStatus("exported JSON"))
       .catch((err) => setStatus(String(err.message || err)));
   };

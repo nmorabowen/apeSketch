@@ -95,7 +95,8 @@ python -m apeSketch --root <scratch-dir> --port 0 --no-browser
   `--assets` and read `GET /api/host` (ADR 0007). Workbench may assign
   `server.SESSIONS_DIR` / `server.ASSET_DIR` before `main()`. Keep that
   contract (ADR 0011, "Consequences"; `host/cli.py`).
-- **apeCAD** shares the `.ape.json` envelope, routed by the `schema` field
+- **apeCAD** shares the ape* envelope, routed by the `schema` field. The
+  suffix is `.ape` (ADR 0014), and `.ape.json` is still read
   (ADR 0008).
 - The full map is in [`AProjects/memory/coupling.md`](AProjects/memory/coupling.md).
 

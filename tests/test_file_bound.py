@@ -12,6 +12,8 @@ import time
 from pathlib import Path
 from urllib.request import ProxyHandler, Request, build_opener
 
+import pytest
+
 from apeSketch.assets import AssetStore
 from apeSketch.document import Document
 from apeSketch.host.cli import _open_bound_file  # pyright: ignore[reportPrivateUsage]
@@ -77,7 +79,7 @@ def _post(http: SessionHttpServer, path: str, body: dict[str, object]) -> dict[s
 
 
 def test_open_bound_file_creates_a_missing_file(tmp_path: Path) -> None:
-    target = tmp_path / "nested" / "Bridge notes.ape.json"
+    target = tmp_path / "nested" / "Bridge notes.ape"
     document, bound, title = _open_bound_file(str(target))
     assert bound == target.resolve()
     assert title == "Bridge notes"
@@ -86,14 +88,16 @@ def test_open_bound_file_creates_a_missing_file(tmp_path: Path) -> None:
 
 
 def test_document_save_leaves_no_temp_file(tmp_path: Path) -> None:
-    target = tmp_path / "a.ape.json"
+    target = tmp_path / "a.ape"
     Document().save(target)
     Document().save(target)
-    assert sorted(p.name for p in tmp_path.iterdir()) == ["a.ape.json"]
+    assert sorted(p.name for p in tmp_path.iterdir()) == ["a.ape"]
 
 
-def test_edits_save_to_the_bound_file_not_the_library(tmp_path: Path) -> None:
-    target = tmp_path / "sketch.ape.json"
+@pytest.mark.parametrize("name", ["sketch.ape", "legacy.ape.json"])
+def test_edits_save_to_the_bound_file_not_the_library(tmp_path: Path, name: str) -> None:
+    # A legacy name is never renamed (ADR 0014 decision 3).
+    target = tmp_path / name
     http = _start(tmp_path / "root", target)
     try:
         _stroke(http.session)
@@ -102,12 +106,13 @@ def test_edits_save_to_the_bound_file_not_the_library(tmp_path: Path) -> None:
         payload = _post(http, "/api/sessions/save", {})
         assert payload["file"] == str(target.resolve())
         assert http.store.list() == []
+        assert sorted(p.name for p in tmp_path.iterdir()) == sorted([name, "root"])
     finally:
         _stop(http)
 
 
 def test_new_session_from_the_board_leaves_the_file(tmp_path: Path) -> None:
-    target = tmp_path / "sketch.ape.json"
+    target = tmp_path / "sketch.ape"
     http = _start(tmp_path / "root", target)
     try:
         _stroke(http.session)
@@ -122,7 +127,7 @@ def test_new_session_from_the_board_leaves_the_file(tmp_path: Path) -> None:
 
 
 def test_host_saves_and_exits_when_stdin_closes(tmp_path: Path) -> None:
-    target = tmp_path / "live.ape.json"
+    target = tmp_path / "live.ape"
     env = {**os.environ, "PYTHONPATH": str(_SRC)}
     proc = subprocess.Popen(
         [

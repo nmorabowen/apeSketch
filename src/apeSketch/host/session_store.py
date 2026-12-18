@@ -1,6 +1,6 @@
 """On-disk session library under ``.apeSketch/sessions/``.
 
-A "recorded" session is a saved Document (``.ape.json``) plus metadata,
+A "recorded" session is a saved Document (``document.ape``) plus metadata,
 not a WebM download. Assets stay in the shared AssetStore.
 """
 
@@ -16,11 +16,12 @@ from typing import Any
 
 from apeSketch.document import Document
 from apeSketch.errors import DocumentError
-from apeSketch.substrate import LEGACY_SESSION_DOC_NAME, SESSION_DOC_NAME
+from apeSketch.substrate import LEGACY_SESSION_DOC_NAMES, SESSION_DOC_NAME
 
 DEFAULT_SESSIONS_DIR = Path(".apeSketch") / "sessions"
 _DOC_NAME = SESSION_DOC_NAME
-_LEGACY_DOC_NAME = LEGACY_SESSION_DOC_NAME
+# Read in this order after _DOC_NAME; the next save migrates (ADR 0014 D4).
+_LEGACY_DOC_NAMES = LEGACY_SESSION_DOC_NAMES
 _META_NAME = "meta.json"
 _ID_RE = re.compile(r"^[a-z0-9][a-z0-9_-]{1,63}$")
 
@@ -96,13 +97,14 @@ class SessionStore:
         primary = self._doc_path(session_id)
         if primary.is_file():
             return primary
-        legacy = self._dir(session_id) / _LEGACY_DOC_NAME
-        if legacy.is_file():
-            return legacy
+        for name in _LEGACY_DOC_NAMES:
+            legacy = self._dir(session_id) / name
+            if legacy.is_file():
+                return legacy
         raise DocumentError(f"missing document for session {session_id!r}")
 
     def _session_has_document(self, folder: Path) -> bool:
-        return (folder / _DOC_NAME).is_file() or (folder / _LEGACY_DOC_NAME).is_file()
+        return any((folder / name).is_file() for name in (_DOC_NAME, *_LEGACY_DOC_NAMES))
 
     def _read_meta(self, session_id: str) -> SessionMeta:
         path = self._meta_path(session_id)
@@ -192,9 +194,10 @@ class SessionStore:
             revision=document.revision,
         )
         document.save(self._doc_path(session_id))
-        legacy = self._dir(session_id) / _LEGACY_DOC_NAME
-        if legacy.is_file():
-            legacy.unlink()
+        for name in _LEGACY_DOC_NAMES:
+            legacy = self._dir(session_id) / name
+            if legacy.is_file():
+                legacy.unlink()
         self._write_meta(meta)
         return meta
 
@@ -219,7 +222,7 @@ class SessionStore:
         folder = self._dir(session_id)
         if not folder.is_dir():
             raise DocumentError(f"unknown session {session_id!r}")
-        for name in (_DOC_NAME, _LEGACY_DOC_NAME, _META_NAME):
+        for name in (_DOC_NAME, *_LEGACY_DOC_NAMES, _META_NAME):
             path = folder / name
             if path.is_file():
                 path.unlink()

@@ -1,4 +1,4 @@
-// apeSketch desktop shell: one window per .ape.json file (ADR 0013).
+// apeSketch desktop shell: one window per .ape file (ADR 0013, ADR 0014).
 "use strict";
 
 const { app, BrowserWindow, Menu, dialog, ipcMain, shell } = require("electron");
@@ -60,11 +60,12 @@ function filesFromArgv(argv) {
   return args
     .filter((a) => !a.startsWith("-"))
     .map((a) => path.resolve(a))
-    .filter((p) => /\.json$/i.test(p));
+    .filter((p) => /\.(ape|json)$/i.test(p));
 }
 
+/** New files get the family suffix (ADR 0014): "x" and "x.json" become "x.ape". */
 function ensureApeSuffix(file) {
-  return /\.ape\.json$/i.test(file) ? file : file.replace(/(\.json)?$/i, ".ape.json");
+  return /\.ape$/i.test(file) ? file : file.replace(/(\.ape)?(\.json)?$/i, ".ape");
 }
 
 async function openFile(file) {
@@ -172,7 +173,7 @@ async function showOpenDialog() {
     title: "Open sketch",
     properties: ["openFile", "multiSelections"],
     filters: [
-      { name: "apeSketch documents", extensions: ["ape.json", "apesketch.json"] },
+      { name: "apeSketch documents", extensions: ["ape", "ape.json", "apesketch.json"] },
       { name: "JSON", extensions: ["json"] },
     ],
   });
@@ -184,8 +185,8 @@ async function showNewDialog() {
   const parent = BrowserWindow.getFocusedWindow() ?? undefined;
   const res = await dialog.showSaveDialog(parent, {
     title: "New sketch",
-    defaultPath: path.join(app.getPath("documents"), "Untitled.ape.json"),
-    filters: [{ name: "apeSketch documents", extensions: ["ape.json"] }],
+    defaultPath: path.join(app.getPath("documents"), "Untitled.ape"),
+    filters: [{ name: "apeSketch documents", extensions: ["ape"] }],
     properties: ["createDirectory", "showOverwriteConfirmation"],
   });
   if (res.canceled || !res.filePath) return;

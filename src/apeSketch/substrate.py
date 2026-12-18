@@ -1,6 +1,8 @@
 """Shared ape* document file conventions.
 
-Minimal helpers for the consolidated ``.ape.json`` substrate (ADR 0007).
+Minimal helpers for the consolidated ape* substrate (ADR 0008). The family
+suffix is ``.ape`` (ADR 0014); ``.ape.json`` and ``.apesketch.json`` are read
+as legacy names.
 Designed to move into a shared package when multiple ape* products import
 them; apeSketch is the first consumer.
 """
@@ -10,12 +12,25 @@ from __future__ import annotations
 from pathlib import Path
 from typing import Any
 
-APE_FILE_EXTENSION = ".ape.json"
+APE_FILE_EXTENSION = ".ape"
+LEGACY_APE_JSON_EXTENSION = ".ape.json"
 LEGACY_SKETCH_EXTENSION = ".apesketch.json"
 PLAIN_JSON_EXTENSION = ".json"
 
+#: Every suffix a reader accepts, longest match first so ``x.ape.json`` is
+#: stripped as ``.ape.json``, not ``.json`` (ADR 0014 decision 7).
+READABLE_EXTENSIONS = (
+    LEGACY_APE_JSON_EXTENSION,
+    LEGACY_SKETCH_EXTENSION,
+    APE_FILE_EXTENSION,
+    PLAIN_JSON_EXTENSION,
+)
+
 SESSION_DOC_NAME = f"document{APE_FILE_EXTENSION}"
+LEGACY_APE_JSON_SESSION_DOC_NAME = f"document{LEGACY_APE_JSON_EXTENSION}"
 LEGACY_SESSION_DOC_NAME = f"document{LEGACY_SKETCH_EXTENSION}"
+#: Library document names read before the current one, newest first.
+LEGACY_SESSION_DOC_NAMES = (LEGACY_APE_JSON_SESSION_DOC_NAME, LEGACY_SESSION_DOC_NAME)
 
 
 def title_from_filename(filename: str | None) -> str | None:
@@ -23,8 +38,9 @@ def title_from_filename(filename: str | None) -> str | None:
     if not isinstance(filename, str) or not filename.strip():
         return None
     name = Path(filename.strip()).name
-    for suffix in (APE_FILE_EXTENSION, LEGACY_SKETCH_EXTENSION, PLAIN_JSON_EXTENSION):
-        if name.endswith(suffix):
+    lowered = name.lower()
+    for suffix in READABLE_EXTENSIONS:
+        if lowered.endswith(suffix):
             stem = name[: -len(suffix)]
             return stem.strip() or None
     stem = Path(name).stem.strip()

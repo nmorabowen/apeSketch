@@ -34,6 +34,7 @@ This repository is **public** (MIT). Status: pre-alpha — architecture under
 | [0005](AProjects/adrs/0005-own-core-adopt-patterns.md) | Own core; adopt patterns / small MIT deps |
 | [0007](AProjects/adrs/0007-instance-scoped-host.md) | One host process per instance root; 9966 is a preferred port |
 | [0013](AProjects/adrs/0013-desktop-shell-file-bound-host.md) | Desktop shell: an Electron window per file, a file-bound host (proposed) |
+| [0014](AProjects/adrs/0014-single-suffix-ape-extension.md) | `.ape` is the ape* family suffix, so files open on double-click (proposed) |
 
 ## Installation
 
@@ -89,14 +90,19 @@ Do **not** rely on apeSketch’s local `.venv` for day-to-day work; keep deps in
 
 ## Desktop app
 
-[`desktop/`](desktop/README.md) is an Electron shell that opens `.ape.json`
-files like a regular app: one window per file, and edits save back to that
-file ([ADR 0013](AProjects/adrs/0013-desktop-shell-file-bound-host.md)).
+[`desktop/`](desktop/README.md) is an Electron shell that opens `.ape`
+files like a regular app: double-click one, get a window, and edits save
+back to that file ([ADR 0013](AProjects/adrs/0013-desktop-shell-file-bound-host.md)).
 Behind each window it runs a host bound to the file:
 
 ```bash
-python -m apeSketch --file "Bridge notes.ape.json"
+python -m apeSketch --file "Bridge notes.ape"
 ```
+
+`.ape` is the family suffix for ape* documents
+([ADR 0014](AProjects/adrs/0014-single-suffix-ape-extension.md)). The content
+is JSON, so tell your editor: in VS Code, `"files.associations": {"*.ape": "json"}`.
+`.ape.json` and `.apesketch.json` still open, and are never renamed for you.
 
 ## Layout
 
@@ -109,7 +115,7 @@ src/apeSketch/       public Python package
   export.py          egress: SVG render + agent bundle
   session.py         SketchSession
   host/              server.py (HTTP) · ws.py (WebSocket) · cli.py · static/ board
-desktop/             Electron shell: a window per .ape.json file (ADR 0013)
+desktop/             Electron shell: a window per .ape file (ADR 0013, 0014)
 docs/                GitHub Pages
 tests/
 ```

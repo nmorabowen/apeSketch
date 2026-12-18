@@ -10,7 +10,8 @@ apeSketch Session + Document
 ```
 
 - **apeCAD**: downstream spatial intent; apeSketch stays pre-geometry ink
-  until promote is specified.
+  until promote is specified. Shares the ape* envelope; must read `.ape`
+  before it is fed apeSketch exports ([ADR 0014](../adrs/0014-single-suffix-ape-extension.md)).
 - **Workbench / Habitat**: each work folder launches its own apeSketch
   host (`--root` / `files`+`pictures`). Do not attach by port `9966`
   alone ([ADR 0007](../adrs/0007-instance-scoped-host.md)).

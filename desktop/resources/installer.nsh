@@ -1,7 +1,10 @@
-; Register apeSketch in Explorer's "Open with" list for .json files.
-; Windows matches associations on the last extension only, so .ape.json is
-; .json to Explorer. We add apeSketch as an option and do NOT take over the
-; default .json handler (ADR 0013, decision 6).
+; .ape is apeSketch's own type: electron-builder's fileAssociations in
+; package.json makes apeSketch its default handler (ADR 0014 decision 6).
+;
+; This file adds apeSketch to Explorer's "Open with" list for .json, for
+; legacy .ape.json files: Windows matches associations on the last extension
+; only, so those are .json to Explorer. We do NOT take over the default .json
+; handler (ADR 0013 decision 6).
 
 !macro customInstall
   WriteRegStr SHCTX "Software\Classes\apeSketch.Document" "" "apeSketch document"

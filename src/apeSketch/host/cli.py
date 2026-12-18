@@ -176,12 +176,12 @@ def main(argv: list[str] | None = None) -> None:
     parser.add_argument(
         "--load",
         default=None,
-        help="open a saved session id or a .apesketch.json path",
+        help="open a saved session id or a document path (.ape, .ape.json, ...)",
     )
     parser.add_argument(
         "--file",
         default=None,
-        help="bind the board to this .ape.json file: open it (or create it) "
+        help="bind the board to this .ape file: open it (or create it) "
         "and save every change back to it",
     )
     parser.add_argument(

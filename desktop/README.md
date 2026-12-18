@@ -1,8 +1,9 @@
 # apeSketch desktop
 
-An Electron shell that opens `.ape.json` sketches like a regular app: one
+An Electron shell that opens `.ape` sketches like a regular app: one
 window per file, and every edit saves back to that file. The design is in
-[ADR 0013](../AProjects/adrs/0013-desktop-shell-file-bound-host.md).
+[ADR 0013](../AProjects/adrs/0013-desktop-shell-file-bound-host.md); the
+`.ape` suffix is [ADR 0014](../AProjects/adrs/0014-single-suffix-ape-extension.md).
 
 The window is the normal board. Behind it the shell starts the Python host
 with `--file <path> --exit-with-stdin`, so the board edits the file directly
@@ -15,7 +16,7 @@ rather than a copy in the session library. A tablet can still pair with it
 cd desktop
 npm install
 npm start                       # start window: New / Open / Recent
-npx electron . "C:\path\to\Bridge notes.ape.json"
+npx electron . "C:\path\to\Bridge notes.ape"
 ```
 
 Unpacked from a checkout, the shell sets `PYTHONPATH` to this tree's `src/`,
@@ -43,17 +44,21 @@ the first release after it).
 
 | How | Works |
 |---|---|
+| Double-click an `.ape` file in Explorer (after install) | Yes: the installer makes apeSketch the default for `.ape` |
 | File → Open… / Ctrl+O, the start window, Open Recent | Yes |
-| Explorer: right-click → Open with → apeSketch (after install) | Yes |
 | `apeSketch.exe <file>` from a terminal or a shortcut | Yes |
-| Double-click a `.ape.json` in Explorer | No: Windows sees `.json` and opens the default JSON editor |
+| A legacy `.ape.json` file | Right-click → Open with → apeSketch, or File → Open. Double-click opens the default JSON editor, because Windows associates on the last extension only. |
 
-Double-click is the one gap. Windows matches file associations on the last
-extension only, and becoming the default `.json` handler would take over
-every JSON file. ADR 0013, "Consequences", lists the ways out.
+New sketches are saved as `.ape`. An `.ape.json` file you open keeps its
+name: apeSketch saves back to it and never renames it (ADR 0014 decision 3).
+Rename it to `.ape` yourself to get double-click.
+
+`.ape` is also Monkey's Audio. If an audio player that claims `.ape` is
+installed after apeSketch, it takes double-click back. Settings → Apps →
+Default apps → `.ape` returns it to apeSketch.
 
 Opening a file that is already open focuses its window. An apeCAD file, or
-any `.json` whose `schema` is not `apeSketch.document.v0`, gets a message
+any file whose `schema` is not `apeSketch.document.v0`, gets a message
 instead of a window (ADR 0008 routing).
 
 ## Things to know
