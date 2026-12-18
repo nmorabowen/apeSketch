@@ -528,6 +528,11 @@
       position: relative;
       transition: background 140ms ease, color 140ms ease, transform 140ms ease;
     }
+    .dock button:disabled {
+      opacity: 0.32;
+      cursor: default;
+      pointer-events: none;
+    }
     .dock button svg {
       width: 22px;
       height: 22px;
@@ -722,8 +727,11 @@
       <svg viewBox="0 0 24 24" aria-hidden="true"><path d="M5 6h14"/><path d="M12 6v12"/><path d="M8 18h8"/></svg>
     </button>
     <div class="sep" aria-hidden="true"></div>
-    <button type="button" id="btn-undo" title="Undo last stroke">
+    <button type="button" id="btn-undo" title="Undo (Ctrl+Z)" aria-label="Undo">
       <svg viewBox="0 0 24 24" aria-hidden="true"><path d="M9 7L4 12l5 5"/><path d="M4 12h10a5 5 0 0 1 0 10h-2"/></svg>
+    </button>
+    <button type="button" id="btn-redo" title="Redo (Ctrl+Shift+Z or Ctrl+Y)" aria-label="Redo">
+      <svg viewBox="0 0 24 24" aria-hidden="true"><path d="M15 7l5 5-5 5"/><path d="M20 12H10a5 5 0 0 0 0 10h2"/></svg>
     </button>
     <button type="button" id="btn-clear" class="danger" title="Clear page">
       <svg viewBox="0 0 24 24" aria-hidden="true"><path d="M5 7h14"/><path d="M9 7V5h6v2"/><path d="M7 7l1 13h8l1-13"/></svg>
@@ -898,6 +906,7 @@
   <pre id="perf-hud"></pre>
   <script src="/selection.js"></script>
   <script src="/brush.js"></script>
+  <script src="/history.js"></script>
   <script src="/board.js"></script>
 </body>
 </html>

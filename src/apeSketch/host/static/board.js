@@ -41,12 +41,12 @@
   const btnPickRect = document.getElementById("btn-pick-rect");
   const btnPickLasso = document.getElementById("btn-pick-lasso");
   const Sel = window.ApeSketchSelection;
+  const History = window.ApeSketchHistory;
 
   let pair = null;
   let ws = null;
   let documentState = null;
   let currentStrokeId = null;
-  let lastStrokeId = null;
   let flushTimer = null;
   /**
    * Packed open-stroke capture buffer (IQ-1).
@@ -1294,6 +1294,7 @@
   function applySnapshotMessage(msg) {
     if (!msg || !msg.document) return;
     documentState = msg.document;
+    undoHistory.clear();
     if (msg.session) {
       activeSessionId = msg.session.id || null;
       activeSessionTitle = msg.session.title || "Untitled";
@@ -2143,7 +2144,6 @@
         applyTextStyleToEditor();
         return;
       }
-      text.font_size = next;
       sendOp({
         op: "set_text_style",
         text_id: textId,
@@ -2190,9 +2190,6 @@
         setStatus("text locked");
         return;
       }
-      if (partial.bold != null) text.bold = partial.bold;
-      if (partial.italic != null) text.italic = partial.italic;
-      if (partial.color != null) text.color = partial.color;
       sendOp({
         op: "set_text_style",
         text_id: textId,
@@ -2468,18 +2465,15 @@
       scheduleRedraw();
       return;
     }
-    text.blocks = blocks;
-    text.content = content;
-    const needed = measureContentHeight(text);
+    const needed = measureContentHeight({ ...text, blocks, content });
     if (needed > text.height) {
-      text.height = needed;
       sendOp({
         op: "transform_text",
         text_id: textId,
         x: text.x,
         y: text.y,
         width: text.width,
-        height: text.height,
+        height: needed,
         page_id: "p0",
       });
     }
@@ -2506,10 +2500,10 @@
     text.height = box.height;
   }
 
-  function commitTextTransform(textId) {
+  function commitTextTransform(textId, orig = null) {
     const text = getText(textId);
     if (!text || text.locked) return;
-    sendOp({
+    const op = {
       op: "transform_text",
       text_id: textId,
       x: text.x,
@@ -2517,7 +2511,9 @@
       width: text.width,
       height: text.height,
       page_id: "p0",
-    });
+    };
+    const undo = orig ? inversesAgainst([op], pageWith({ texts: { [textId]: orig } })) : null;
+    sendOp(op, { undo });
   }
 
   function toggleTextLock(textId) {
@@ -2790,7 +2786,16 @@
         });
       }
     }
-    if (ops.length) sendOps(ops, { paint: true });
+    if (!ops.length) return;
+    const undo = inversesAgainst(
+      ops,
+      pageWith({ images: gesture.orig.images, texts: gesture.orig.texts })
+    );
+    // The drag already moved everything locally. move_strokes is relative, so
+    // put the strokes back first or applying it moves them a second time.
+    // (Images and texts get absolute boxes, so they need no reset.)
+    applySelectionSnapshots({ strokes: gesture.orig.strokes, images: {}, texts: {} }, 0, 0);
+    sendOps(ops, { paint: true, undo });
   }
 
   function pushSelectionStyle(partial) {
@@ -2893,8 +2898,8 @@
 
   function commitSelectionResize(gesture) {
     const { kind, id } = Sel.parseRef(gesture.key);
-    if (kind === "image") commitImageTransform(id);
-    else if (kind === "text") commitTextTransform(id);
+    if (kind === "image") commitImageTransform(id, gesture.orig);
+    else if (kind === "text") commitTextTransform(id, gesture.orig);
   }
 
   function applySelectionResizeLocal(gesture, p) {
@@ -3148,7 +3153,6 @@
 
   function beginStrokeAt(p) {
     currentStrokeId = `s-${Date.now().toString(36)}-${Math.random().toString(36).slice(2, 6)}`;
-    lastStrokeId = currentStrokeId;
     sendOp({
       op: "begin_stroke",
       stroke_id: currentStrokeId,
@@ -3178,10 +3182,10 @@
     image.height = box.height;
   }
 
-  function commitImageTransform(imageId) {
+  function commitImageTransform(imageId, orig = null) {
     const image = getImage(imageId);
     if (!image || image.locked) return;
-    sendOp({
+    const op = {
       op: "transform_image",
       image_id: imageId,
       x: image.x,
@@ -3189,7 +3193,9 @@
       width: image.width,
       height: image.height,
       page_id: "p0",
-    });
+    };
+    const undo = orig ? inversesAgainst([op], pageWith({ images: { [imageId]: orig } })) : null;
+    sendOp(op, { undo });
   }
 
   function cursorForImageHandle(handle) {
@@ -4690,18 +4696,28 @@
     Perf.mark("emit_ms", performance.now() - t0);
   }
 
-  function sendOp(op, { paint = true } = {}) {
+  // Undo history (ADR 0015). Every op this board sends is recorded with its
+  // inverse before it applies. Pass `undo` when the local copy already moved
+  // during a gesture, so the inverse has to come from the gesture's start.
+  function sendOp(op, { paint = true, undo = null } = {}) {
+    if (undo) undoHistory.recordInverse(undo);
+    else undoHistory.record(op);
     applyLocalOp(op, { paint });
     emitOps([op]);
   }
 
-  function sendOps(ops, { paint = true } = {}) {
-    for (const op of ops) applyLocalOp(op, { paint: false });
+  function sendOps(ops, { paint = true, undo = null } = {}) {
+    if (undo) undoHistory.recordInverse(undo);
+    for (const op of ops) {
+      if (!undo) undoHistory.record(op);
+      applyLocalOp(op, { paint: false });
+    }
     if (paint) scheduleRedraw();
     emitOps(ops);
   }
 
   function queueSyncOp(op) {
+    undoHistory.recordQueued(op);
     pendingSyncOps.push(op);
     applyLocalOp(op, { paint: false });
   }
@@ -4710,7 +4726,74 @@
     if (!pendingSyncOps.length) return;
     const batch = pendingSyncOps.splice(0, pendingSyncOps.length);
     emitOps(batch);
+    undoHistory.flushQueued();
     scheduleRedraw();
+  }
+
+  /** Undo ops for `ops`, built against `page` instead of the live page. */
+  function inversesAgainst(ops, page) {
+    const out = [];
+    for (let i = ops.length - 1; i >= 0; i--) out.push(...History.invert(ops[i], page));
+    return out;
+  }
+
+  /** The live page with some objects swapped for their state at a gesture's start. */
+  function pageWith({ strokes = null, images = null, texts = null } = {}) {
+    const page = currentPage() || {};
+    const merge = (live, before) => {
+      if (!before) return live || {};
+      const out = { ...(live || {}) };
+      for (const [id, value] of Object.entries(before)) out[id] = { ...(out[id] || {}), ...value };
+      return out;
+    };
+    return {
+      ...page,
+      strokes: merge(page.strokes, strokes),
+      images: merge(page.images, images),
+      texts: merge(page.texts, texts),
+    };
+  }
+
+  function currentPage() {
+    return (
+      documentState &&
+      documentState.pages &&
+      documentState.pages[documentState.active_page_id || "p0"]
+    ) || null;
+  }
+
+  const undoHistory = History.create({
+    page: () => currentPage() || {},
+    applyLocal: (op) => applyLocalOp(op, { paint: false }),
+    emit: (ops) => emitOps(ops),
+    repaint: () => scheduleRedraw(),
+    onChange: syncUndoButtons,
+  });
+
+  function syncUndoButtons(state) {
+    const undoBtn = document.getElementById("btn-undo");
+    const redoBtn = document.getElementById("btn-redo");
+    if (undoBtn) undoBtn.disabled = !state.canUndo;
+    if (redoBtn) redoBtn.disabled = !state.canRedo;
+  }
+
+  function runHistory(which) {
+    if (currentStrokeId || partialSession) return; // finish the stroke first
+    if (editingTextId) commitTextEditor();
+    const result = which === "redo" ? undoHistory.redo() : undoHistory.undo();
+    if (!result) {
+      setStatus(which === "redo" ? "nothing to redo" : "nothing to undo");
+      return;
+    }
+    clearSelection();
+    setSelectedImage(null);
+    setSelectedText(null);
+    setStatus(
+      result.applied < result.total
+        ? `${which}: part of this step was changed elsewhere and was skipped`
+        : which
+    );
+    scheduleOverlay();
   }
 
   async function loadPair() {
@@ -4744,21 +4827,11 @@
       }
       if (msg.type === "op" && msg.op) {
         applyLocalOp(msg.op);
-        if (
-          msg.op.op === "end_stroke" ||
-          msg.op.op === "begin_stroke" ||
-          msg.op.op === "add_stroke"
-        ) {
-          lastStrokeId = msg.op.stroke_id;
-        }
         return;
       }
       if (msg.type === "ops" && Array.isArray(msg.ops)) {
         for (const op of msg.ops) {
           applyLocalOp(op, { paint: false });
-          if (op.op === "end_stroke" || op.op === "begin_stroke" || op.op === "add_stroke") {
-            lastStrokeId = op.stroke_id;
-          }
         }
         scheduleRedraw();
       }
@@ -4836,7 +4909,6 @@
       if (strokeHitsPoint(stroke, x, y, eraserRadiusWorld)) {
         erasedStrokeIds.add(sid);
         queueSyncOp({ op: "erase_stroke", stroke_id: sid, page_id: "p0" });
-        if (lastStrokeId === sid) lastStrokeId = null;
         hit = true;
         break;
       }
@@ -4983,7 +5055,6 @@
 
       if (runs.length === 0) {
         outOps.push({ op: "erase_stroke", stroke_id: sid, page_id: "p0" });
-        if (lastStrokeId === sid) lastStrokeId = null;
         continue;
       }
 
@@ -5005,11 +5076,15 @@
           style: orig.style,
           points: runs[r],
         });
-        lastStrokeId = newId;
       }
     }
 
-    sendOps(outOps, { paint: true });
+    const before = {};
+    for (const sid of touched) {
+      const orig = originals.get(sid);
+      if (orig) before[sid] = { ...orig, stroke_id: sid };
+    }
+    sendOps(outOps, { paint: true, undo: inversesAgainst(outOps, pageWith({ strokes: before })) });
     const commitMs = performance.now() - t0;
     Perf.counters.commits += 1;
     Perf.mark("commit_ms", commitMs);
@@ -5639,8 +5714,9 @@
 
     if (imageGesture) {
       const imageId = imageGesture.imageId;
+      const orig = imageGesture.orig;
       imageGesture = null;
-      commitImageTransform(imageId);
+      commitImageTransform(imageId, orig);
       scheduleOverlay();
       updateCursor();
       ev.preventDefault();
@@ -5649,8 +5725,9 @@
 
     if (textGesture) {
       const textId = textGesture.textId;
+      const orig = textGesture.orig;
       textGesture = null;
-      commitTextTransform(textId);
+      commitTextTransform(textId, orig);
       scheduleOverlay();
       updateCursor();
       ev.preventDefault();
@@ -5854,6 +5931,11 @@
       openDocumentFilePicker();
       ev.preventDefault();
     }
+    if ((ev.ctrlKey || ev.metaKey) && !ev.altKey && (ev.code === "KeyZ" || ev.code === "KeyY")) {
+      const redo = ev.code === "KeyY" || ev.shiftKey;
+      runHistory(redo ? "redo" : "undo");
+      ev.preventDefault();
+    }
     if (ev.key === "0" && (ev.ctrlKey || ev.metaKey)) {
       resetView();
       ev.preventDefault();
@@ -5876,16 +5958,13 @@
 
   document.getElementById("btn-clear").onclick = () => {
     if (partialSession) partialSession = null;
-    pendingSyncOps.length = 0;
+    flushSyncOps();
     sendOp({ op: "clear_page", page_id: "p0" });
-    lastStrokeId = null;
   };
 
-  document.getElementById("btn-undo").onclick = () => {
-    if (!lastStrokeId) return;
-    sendOp({ op: "erase_stroke", stroke_id: lastStrokeId, page_id: "p0" });
-    lastStrokeId = null;
-  };
+  document.getElementById("btn-undo").onclick = () => runHistory("undo");
+  document.getElementById("btn-redo").onclick = () => runHistory("redo");
+  syncUndoButtons({ canUndo: false, canRedo: false });
 
   document.getElementById("btn-pair").onclick = () => {
     location.href = "/pair";
