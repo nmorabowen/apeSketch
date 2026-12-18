@@ -81,12 +81,12 @@ python -m apeSketch --root <folder> --sessions <folder>/files --assets <folder>/
 From this checkout (shared OpenSees toolchain venv):
 
 ```powershell
-C:\Users\nmb\venv\opensees_env\Scripts\python.exe -m pip install -e ".[dev]"
-C:\Users\nmb\venv\opensees_env\Scripts\python.exe -m pytest
-C:\Users\nmb\venv\opensees_env\Scripts\python.exe -m apeSketch
+& "$env:USERPROFILE\venv\opensees_venv\Scripts\python.exe" -m pip install -e ".[dev]"
+& "$env:USERPROFILE\venv\opensees_venv\Scripts\python.exe" -m pytest
+& "$env:USERPROFILE\venv\opensees_venv\Scripts\python.exe" -m apeSketch
 ```
 
-Do **not** rely on apeSketch’s local `.venv` for day-to-day work; keep deps in `opensees_env`.
+Do **not** rely on apeSketch’s local `.venv` for day-to-day work; keep deps in `opensees_venv`.
 
 ## Desktop app
 

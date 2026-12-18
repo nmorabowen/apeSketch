@@ -56,7 +56,7 @@ Three facts constrain the design:
    apeCAD files get a message, not a crash.
 7. **Python is found, not bundled.** The shell uses `APESKETCH_PYTHON`, then
    `python` in `<userData>/config.json`, then the shared venv
-   (`%USERPROFILE%\venv\opensees_venv` or `opensees_env`), then `python` on
+   (`%USERPROFILE%\venv\opensees_venv`), then `python` on
    `PATH`. When it runs unpacked from a checkout it sets
    `PYTHONPATH=<checkout>/src` (AGENTS.md trap 1).
 

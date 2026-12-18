@@ -32,14 +32,11 @@ function findPython(userData) {
   const fromConfig = readConfig(userData).python;
   if (typeof fromConfig === "string" && fs.existsSync(fromConfig)) return fromConfig;
   const home = os.homedir();
-  const venvs = ["opensees_venv", "opensees_env"];
-  for (const name of venvs) {
-    const candidate =
-      process.platform === "win32"
-        ? path.join(home, "venv", name, "Scripts", "python.exe")
-        : path.join(home, "venv", name, "bin", "python");
-    if (fs.existsSync(candidate)) return candidate;
-  }
+  const shared =
+    process.platform === "win32"
+      ? path.join(home, "venv", "opensees_venv", "Scripts", "python.exe")
+      : path.join(home, "venv", "opensees_venv", "bin", "python");
+  if (fs.existsSync(shared)) return shared;
   return process.platform === "win32" ? "python" : "python3";
 }
 

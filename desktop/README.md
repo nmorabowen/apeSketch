@@ -34,7 +34,7 @@ The installed app does **not** bundle Python. It looks for one in this order:
 
 1. `APESKETCH_PYTHON` (path to `python.exe`)
 2. `"python"` in `%APPDATA%\apeSketch\config.json`
-3. `%USERPROFILE%\venv\opensees_venv` or `opensees_env`
+3. `%USERPROFILE%\venv\opensees_venv`
 4. `python` on `PATH`
 
 That Python needs an apeSketch version that has `--file` (this branch, or

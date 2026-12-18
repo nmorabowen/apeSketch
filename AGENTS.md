@@ -27,7 +27,7 @@ guide or memory note otherwise), then add one line to the guide pointing to it.
 
 ## Test and lint
 
-Use the shared `opensees_env` venv, not a repo-local `.venv`
+Use the shared `opensees_venv` venv, not a repo-local `.venv`
 ([python-env.md](AProjects/guides/python-env.md)). Run these from the checkout root:
 
 ```powershell
