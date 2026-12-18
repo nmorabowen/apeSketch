@@ -24,6 +24,7 @@ Status: `Proposed` → `Accepted` → `Amended` / `Superseded`.
 | [0012](0012-agent-surface.md) | Agent surface: `AGENTS.md` + one task guide; no quirk lint yet | Proposed |
 | [0013](0013-desktop-shell-file-bound-host.md) | Desktop shell: an Electron window per file, a file-bound host | Proposed |
 | [0014](0014-single-suffix-ape-extension.md) | Single-suffix `.ape` extension, so ape* files open on double-click (amends 0008, 0013) | Proposed |
+| [0015](0015-per-device-undo-redo.md) | Per-device undo and redo, built from inverse ops | Proposed |
 
 ## Template
 
