@@ -1,7 +1,7 @@
 // apeSketch desktop shell: one window per .ape file (ADR 0013, ADR 0014).
 "use strict";
 
-const { app, BrowserWindow, Menu, dialog, ipcMain, shell } = require("electron");
+const { app, BrowserWindow, Menu, dialog, ipcMain, screen, shell } = require("electron");
 const fs = require("node:fs");
 const path = require("node:path");
 const { checkDocument, fileKey, startHost, stopHost } = require("./host");
@@ -210,9 +210,13 @@ async function showNewDialog() {
 function openPairWindow() {
   const board = focusedBoard();
   if (!board) return;
+  // The pair page is about 840 px tall; give it that much content height so the
+  // QR and the buttons show without scrolling, but stay within the work area.
+  const workArea = screen.getDisplayMatching(board.win.getBounds()).workArea;
   const pair = new BrowserWindow({
     width: 520,
-    height: 720,
+    height: Math.min(860, workArea.height - 40),
+    useContentSize: true,
     parent: board.win,
     title: `Pair a tablet — ${path.basename(board.file)}`,
     icon: ICON,
