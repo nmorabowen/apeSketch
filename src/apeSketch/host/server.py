@@ -15,6 +15,7 @@ from pathlib import Path
 from typing import Any
 from urllib.parse import urlparse
 
+from apeSketch.assets import is_asset_id
 from apeSketch.document import Document
 from apeSketch.errors import DocumentError
 from apeSketch.export import page_to_svg
@@ -221,8 +222,8 @@ class SessionHttpHandler(BaseHTTPRequestHandler):
             return
         if path.startswith("/api/asset/"):
             asset_id = path[len("/api/asset/") :].strip("/")
-            if not asset_id or "/" in asset_id:
-                self._send_json(404, {"error": "missing asset id"})
+            if not is_asset_id(asset_id):
+                self._send_json(404, {"error": "missing or malformed asset id"})
                 return
             item = self.server.session.assets.get(asset_id)
             if item is None:

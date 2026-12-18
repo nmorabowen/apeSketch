@@ -3,12 +3,24 @@
 from __future__ import annotations
 
 import base64
+import re
 import secrets
 import threading
 from dataclasses import dataclass
 from pathlib import Path
 
 from apeSketch.errors import DocumentError
+
+ASSET_ID_RE = re.compile(r"^[A-Za-z0-9][A-Za-z0-9_-]{0,127}$")
+"""Every asset id form the store writes (``a-<token_urlsafe>``). No dot, slash,
+backslash or glob character, so an id can never name a file outside the
+asset folder."""
+
+
+def is_asset_id(value: object) -> bool:
+    """Whether ``value`` is a well-formed asset id (see ``ASSET_ID_RE``)."""
+    return isinstance(value, str) and ASSET_ID_RE.match(value) is not None
+
 
 MAX_ASSET_BYTES = 8 * 1024 * 1024
 ALLOWED_MIME = {
@@ -67,6 +79,8 @@ class AssetStore:
         return self.put_bytes(raw, mime)
 
     def get(self, asset_id: str) -> StoredAsset | None:
+        if not is_asset_id(asset_id):
+            return None
         with self._lock:
             item = self._items.get(asset_id)
             if item is not None:

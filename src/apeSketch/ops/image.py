@@ -5,6 +5,7 @@ from __future__ import annotations
 from dataclasses import dataclass
 from typing import Any, ClassVar
 
+from apeSketch.assets import is_asset_id
 from apeSketch.errors import DocumentError
 from apeSketch.ops._base import register, require_id, require_str
 
@@ -26,7 +27,7 @@ class AddImage:
 
     def __post_init__(self) -> None:
         object.__setattr__(self, "image_id", require_id("image_id", self.image_id))
-        object.__setattr__(self, "asset_id", require_id("asset_id", self.asset_id))
+        object.__setattr__(self, "asset_id", _require_asset_id(self.asset_id))
         object.__setattr__(self, "page_id", require_id("page_id", self.page_id))
         object.__setattr__(self, "layer", self.layer.strip() or "images")
         if self.width <= 0 or self.height <= 0:
@@ -178,3 +179,11 @@ class SetImageLock:
         if not isinstance(locked, bool):
             raise DocumentError("locked must be a bool")
         return cls(image_id=image_id, locked=locked, page_id=page_id)
+
+
+def _require_asset_id(value: str) -> str:
+    """A well-formed asset id, or ``DocumentError`` (no path can hide in one)."""
+    stripped = require_id("asset_id", value)
+    if not is_asset_id(stripped):
+        raise DocumentError(f"asset_id {stripped!r} is not a valid asset id")
+    return stripped

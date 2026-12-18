@@ -4,6 +4,8 @@ from __future__ import annotations
 
 from dataclasses import dataclass, field
 
+from apeSketch.assets import is_asset_id
+
 
 @dataclass(frozen=True, slots=True)
 class InkPoint:
@@ -149,6 +151,8 @@ class ImageObject:
             raise ValueError("image_id must be a non-empty string")
         if not isinstance(asset_id, str) or asset_id == "":
             raise ValueError("asset_id must be a non-empty string")
+        if not is_asset_id(asset_id):
+            raise ValueError(f"asset_id {asset_id!r} is not a valid asset id")
         x = data.get("x", 0.0)
         y = data.get("y", 0.0)
         width = data.get("width", 1.0)
