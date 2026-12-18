@@ -6,26 +6,26 @@ that is `C:\Users\nmb\...`, on another `C:\Users\nmora\...`.
 
 | Item | Path |
 |---|---|
-| Venv folder | `%USERPROFILE%\venv\opensees_env` |
-| Python | `%USERPROFILE%\venv\opensees_env\Scripts\python.exe` |
-| Activate (PowerShell) | `& "$env:USERPROFILE\venv\opensees_env\Scripts\Activate.ps1"` |
+| Venv folder | `%USERPROFILE%\venv\opensees_venv` |
+| Python | `%USERPROFILE%\venv\opensees_venv\Scripts\python.exe` |
+| Activate (PowerShell) | `& "$env:USERPROFILE\venv\opensees_venv\Scripts\Activate.ps1"` |
 
 Released package:
 
 ```powershell
-& "$env:USERPROFILE\venv\opensees_env\Scripts\python.exe" -m pip install apeSketch
+& "$env:USERPROFILE\venv\opensees_venv\Scripts\python.exe" -m pip install apeSketch
 ```
 
 Editable checkout (contributors):
 
 ```powershell
-& "$env:USERPROFILE\venv\opensees_env\Scripts\python.exe" -m pip install -e ".[dev]"
+& "$env:USERPROFILE\venv\opensees_venv\Scripts\python.exe" -m pip install -e ".[dev]"
 ```
 
 `websockets` and `segno` are base dependencies (live WS + QR pairing).
 
 ```powershell
-& "$env:USERPROFILE\venv\opensees_env\Scripts\python.exe" -m apeSketch
+& "$env:USERPROFILE\venv\opensees_venv\Scripts\python.exe" -m apeSketch
 ```
 
 ## Worktrees and editable installs

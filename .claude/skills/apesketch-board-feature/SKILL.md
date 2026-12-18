@@ -37,7 +37,7 @@ reasoning lives there, not here.
 - [ ] The op kind must not collide with a private `Document` name.
       adding-an-op.md, step 4 (the name is the dispatch).
 - [ ] The wire format is locked by the round-trips in `tests/test_ops.py`.
-      ADR 0011, "Consequences". The `.ape.json` envelope stays: ADR 0008,
+      ADR 0011, "Consequences". The ape* envelope stays: ADR 0008,
       "Decision" item 3.
 - [ ] The host uses only the public core API: `apeSketch.export`, never
       `Document._*`. ADR 0011, "Growth rules" item 2 (the pre-0011 host reached

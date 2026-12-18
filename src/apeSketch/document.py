@@ -8,6 +8,7 @@ one op class (in ``apeSketch.ops``) plus one handler method here.
 from __future__ import annotations
 
 import json
+import os
 from pathlib import Path
 from typing import Any
 
@@ -396,7 +397,11 @@ class Document:
         return cls.from_dict({str(k): v for k, v in parsed.items()})
 
     def save(self, path: str | Path) -> None:
-        Path(path).write_text(self.to_json(), encoding="utf-8")
+        """Write the document atomically: a reader never sees half a file."""
+        target = Path(path)
+        tmp = target.with_name(f".{target.name}.tmp")
+        tmp.write_text(self.to_json(), encoding="utf-8")
+        os.replace(tmp, target)
 
     @classmethod
     def load(cls, path: str | Path) -> Document:

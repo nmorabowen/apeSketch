@@ -19,6 +19,7 @@ decision, write a new ADR; do not edit the old one.
 | Adding an op (the step-by-step procedure) | [`AProjects/guides/adding-an-op.md`](AProjects/guides/adding-an-op.md) |
 | Anything that can change ink, erase or pan speed | [`AProjects/guides/perf-profile.md`](AProjects/guides/perf-profile.md) |
 | Choosing a Python environment | [`AProjects/guides/python-env.md`](AProjects/guides/python-env.md) |
+| Changing the desktop app (`desktop/`), `--file` or `--exit-with-stdin` | [ADR 0013](AProjects/adrs/0013-desktop-shell-file-bound-host.md) and [`desktop/README.md`](desktop/README.md) |
 
 The guide is a checklist that points into the ADRs, specs and guides. When you
 learn a new trap, write it where it belongs (an ADR if it decides something, a
@@ -26,7 +27,7 @@ guide or memory note otherwise), then add one line to the guide pointing to it.
 
 ## Test and lint
 
-Use the shared `opensees_env` venv, not a repo-local `.venv`
+Use the shared `opensees_venv` venv, not a repo-local `.venv`
 ([python-env.md](AProjects/guides/python-env.md)). Run these from the checkout root:
 
 ```powershell
@@ -94,7 +95,8 @@ python -m apeSketch --root <scratch-dir> --port 0 --no-browser
   `--assets` and read `GET /api/host` (ADR 0007). Workbench may assign
   `server.SESSIONS_DIR` / `server.ASSET_DIR` before `main()`. Keep that
   contract (ADR 0011, "Consequences"; `host/cli.py`).
-- **apeCAD** shares the `.ape.json` envelope, routed by the `schema` field
+- **apeCAD** shares the ape* envelope, routed by the `schema` field. The
+  suffix is `.ape` (ADR 0014), and `.ape.json` is still read
   (ADR 0008).
 - The full map is in [`AProjects/memory/coupling.md`](AProjects/memory/coupling.md).
 

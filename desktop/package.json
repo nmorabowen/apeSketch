@@ -1,0 +1,111 @@
+{
+  "name": "apesketch-desktop",
+  "productName": "apeSketch",
+  "version": "0.1.0",
+  "private": true,
+  "description": "Desktop shell for apeSketch: one window per .ape file (ADR 0013, ADR 0014)",
+  "license": "MIT",
+  "main": "main.js",
+  "scripts": {
+    "start": "electron .",
+    "dist": "electron-builder",
+    "dist:dir": "electron-builder --dir"
+  },
+  "devDependencies": {
+    "electron": "45.8.2",
+    "electron-builder": "26.18.0"
+  },
+  "build": {
+    "appId": "com.ape-ingenieria.apesketch",
+    "productName": "apeSketch",
+    "directories": {
+      "buildResources": "resources",
+      "output": "dist"
+    },
+    "files": [
+      "main.js",
+      "host.js",
+      "preload.js",
+      "start.html",
+      "resources/icon.png"
+    ],
+    "win": {
+      "target": "nsis",
+      "icon": "resources/icon.png",
+      "fileAssociations": [
+        {
+          "ext": "ape",
+          "name": "apeSketch document",
+          "description": "ape* document (apeSketch)",
+          "role": "Editor",
+          "mimeType": "application/vnd.ape+json"
+        }
+      ]
+    },
+    "nsis": {
+      "oneClick": false,
+      "perMachine": false,
+      "allowToChangeInstallationDirectory": true,
+      "include": "resources/installer.nsh"
+    },
+    "mac": {
+      "category": "public.app-category.graphics-design",
+      "icon": "resources/icon.png",
+      "extendInfo": {
+        "UTExportedTypeDeclarations": [
+          {
+            "UTTypeIdentifier": "com.ape-ingenieria.ape-document",
+            "UTTypeDescription": "ape* document",
+            "UTTypeConformsTo": [
+              "public.json",
+              "public.data"
+            ],
+            "UTTypeTagSpecification": {
+              "public.filename-extension": [
+                "ape"
+              ],
+              "public.mime-type": [
+                "application/vnd.ape+json"
+              ]
+            }
+          }
+        ],
+        "CFBundleDocumentTypes": [
+          {
+            "CFBundleTypeName": "apeSketch document",
+            "CFBundleTypeRole": "Editor",
+            "LSHandlerRank": "Owner",
+            "LSItemContentTypes": [
+              "com.ape-ingenieria.ape-document"
+            ]
+          },
+          {
+            "CFBundleTypeName": "JSON document",
+            "CFBundleTypeRole": "Editor",
+            "LSHandlerRank": "Alternate",
+            "LSItemContentTypes": [
+              "public.json"
+            ]
+          }
+        ]
+      }
+    },
+    "linux": {
+      "target": "AppImage",
+      "icon": "resources/icon.png",
+      "category": "Graphics",
+      "fileAssociations": [
+        {
+          "ext": "ape",
+          "name": "apeSketch document",
+          "description": "ape* document (apeSketch)",
+          "role": "Editor",
+          "mimeType": "application/vnd.ape+json"
+        }
+      ],
+      "mimeTypes": [
+        "application/vnd.ape+json"
+      ]
+    }
+  }
+}
