@@ -1,0 +1,1664 @@
+{
+  "cases": [
+    {
+      "expected": {
+        "blocks": [
+          {
+            "lines": [
+              {
+                "height": 35,
+                "text": "Muro de ",
+                "width": 90.60792541503906
+              },
+              {
+                "height": 35,
+                "text": "corte M1 ",
+                "width": 95.70391845703125
+              },
+              {
+                "height": 35,
+                "text": "en eje 4: ",
+                "width": 94.47189331054688
+              },
+              {
+                "height": 35,
+                "text": "espesor ",
+                "width": 88.0599365234375
+              },
+              {
+                "height": 35,
+                "text": "30 cm, f'c ",
+                "width": 103.93589782714844
+              },
+              {
+                "height": 35,
+                "text": "280 ",
+                "width": 44.687957763671875
+              },
+              {
+                "height": 35,
+                "text": "kg/cm2, ",
+                "width": 86.77192687988281
+              },
+              {
+                "height": 35,
+                "text": "refuerzo ",
+                "width": 90.60792541503906
+              },
+              {
+                "height": 35,
+                "text": "vertical 2 ",
+                "width": 99.53990173339844
+              },
+              {
+                "height": 35,
+                "text": "capas de ",
+                "width": 99.56791687011719
+              },
+              {
+                "height": 35,
+                "text": "16 mm a ",
+                "width": 95.70391845703125
+              },
+              {
+                "height": 35,
+                "text": "20 cm.",
+                "width": 68.90794372558594
+              }
+            ],
+            "max_width": 112
+          }
+        ],
+        "content_height": 430
+      },
+      "id": "w01",
+      "name": "para width 120",
+      "text": {
+        "blocks": [
+          {
+            "indent": 0,
+            "kind": "p",
+            "runs": [
+              {
+                "text": "Muro de corte M1 en eje 4: espesor 30 cm, f'c 280 kg/cm2, refuerzo vertical 2 capas de 16 mm a 20 cm."
+              }
+            ]
+          }
+        ],
+        "bold": false,
+        "font_size": 28,
+        "italic": false,
+        "width": 120
+      }
+    },
+    {
+      "expected": {
+        "blocks": [
+          {
+            "lines": [
+              {
+                "height": 35,
+                "text": "Muro de corte M1 ",
+                "width": 186.3118438720703
+              },
+              {
+                "height": 35,
+                "text": "en eje 4: espesor ",
+                "width": 182.53182983398438
+              },
+              {
+                "height": 35,
+                "text": "30 cm, f'c 280 ",
+                "width": 148.6238555908203
+              },
+              {
+                "height": 35,
+                "text": "kg/cm2, refuerzo ",
+                "width": 177.37985229492188
+              },
+              {
+                "height": 35,
+                "text": "vertical 2 capas ",
+                "width": 167.18785095214844
+              },
+              {
+                "height": 35,
+                "text": "de 16 mm a 20 ",
+                "width": 159.54385375976562
+              },
+              {
+                "height": 35,
+                "text": "cm.",
+                "width": 36.98797607421875
+              }
+            ],
+            "max_width": 192
+          }
+        ],
+        "content_height": 255
+      },
+      "id": "w02",
+      "name": "para width 200",
+      "text": {
+        "blocks": [
+          {
+            "indent": 0,
+            "kind": "p",
+            "runs": [
+              {
+                "text": "Muro de corte M1 en eje 4: espesor 30 cm, f'c 280 kg/cm2, refuerzo vertical 2 capas de 16 mm a 20 cm."
+              }
+            ]
+          }
+        ],
+        "bold": false,
+        "font_size": 28,
+        "italic": false,
+        "width": 200
+      }
+    },
+    {
+      "expected": {
+        "blocks": [
+          {
+            "lines": [
+              {
+                "height": 35,
+                "text": "Muro de corte M1 en eje 4: ",
+                "width": 280.7837371826172
+              },
+              {
+                "height": 35,
+                "text": "espesor 30 cm, f'c 280 ",
+                "width": 236.6837921142578
+              },
+              {
+                "height": 35,
+                "text": "kg/cm2, refuerzo vertical 2 ",
+                "width": 276.9197540283203
+              },
+              {
+                "height": 35,
+                "text": "capas de 16 mm a 20 cm.",
+                "width": 264.1797790527344
+              }
+            ],
+            "max_width": 312
+          }
+        ],
+        "content_height": 150
+      },
+      "id": "w03",
+      "name": "para width 320",
+      "text": {
+        "blocks": [
+          {
+            "indent": 0,
+            "kind": "p",
+            "runs": [
+              {
+                "text": "Muro de corte M1 en eje 4: espesor 30 cm, f'c 280 kg/cm2, refuerzo vertical 2 capas de 16 mm a 20 cm."
+              }
+            ]
+          }
+        ],
+        "bold": false,
+        "font_size": 28,
+        "italic": false,
+        "width": 320
+      }
+    },
+    {
+      "expected": {
+        "blocks": [
+          {
+            "lines": [
+              {
+                "height": 35,
+                "text": "Muro de corte M1 en eje 4: espesor 30 cm, f'c ",
+                "width": 472.7795715332031
+              },
+              {
+                "height": 35,
+                "text": "280 kg/cm2, refuerzo vertical 2 capas de 16 ",
+                "width": 453.09559631347656
+              },
+              {
+                "height": 35,
+                "text": "mm a 20 cm.",
+                "width": 132.69189453125
+              }
+            ],
+            "max_width": 472
+          }
+        ],
+        "content_height": 115
+      },
+      "id": "w04",
+      "name": "para width 480",
+      "text": {
+        "blocks": [
+          {
+            "indent": 0,
+            "kind": "p",
+            "runs": [
+              {
+                "text": "Muro de corte M1 en eje 4: espesor 30 cm, f'c 280 kg/cm2, refuerzo vertical 2 capas de 16 mm a 20 cm."
+              }
+            ]
+          }
+        ],
+        "bold": false,
+        "font_size": 28,
+        "italic": false,
+        "width": 480
+      }
+    },
+    {
+      "expected": {
+        "blocks": [
+          {
+            "lines": [
+              {
+                "height": 35,
+                "text": "Muro de corte M1 en eje 4: espesor 30 cm, f'c 280 kg/cm2, refuerzo vertical 2 ",
+                "width": 794.3872833251953
+              },
+              {
+                "height": 35,
+                "text": "capas de 16 mm a 20 cm.",
+                "width": 264.1797790527344
+              }
+            ],
+            "max_width": 792
+          }
+        ],
+        "content_height": 80
+      },
+      "id": "w05",
+      "name": "para width 800",
+      "text": {
+        "blocks": [
+          {
+            "indent": 0,
+            "kind": "p",
+            "runs": [
+              {
+                "text": "Muro de corte M1 en eje 4: espesor 30 cm, f'c 280 kg/cm2, refuerzo vertical 2 capas de 16 mm a 20 cm."
+              }
+            ]
+          }
+        ],
+        "bold": false,
+        "font_size": 28,
+        "italic": false,
+        "width": 800
+      }
+    },
+    {
+      "expected": {
+        "blocks": [
+          {
+            "lines": [
+              {
+                "height": 15,
+                "text": "Muro de corte M1 en eje 4: espesor 30 cm, f'c 280 kg/cm2, ",
+                "width": 258.95977783203125
+              },
+              {
+                "height": 15,
+                "text": "refuerzo vertical 2 capas de 16 mm a 20 cm.",
+                "width": 194.7118377685547
+              }
+            ],
+            "max_width": 292
+          }
+        ],
+        "content_height": 40
+      },
+      "id": "w06",
+      "name": "para fs 12",
+      "text": {
+        "blocks": [
+          {
+            "indent": 0,
+            "kind": "p",
+            "runs": [
+              {
+                "text": "Muro de corte M1 en eje 4: espesor 30 cm, f'c 280 kg/cm2, refuerzo vertical 2 capas de 16 mm a 20 cm."
+              }
+            ]
+          }
+        ],
+        "bold": false,
+        "font_size": 12,
+        "italic": false,
+        "width": 300
+      }
+    },
+    {
+      "expected": {
+        "blocks": [
+          {
+            "lines": [
+              {
+                "height": 20,
+                "text": "Muro de corte M1 en eje 4: espesor 30 cm, f'c ",
+                "width": 270.15968322753906
+              },
+              {
+                "height": 20,
+                "text": "280 kg/cm2, refuerzo vertical 2 capas de 16 mm a ",
+                "width": 295.3596649169922
+              },
+              {
+                "height": 20,
+                "text": "20 cm.",
+                "width": 39.37596130371094
+              }
+            ],
+            "max_width": 292
+          }
+        ],
+        "content_height": 70
+      },
+      "id": "w07",
+      "name": "para fs 16",
+      "text": {
+        "blocks": [
+          {
+            "indent": 0,
+            "kind": "p",
+            "runs": [
+              {
+                "text": "Muro de corte M1 en eje 4: espesor 30 cm, f'c 280 kg/cm2, refuerzo vertical 2 capas de 16 mm a 20 cm."
+              }
+            ]
+          }
+        ],
+        "bold": false,
+        "font_size": 16,
+        "italic": false,
+        "width": 300
+      }
+    },
+    {
+      "expected": {
+        "blocks": [
+          {
+            "lines": [
+              {
+                "height": 25,
+                "text": "Muro de corte M1 en eje 4: espesor 30 ",
+                "width": 286.25982666015625
+              },
+              {
+                "height": 25,
+                "text": "cm, f'c 280 kg/cm2, refuerzo vertical 2 ",
+                "width": 281.1598358154297
+              },
+              {
+                "height": 25,
+                "text": "capas de 16 mm a 20 cm.",
+                "width": 188.69989013671875
+              }
+            ],
+            "max_width": 292
+          }
+        ],
+        "content_height": 85
+      },
+      "id": "w08",
+      "name": "para fs 20",
+      "text": {
+        "blocks": [
+          {
+            "indent": 0,
+            "kind": "p",
+            "runs": [
+              {
+                "text": "Muro de corte M1 en eje 4: espesor 30 cm, f'c 280 kg/cm2, refuerzo vertical 2 capas de 16 mm a 20 cm."
+              }
+            ]
+          }
+        ],
+        "bold": false,
+        "font_size": 20,
+        "italic": false,
+        "width": 300
+      }
+    },
+    {
+      "expected": {
+        "blocks": [
+          {
+            "lines": [
+              {
+                "height": 45,
+                "text": "Muro de corte M1 en ",
+                "width": 280.58392333984375
+              },
+              {
+                "height": 45,
+                "text": "eje 4: espesor 30 cm, ",
+                "width": 290.4479064941406
+              },
+              {
+                "height": 45,
+                "text": "f'c 280 kg/cm2, ",
+                "width": 205.84793090820312
+              },
+              {
+                "height": 45,
+                "text": "refuerzo vertical 2 ",
+                "width": 244.47589111328125
+              },
+              {
+                "height": 45,
+                "text": "capas de 16 mm a 20 ",
+                "width": 292.10394287109375
+              },
+              {
+                "height": 45,
+                "text": "cm.",
+                "width": 47.55598449707031
+              }
+            ],
+            "max_width": 292
+          }
+        ],
+        "content_height": 280
+      },
+      "id": "w09",
+      "name": "para fs 36",
+      "text": {
+        "blocks": [
+          {
+            "indent": 0,
+            "kind": "p",
+            "runs": [
+              {
+                "text": "Muro de corte M1 en eje 4: espesor 30 cm, f'c 280 kg/cm2, refuerzo vertical 2 capas de 16 mm a 20 cm."
+              }
+            ]
+          }
+        ],
+        "bold": false,
+        "font_size": 36,
+        "italic": false,
+        "width": 300
+      }
+    },
+    {
+      "expected": {
+        "blocks": [
+          {
+            "lines": [
+              {
+                "height": 60,
+                "text": "Muro de corte ",
+                "width": 253.77597045898438
+              },
+              {
+                "height": 60,
+                "text": "M1 en eje 4: ",
+                "width": 227.5679931640625
+              },
+              {
+                "height": 60,
+                "text": "espesor 30 cm, ",
+                "width": 280.03196716308594
+              },
+              {
+                "height": 60,
+                "text": "f'c 280 kg/cm2, ",
+                "width": 274.46397399902344
+              },
+              {
+                "height": 60,
+                "text": "refuerzo vertical ",
+                "width": 293.1359405517578
+              },
+              {
+                "height": 60,
+                "text": "2 capas de 16 ",
+                "width": 258.239990234375
+              },
+              {
+                "height": 60,
+                "text": "mm a 20 cm.",
+                "width": 227.47198486328125
+              }
+            ],
+            "max_width": 292
+          }
+        ],
+        "content_height": 430
+      },
+      "id": "w10",
+      "name": "para fs 48",
+      "text": {
+        "blocks": [
+          {
+            "indent": 0,
+            "kind": "p",
+            "runs": [
+              {
+                "text": "Muro de corte M1 en eje 4: espesor 30 cm, f'c 280 kg/cm2, refuerzo vertical 2 capas de 16 mm a 20 cm."
+              }
+            ]
+          }
+        ],
+        "bold": false,
+        "font_size": 48,
+        "italic": false,
+        "width": 300
+      }
+    },
+    {
+      "expected": {
+        "blocks": [
+          {
+            "lines": [
+              {
+                "height": 27.5,
+                "text": "Muro de corte M1 en eje 4: ",
+                "width": 231.5937957763672
+              },
+              {
+                "height": 27.5,
+                "text": "espesor 30 cm, f'c 280 kg/cm2, ",
+                "width": 268.0478210449219
+              },
+              {
+                "height": 27.5,
+                "text": "refuerzo vertical 2 capas de 16 ",
+                "width": 266.7498016357422
+              },
+              {
+                "height": 27.5,
+                "text": "mm a 20 cm.",
+                "width": 108.30593872070312
+              }
+            ],
+            "max_width": 292
+          }
+        ],
+        "content_height": 120
+      },
+      "id": "w11",
+      "name": "bold box",
+      "text": {
+        "blocks": [
+          {
+            "indent": 0,
+            "kind": "p",
+            "runs": [
+              {
+                "text": "Muro de corte M1 en eje 4: espesor 30 cm, f'c 280 kg/cm2, refuerzo vertical 2 capas de 16 mm a 20 cm."
+              }
+            ]
+          }
+        ],
+        "bold": true,
+        "font_size": 22,
+        "italic": false,
+        "width": 300
+      }
+    },
+    {
+      "expected": {
+        "blocks": [
+          {
+            "lines": [
+              {
+                "height": 27.5,
+                "text": "Muro de corte M1 en eje 4: espesor ",
+                "width": 289.80580139160156
+              },
+              {
+                "height": 27.5,
+                "text": "30 cm, f'c 280 kg/cm2, refuerzo ",
+                "width": 256.1457824707031
+              },
+              {
+                "height": 27.5,
+                "text": "vertical 2 capas de 16 mm a 20 cm.",
+                "width": 285.77976989746094
+              }
+            ],
+            "max_width": 292
+          }
+        ],
+        "content_height": 92.5
+      },
+      "id": "w12",
+      "name": "italic box",
+      "text": {
+        "blocks": [
+          {
+            "indent": 0,
+            "kind": "p",
+            "runs": [
+              {
+                "text": "Muro de corte M1 en eje 4: espesor 30 cm, f'c 280 kg/cm2, refuerzo vertical 2 capas de 16 mm a 20 cm."
+              }
+            ]
+          }
+        ],
+        "bold": false,
+        "font_size": 22,
+        "italic": true,
+        "width": 300
+      }
+    },
+    {
+      "expected": {
+        "blocks": [
+          {
+            "lines": [
+              {
+                "height": 27.5,
+                "text": "Muro de corte M1 en eje 4: ",
+                "width": 231.5937957763672
+              },
+              {
+                "height": 27.5,
+                "text": "espesor 30 cm, f'c 280 kg/cm2, ",
+                "width": 268.0478210449219
+              },
+              {
+                "height": 27.5,
+                "text": "refuerzo vertical 2 capas de 16 ",
+                "width": 266.7498016357422
+              },
+              {
+                "height": 27.5,
+                "text": "mm a 20 cm.",
+                "width": 108.30593872070312
+              }
+            ],
+            "max_width": 292
+          }
+        ],
+        "content_height": 120
+      },
+      "id": "w13",
+      "name": "bold italic box",
+      "text": {
+        "blocks": [
+          {
+            "indent": 0,
+            "kind": "p",
+            "runs": [
+              {
+                "text": "Muro de corte M1 en eje 4: espesor 30 cm, f'c 280 kg/cm2, refuerzo vertical 2 capas de 16 mm a 20 cm."
+              }
+            ]
+          }
+        ],
+        "bold": true,
+        "font_size": 22,
+        "italic": true,
+        "width": 300
+      }
+    },
+    {
+      "expected": {
+        "blocks": [
+          {
+            "lines": [
+              {
+                "height": 25,
+                "text": "Cortante Vu = 85 t en la base del ",
+                "width": 246.61984252929688
+              },
+              {
+                "height": 35,
+                "text": "muro, verificar con phi Vn ",
+                "width": 216.00787353515625
+              },
+              {
+                "height": 25,
+                "text": "segun ACI 318-25.",
+                "width": 136.75991821289062
+              }
+            ],
+            "max_width": 252
+          }
+        ],
+        "content_height": 95
+      },
+      "id": "w14",
+      "name": "mixed runs",
+      "text": {
+        "blocks": [
+          {
+            "indent": 0,
+            "kind": "p",
+            "runs": [
+              {
+                "text": "Cortante "
+              },
+              {
+                "bold": true,
+                "text": "Vu = 85 t"
+              },
+              {
+                "text": " en la base del muro, "
+              },
+              {
+                "italic": true,
+                "text": "verificar"
+              },
+              {
+                "text": " con "
+              },
+              {
+                "bold": true,
+                "font_size": 28,
+                "text": "phi Vn"
+              },
+              {
+                "text": " segun ACI 318-25."
+              }
+            ]
+          }
+        ],
+        "bold": false,
+        "font_size": 20,
+        "italic": false,
+        "width": 260
+      }
+    },
+    {
+      "expected": {
+        "blocks": [
+          {
+            "lines": [
+              {
+                "height": 30,
+                "text": "Supercalifragilisticoespialidoso ",
+                "width": 280.05592346191406
+              },
+              {
+                "height": 30,
+                "text": "y otra",
+                "width": 49.22398376464844
+              }
+            ],
+            "max_width": 112
+          }
+        ],
+        "content_height": 70
+      },
+      "id": "w15",
+      "name": "long word overflow",
+      "text": {
+        "blocks": [
+          {
+            "indent": 0,
+            "kind": "p",
+            "runs": [
+              {
+                "text": "Supercalifragilisticoespialidoso y otra"
+              }
+            ]
+          }
+        ],
+        "bold": false,
+        "font_size": 24,
+        "italic": false,
+        "width": 120
+      }
+    },
+    {
+      "expected": {
+        "blocks": [
+          {
+            "lines": [
+              {
+                "height": 25,
+                "text": "a    b     c      d       e        f         ",
+                "width": 227.0798797607422
+              },
+              {
+                "height": 25,
+                "text": "g",
+                "width": 9.1199951171875
+              }
+            ],
+            "max_width": 192
+          }
+        ],
+        "content_height": 60
+      },
+      "id": "w16",
+      "name": "multiple spaces",
+      "text": {
+        "blocks": [
+          {
+            "indent": 0,
+            "kind": "p",
+            "runs": [
+              {
+                "text": "a    b     c      d       e        f         g"
+              }
+            ]
+          }
+        ],
+        "bold": false,
+        "font_size": 20,
+        "italic": false,
+        "width": 200
+      }
+    },
+    {
+      "expected": {
+        "blocks": [
+          {
+            "lines": [
+              {
+                "height": 25,
+                "text": "col1\tcol2\tcol3 fin   ",
+                "width": 135.83993530273438
+              }
+            ],
+            "max_width": 172
+          }
+        ],
+        "content_height": 40
+      },
+      "id": "w17",
+      "name": "tabs and trailing space",
+      "text": {
+        "blocks": [
+          {
+            "indent": 0,
+            "kind": "p",
+            "runs": [
+              {
+                "text": "col1\tcol2\tcol3 fin   "
+              }
+            ]
+          }
+        ],
+        "bold": false,
+        "font_size": 20,
+        "italic": false,
+        "width": 180
+      }
+    },
+    {
+      "expected": {
+        "blocks": [
+          {
+            "lines": [
+              {
+                "height": 25,
+                "text": "",
+                "width": 0
+              }
+            ],
+            "max_width": 192
+          },
+          {
+            "lines": [
+              {
+                "height": 25,
+                "text": "despues",
+                "width": 61.999969482421875
+              }
+            ],
+            "max_width": 192
+          }
+        ],
+        "content_height": 62
+      },
+      "id": "w18",
+      "name": "empty block",
+      "text": {
+        "blocks": [
+          {
+            "indent": 0,
+            "kind": "p",
+            "runs": [
+              {
+                "text": ""
+              }
+            ]
+          },
+          {
+            "indent": 0,
+            "kind": "p",
+            "runs": [
+              {
+                "text": "despues"
+              }
+            ]
+          }
+        ],
+        "bold": false,
+        "font_size": 20,
+        "italic": false,
+        "width": 200
+      }
+    },
+    {
+      "expected": {
+        "blocks": [
+          {
+            "lines": [
+              {
+                "height": 25,
+                "text": "Muro de corte M1 en eje 4: ",
+                "width": 200.55987548828125
+              },
+              {
+                "height": 25,
+                "text": "espesor 30 cm, f'c 280 kg/cm2, ",
+                "width": 231.0398712158203
+              },
+              {
+                "height": 25,
+                "text": "refuerzo vertical 2 capas de 16 ",
+                "width": 229.7398681640625
+              },
+              {
+                "height": 25,
+                "text": "mm a 20 cm.",
+                "width": 94.77993774414062
+              }
+            ],
+            "max_width": 234
+          },
+          {
+            "lines": [
+              {
+                "height": 25,
+                "text": "sub item con texto largo que ",
+                "width": 211.51988220214844
+              },
+              {
+                "height": 25,
+                "text": "envuelve",
+                "width": 65.63996887207031
+              }
+            ],
+            "max_width": 216
+          }
+        ],
+        "content_height": 162
+      },
+      "id": "w19",
+      "name": "ul list",
+      "text": {
+        "blocks": [
+          {
+            "indent": 0,
+            "kind": "ul",
+            "runs": [
+              {
+                "text": "Muro de corte M1 en eje 4: espesor 30 cm, f'c 280 kg/cm2, refuerzo vertical 2 capas de 16 mm a 20 cm."
+              }
+            ]
+          },
+          {
+            "indent": 1,
+            "kind": "ul",
+            "runs": [
+              {
+                "text": "sub item con texto largo que envuelve"
+              }
+            ]
+          }
+        ],
+        "bold": false,
+        "font_size": 20,
+        "italic": false,
+        "width": 260
+      }
+    },
+    {
+      "expected": {
+        "blocks": [
+          {
+            "lines": [
+              {
+                "height": 22.5,
+                "text": "primero",
+                "width": 50.84992980957031
+              }
+            ],
+            "max_width": 234
+          },
+          {
+            "lines": [
+              {
+                "height": 22.5,
+                "text": "Muro de corte M1 en eje 4: ",
+                "width": 180.5037384033203
+              },
+              {
+                "height": 22.5,
+                "text": "espesor 30 cm, f'c 280 ",
+                "width": 152.15377807617188
+              },
+              {
+                "height": 22.5,
+                "text": "kg/cm2, refuerzo vertical 2 ",
+                "width": 178.01971435546875
+              },
+              {
+                "height": 22.5,
+                "text": "capas de 16 mm a 20 cm.",
+                "width": 169.8297882080078
+              }
+            ],
+            "max_width": 198
+          },
+          {
+            "lines": [
+              {
+                "height": 22.5,
+                "text": "Muro de corte M1 en eje 4: ",
+                "width": 180.5037384033203
+              },
+              {
+                "height": 22.5,
+                "text": "espesor 30 cm, f'c 280 ",
+                "width": 152.15377807617188
+              },
+              {
+                "height": 22.5,
+                "text": "kg/cm2, refuerzo vertical 2 ",
+                "width": 178.01971435546875
+              },
+              {
+                "height": 22.5,
+                "text": "capas de 16 mm a 20 cm.",
+                "width": 169.8297882080078
+              }
+            ],
+            "max_width": 198
+          }
+        ],
+        "content_height": 216.5
+      },
+      "id": "w20",
+      "name": "ol list deep",
+      "text": {
+        "blocks": [
+          {
+            "indent": 0,
+            "kind": "ol",
+            "runs": [
+              {
+                "text": "primero"
+              }
+            ]
+          },
+          {
+            "indent": 2,
+            "kind": "ol",
+            "runs": [
+              {
+                "text": "Muro de corte M1 en eje 4: espesor 30 cm, f'c 280 kg/cm2, refuerzo vertical 2 capas de 16 mm a 20 cm."
+              }
+            ]
+          },
+          {
+            "indent": 3,
+            "kind": "p",
+            "runs": [
+              {
+                "text": "Muro de corte M1 en eje 4: espesor 30 cm, f'c 280 kg/cm2, refuerzo vertical 2 capas de 16 mm a 20 cm."
+              }
+            ]
+          }
+        ],
+        "bold": false,
+        "font_size": 18,
+        "italic": false,
+        "width": 260
+      }
+    },
+    {
+      "expected": {
+        "blocks": [
+          {
+            "lines": [
+              {
+                "height": 25,
+                "text": "uno ",
+                "width": 31.91998291015625
+              },
+              {
+                "height": 25,
+                "text": "dos ",
+                "width": 30.999984741210938
+              },
+              {
+                "height": 25,
+                "text": "tres",
+                "width": 27.339981079101562
+              }
+            ],
+            "max_width": 8
+          }
+        ],
+        "content_height": 85
+      },
+      "id": "w21",
+      "name": "narrow min width",
+      "text": {
+        "blocks": [
+          {
+            "indent": 0,
+            "kind": "p",
+            "runs": [
+              {
+                "text": "uno dos tres"
+              }
+            ]
+          }
+        ],
+        "bold": false,
+        "font_size": 20,
+        "italic": false,
+        "width": 10
+      }
+    },
+    {
+      "expected": {
+        "blocks": [
+          {
+            "lines": [
+              {
+                "height": 27.5,
+                "text": "Cimentación, losa de ",
+                "width": 175.49386596679688
+              },
+              {
+                "height": 27.5,
+                "text": "cimentación, función, ",
+                "width": 177.51785278320312
+              },
+              {
+                "height": 27.5,
+                "text": "año, pequeño, ÁÉÍÓÚ ñÑ ",
+                "width": 209.61587524414062
+              },
+              {
+                "height": 27.5,
+                "text": "ü",
+                "width": 10.031997680664062
+              }
+            ],
+            "max_width": 212
+          }
+        ],
+        "content_height": 120
+      },
+      "id": "w22",
+      "name": "accents es",
+      "text": {
+        "blocks": [
+          {
+            "indent": 0,
+            "kind": "p",
+            "runs": [
+              {
+                "text": "Cimentación, losa de cimentación, función, año, pequeño, ÁÉÍÓÚ ñÑ ü"
+              }
+            ]
+          }
+        ],
+        "bold": false,
+        "font_size": 22,
+        "italic": false,
+        "width": 220
+      }
+    },
+    {
+      "expected": {
+        "blocks": [
+          {
+            "lines": [
+              {
+                "height": 25,
+                "text": "0.85·f'c = 238 kg/cm², ",
+                "width": 161.3199005126953
+              },
+              {
+                "height": 25,
+                "text": "ρ=0.0025; (1/2)·b·h³ ≈ ",
+                "width": 168.19520568847656
+              },
+              {
+                "height": 25,
+                "text": "1.2e6 [mm⁴]",
+                "width": 87.49993896484375
+              }
+            ],
+            "max_width": 192
+          }
+        ],
+        "content_height": 85
+      },
+      "id": "w23",
+      "name": "digits punct",
+      "text": {
+        "blocks": [
+          {
+            "indent": 0,
+            "kind": "p",
+            "runs": [
+              {
+                "text": "0.85·f'c = 238 kg/cm², ρ=0.0025; (1/2)·b·h³ ≈ 1.2e6 [mm⁴]"
+              }
+            ]
+          }
+        ],
+        "bold": false,
+        "font_size": 20,
+        "italic": false,
+        "width": 200
+      }
+    },
+    {
+      "expected": {
+        "blocks": [
+          {
+            "lines": [
+              {
+                "height": 27.5,
+                "text": "φVn ≥ Ve; Vn = Acv(αc λ ",
+                "width": 216.07603454589844
+              },
+              {
+                "height": 27.5,
+                "text": "√f'c + ρt fy); C = Φᵀ ρ Φ",
+                "width": 204.8971710205078
+              }
+            ],
+            "max_width": 232
+          }
+        ],
+        "content_height": 65
+      },
+      "id": "w24",
+      "name": "engineering unicode",
+      "text": {
+        "blocks": [
+          {
+            "indent": 0,
+            "kind": "p",
+            "runs": [
+              {
+                "text": "φVn ≥ Ve; Vn = Acv(αc λ √f'c + ρt fy); C = Φᵀ ρ Φ"
+              }
+            ]
+          }
+        ],
+        "bold": false,
+        "font_size": 22,
+        "italic": false,
+        "width": 240
+      }
+    },
+    {
+      "expected": {
+        "blocks": [
+          {
+            "lines": [
+              {
+                "height": 20,
+                "text": "Muro de corte M1 en eje 4: espesor 30 cm, f'c 280 ",
+                "width": 295.6956481933594
+              },
+              {
+                "height": 20,
+                "text": "kg/cm2, refuerzo vertical 2 capas de 16 mm a 20 cm.",
+                "width": 309.1996612548828
+              }
+            ],
+            "max_width": 332
+          },
+          {
+            "lines": [
+              {
+                "height": 20,
+                "text": "Muro de corte M1 en eje 4: espesor 30 cm, f'c 280 ",
+                "width": 295.6956481933594
+              },
+              {
+                "height": 20,
+                "text": "kg/cm2, refuerzo vertical 2 capas de 16 mm a 20 cm.",
+                "width": 309.1996612548828
+              }
+            ],
+            "max_width": 332
+          },
+          {
+            "lines": [
+              {
+                "height": 20,
+                "text": "corto",
+                "width": 29.16796875
+              }
+            ],
+            "max_width": 332
+          },
+          {
+            "lines": [
+              {
+                "height": 20,
+                "text": "Muro de corte M1 en eje 4: espesor 30 cm, f'c 280 ",
+                "width": 295.6956481933594
+              },
+              {
+                "height": 20,
+                "text": "kg/cm2, refuerzo vertical 2 capas de 16 mm a 20 cm.",
+                "width": 309.1996612548828
+              }
+            ],
+            "max_width": 332
+          }
+        ],
+        "content_height": 156
+      },
+      "id": "w25",
+      "name": "many paragraphs",
+      "text": {
+        "blocks": [
+          {
+            "indent": 0,
+            "kind": "p",
+            "runs": [
+              {
+                "text": "Muro de corte M1 en eje 4: espesor 30 cm, f'c 280 kg/cm2, refuerzo vertical 2 capas de 16 mm a 20 cm."
+              }
+            ]
+          },
+          {
+            "indent": 0,
+            "kind": "p",
+            "runs": [
+              {
+                "text": "Muro de corte M1 en eje 4: espesor 30 cm, f'c 280 kg/cm2, refuerzo vertical 2 capas de 16 mm a 20 cm."
+              }
+            ]
+          },
+          {
+            "indent": 0,
+            "kind": "p",
+            "runs": [
+              {
+                "text": "corto"
+              }
+            ]
+          },
+          {
+            "indent": 0,
+            "kind": "p",
+            "runs": [
+              {
+                "text": "Muro de corte M1 en eje 4: espesor 30 cm, f'c 280 kg/cm2, refuerzo vertical 2 capas de 16 mm a 20 cm."
+              }
+            ]
+          }
+        ],
+        "bold": false,
+        "font_size": 16,
+        "italic": false,
+        "width": 340
+      }
+    },
+    {
+      "expected": {
+        "blocks": [
+          {
+            "lines": [
+              {
+                "height": 50,
+                "text": "pequeno GRANDE pequeno otra ",
+                "width": 279.66375732421875
+              },
+              {
+                "height": 20,
+                "text": "vez y sigue el texto para envolver",
+                "width": 195.4557647705078
+              }
+            ],
+            "max_width": 292
+          }
+        ],
+        "content_height": 80
+      },
+      "id": "w26",
+      "name": "run size grows line",
+      "text": {
+        "blocks": [
+          {
+            "indent": 0,
+            "kind": "p",
+            "runs": [
+              {
+                "text": "pequeno "
+              },
+              {
+                "font_size": 40,
+                "text": "GRANDE"
+              },
+              {
+                "text": " pequeno otra vez y sigue el texto para envolver"
+              }
+            ]
+          }
+        ],
+        "bold": false,
+        "font_size": 16,
+        "italic": false,
+        "width": 300
+      }
+    },
+    {
+      "expected": {
+        "blocks": [
+          {
+            "lines": [
+              {
+                "height": 26.875,
+                "text": "Muro de corte M1 en eje 4: ",
+                "width": 215.60171508789062
+              },
+              {
+                "height": 26.875,
+                "text": "espesor 30 cm, f'c 280 ",
+                "width": 181.73924255371094
+              },
+              {
+                "height": 26.875,
+                "text": "kg/cm2, refuerzo vertical 2 ",
+                "width": 212.63470458984375
+              },
+              {
+                "height": 26.875,
+                "text": "capas de 16 mm a 20 cm.",
+                "width": 202.8522491455078
+              }
+            ],
+            "max_width": 225.7
+          }
+        ],
+        "content_height": 117.5
+      },
+      "id": "w27",
+      "name": "fractional width",
+      "text": {
+        "blocks": [
+          {
+            "indent": 0,
+            "kind": "p",
+            "runs": [
+              {
+                "text": "Muro de corte M1 en eje 4: espesor 30 cm, f'c 280 kg/cm2, refuerzo vertical 2 capas de 16 mm a 20 cm."
+              }
+            ]
+          }
+        ],
+        "bold": false,
+        "font_size": 21.5,
+        "italic": false,
+        "width": 233.7
+      }
+    },
+    {
+      "expected": {
+        "blocks": [
+          {
+            "lines": [
+              {
+                "height": 35,
+                "text": "Muro de corte M1 en eje 4: espesor ",
+                "width": 368.8436737060547
+              },
+              {
+                "height": 35,
+                "text": "30 cm, f'c 280 kg/cm2, refuerzo ",
+                "width": 326.0037078857422
+              },
+              {
+                "height": 35,
+                "text": "vertical 2 capas de 16 mm a 20 cm.",
+                "width": 363.7196807861328
+              }
+            ],
+            "max_width": 392
+          }
+        ],
+        "content_height": 115
+      },
+      "id": "w28",
+      "name": "default font size",
+      "text": {
+        "blocks": [
+          {
+            "indent": 0,
+            "kind": "p",
+            "runs": [
+              {
+                "text": "Muro de corte M1 en eje 4: espesor 30 cm, f'c 280 kg/cm2, refuerzo vertical 2 capas de 16 mm a 20 cm."
+              }
+            ]
+          }
+        ],
+        "bold": false,
+        "italic": false,
+        "width": 400
+      }
+    },
+    {
+      "expected": {
+        "blocks": [
+          {
+            "lines": [
+              {
+                "height": 25,
+                "text": "x",
+                "width": 8.199996948242188
+              }
+            ],
+            "max_width": 8
+          }
+        ],
+        "content_height": 40
+      },
+      "id": "w29",
+      "name": "exact fit edge",
+      "text": {
+        "blocks": [
+          {
+            "indent": 0,
+            "kind": "p",
+            "runs": [
+              {
+                "text": "x"
+              }
+            ]
+          }
+        ],
+        "bold": false,
+        "font_size": 20,
+        "italic": false,
+        "width": 8
+      }
+    },
+    {
+      "expected": {
+        "blocks": [
+          {
+            "lines": [
+              {
+                "height": 30,
+                "text": "Q3: ¿El muro M4 trabaja como muro estructural ",
+                "width": 451.6797180175781
+              },
+              {
+                "height": 30,
+                "text": "especial o como muro ordinario?",
+                "width": 310.60780334472656
+              }
+            ],
+            "max_width": 512
+          }
+        ],
+        "content_height": 70
+      },
+      "id": "w30",
+      "name": "question prompt",
+      "text": {
+        "blocks": [
+          {
+            "indent": 0,
+            "kind": "p",
+            "runs": [
+              {
+                "text": "Q3: ¿El muro M4 trabaja como muro estructural especial o como muro ordinario?"
+              }
+            ]
+          }
+        ],
+        "bold": true,
+        "font_size": 24,
+        "italic": false,
+        "width": 520
+      }
+    }
+  ],
+  "generator": "tests/fixtures/wrap_harness.html over static/textwrap.js (font stack \"Archivo Narrow\", \"DejaVu Sans\" per-glyph fallback, fontKerning none); content_height floor MIN_TEXT_SIZE = 40 as board.js",
+  "probes_100px": {
+    "Bold": {
+      "AV": 113.89999389648438,
+      "Muro": 200.3999786376953,
+      "φ": 78.22265625
+    },
+    "BoldItalic": {
+      "AV": 113.89999389648438,
+      "Muro": 200.3999786376953,
+      "φ": 78.22265625
+    },
+    "Italic": {
+      "AV": 109.39999389648438,
+      "Muro": 186.7999725341797,
+      "φ": 65.966796875
+    },
+    "Regular": {
+      "AV": 109.39999389648438,
+      "Muro": 186.7999725341797,
+      "φ": 65.966796875
+    }
+  },
+  "user_agent": "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Claude/19.28495.1 Chrome/156.0.8078.129 Safari/537.36 MSIX"
+}

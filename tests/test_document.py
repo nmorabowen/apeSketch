@@ -66,7 +66,7 @@ def test_snapshot_without_ops_log() -> None:
     doc = Document()
     _draw_stroke(doc)
     payload = doc.to_dict()
-    del payload["ops"]
+    del payload["history"]
     restored = Document.from_dict(payload)
     assert len(restored.strokes()) == 1
     assert restored.revision == 3

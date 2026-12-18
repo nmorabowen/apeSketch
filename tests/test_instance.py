@@ -20,6 +20,7 @@ from apeSketch.host.cli import write_live_stamp
 from apeSketch.host.instance import (
     InstancePaths,
     clear_stamp,
+    ensure_gitignore,
     live_host,
     pid_alive,
     resolve_instance,
@@ -186,7 +187,7 @@ def test_api_sessions_open_imports_document(tmp_path: Path) -> None:
         req = Request(
             f"http://127.0.0.1:{port}/api/sessions/open",
             data=body,
-            headers={"Content-Type": "application/json"},
+            headers={"Content-Type": "application/json", "X-ApeSketch-Token": http.session.token},
             method="POST",
         )
         with urlopen(req) as resp:
@@ -268,3 +269,62 @@ def test_pid_alive_refuses_impossible_pids() -> None:
     # Past a DWORD, ctypes would wrap this onto our own pid.
     assert not pid_alive(2**32 + os.getpid())
     assert not pid_alive(0x7FFFFFFC)
+
+
+def test_ensure_gitignore_writes_one_when_the_root_has_none(tmp_path: Path) -> None:
+    root = tmp_path / "fresh"
+    assert ensure_gitignore(root) is True
+    assert (root / ".gitignore").read_bytes() == b"host.json\nperf/\n"
+    # A second start leaves what is there.
+    assert ensure_gitignore(root) is False
+    assert (root / ".gitignore").read_bytes() == b"host.json\nperf/\n"
+
+
+def test_ensure_gitignore_never_edits_an_existing_one(tmp_path: Path) -> None:
+    root = tmp_path / "mine"
+    root.mkdir()
+    (root / ".gitignore").write_bytes(b"*.tmp\r\n")
+    assert ensure_gitignore(root) is False
+    assert (root / ".gitignore").read_bytes() == b"*.tmp\r\n"
+
+
+def _host_runs(root: Path) -> None:
+    """Start ``python -m apeSketch`` on ``root`` until its stamp appears, then stop it."""
+    env = {**os.environ, "PYTHONPATH": str(Path(__file__).resolve().parents[1] / "src")}
+    proc = subprocess.Popen(
+        [
+            sys.executable, "-m", "apeSketch", "--root", str(root), "--port", "0",
+            "--host", "127.0.0.1", "--no-browser", "--http-only", "--exit-with-stdin",
+        ],
+        stdin=subprocess.PIPE,
+        stdout=subprocess.DEVNULL,
+        stderr=subprocess.DEVNULL,
+        env=env,
+    )
+    try:
+        deadline = time.monotonic() + 20
+        while time.monotonic() < deadline and not (root / "host.json").is_file():
+            time.sleep(0.05)
+        assert (root / "host.json").is_file()
+    finally:
+        if proc.stdin is not None:
+            proc.stdin.close()
+        try:
+            proc.wait(timeout=10)
+        except subprocess.TimeoutExpired:
+            proc.kill()
+            proc.wait(timeout=5)
+
+
+def test_a_started_host_stamps_the_gitignore(tmp_path: Path) -> None:
+    root = tmp_path / "fresh"
+    _host_runs(root)
+    assert (root / ".gitignore").read_bytes() == b"host.json\nperf/\n"
+
+
+def test_a_started_host_leaves_an_existing_gitignore_alone(tmp_path: Path) -> None:
+    root = tmp_path / "mine"
+    root.mkdir()
+    (root / ".gitignore").write_bytes(b"# mine\n")
+    _host_runs(root)
+    assert (root / ".gitignore").read_bytes() == b"# mine\n"

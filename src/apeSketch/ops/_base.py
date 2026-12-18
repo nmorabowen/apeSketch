@@ -3,20 +3,58 @@
 Every op class declares its wire name as ``kind`` and registers itself
 with :func:`register`. ``op_from_dict`` dispatches through the registry,
 so adding an op never touches a central if/elif chain.
+
+Every op class also declares its ``footprint``: which wire fields name the
+object it creates and the objects it reads or writes. Batches use it to
+assign ids, resolve ``$<index>`` references, detect a stale base revision
+and check ``allow_foreign`` (:func:`resolve_batch`, :func:`op_ids`).
 """
 
 from __future__ import annotations
 
-from typing import Any, ClassVar, Protocol, TypeVar
+import re
+from collections.abc import Callable, Collection, Mapping, Sequence
+from dataclasses import dataclass
+from typing import Any, ClassVar, Protocol, TypeVar, cast
 
-from apeSketch.errors import DocumentError
+from apeSketch.errors import BatchError, DocumentError
 from apeSketch.types import InkPoint
+
+
+@dataclass(frozen=True, slots=True)
+class Footprint:
+    """What an op class touches, by wire field name.
+
+    ``creates``
+        Field holding the id of the object the op puts on the page.
+    ``targets``
+        Fields holding the id (a string) or ids (a list) of objects that
+        must already exist and that the op reads, edits, moves or erases.
+    ``whole_page``
+        The op changes the page as a whole (``clear_page``,
+        ``set_background``): a batch based on an earlier revision that works
+        on that page is stale.
+    ``every_object``
+        The op edits or erases every object on the page (``clear_page``): it
+        is stale when anything on the page changed, and an agent needs
+        ``allow_foreign`` for every object there that is not its own.
+    ``pen``
+        Live ink (``begin_stroke``, ``append_points``, ``end_stroke``): never
+        refused as stale.
+    """
+
+    creates: str | None = None
+    targets: tuple[str, ...] = ()
+    whole_page: bool = False
+    every_object: bool = False
+    pen: bool = False
 
 
 class OpProtocol(Protocol):
     """Shape every op class must satisfy."""
 
     kind: ClassVar[str]
+    footprint: ClassVar[Footprint]
 
     def to_dict(self) -> dict[str, Any]: ...
 
@@ -36,8 +74,160 @@ def register(cls: _T) -> _T:
         raise TypeError(f"{cls.__name__} must define a non-empty ClassVar 'kind'")
     if kind in REGISTRY:
         raise TypeError(f"duplicate op kind {kind!r}")
+    if not isinstance(getattr(cls, "footprint", None), Footprint):
+        raise TypeError(f"{cls.__name__} must define a ClassVar 'footprint' (a Footprint)")
     REGISTRY[kind] = cls
     return cls
+
+
+@dataclass(frozen=True, slots=True)
+class OpIds:
+    """The ids one op touches: its class's :class:`Footprint` read off the op."""
+
+    page_id: str
+    created: str | None = None
+    targets: tuple[str, ...] = ()
+    whole_page: bool = False
+    every_object: bool = False
+    pen: bool = False
+
+    def touched(self) -> tuple[str, ...]:
+        """Every id the op creates, edits or erases."""
+        return self.targets if self.created is None else (self.created, *self.targets)
+
+
+def op_ids(op: object) -> OpIds:
+    """The ids ``op`` (a registered op instance) creates, reads or writes."""
+    footprint = getattr(type(op), "footprint", None)
+    page_id = getattr(op, "page_id", None)
+    if not isinstance(footprint, Footprint) or not isinstance(page_id, str):
+        raise DocumentError(f"unknown op type {type(op)!r}")
+    created: str | None = None
+    if footprint.creates is not None:
+        value: object = getattr(op, footprint.creates)
+        created = value if isinstance(value, str) else None
+    targets: list[str] = []
+    for name in footprint.targets:
+        value = getattr(op, name)
+        if isinstance(value, str):
+            targets.append(value)
+        elif isinstance(value, (tuple, list)):
+            for item in cast("Sequence[object]", value):
+                if isinstance(item, str):
+                    targets.append(item)
+    return OpIds(
+        page_id=page_id,
+        created=created,
+        targets=tuple(targets),
+        whole_page=footprint.whole_page,
+        every_object=footprint.every_object,
+        pen=footprint.pen,
+    )
+
+
+AGENT_PREFIX = "agent:"
+_TAG_UNSAFE = re.compile(r"[^A-Za-z0-9]+")
+_BATCH_REF = re.compile(r"^\$(\d+)$")
+
+
+def is_agent(author: str) -> bool:
+    """Whether ``author`` names an agent (``agent:<client>...``) rather than a person."""
+    return author.startswith(AGENT_PREFIX)
+
+
+def actor_tag(author: str) -> str:
+    """The id prefix for an actor: ``"agent:bot#2"`` gives ``"agent-bot-2"``; a person ``"h"``."""
+    if not is_agent(author):
+        return "h"
+    return _TAG_UNSAFE.sub("-", author).strip("-") or "agent"
+
+
+def _deref(value: str, *, index: int, created: Mapping[int, str]) -> str:
+    match = _BATCH_REF.match(value)
+    if match is None:
+        return value
+    target = int(match.group(1))
+    if target >= index:
+        raise BatchError(
+            f"reference {value!r} must name an earlier op of the batch", index=index
+        )
+    if target not in created:
+        raise BatchError(f"reference {value!r}: op {target} creates no object", index=index)
+    return created[target]
+
+
+def resolve_batch(
+    items: Sequence[Mapping[str, Any]],
+    *,
+    author: str,
+    assign: Callable[[Collection[str]], str],
+) -> tuple[list[dict[str, Any]], dict[int, str]]:
+    """Resolve the batch-only id forms in wire ops; return the ops and the assigned ids.
+
+    - A creating op (``add_*``, ``begin_stroke``) whose id is ``""`` gets
+      ``assign(taken)``, where ``taken`` holds the ids the batch itself gives
+      new objects; the returned map is ``{op index: assigned id}``.
+    - Any target id written ``"$<k>"`` becomes the id op ``k`` created, where
+      ``k`` is an earlier index in this batch. A new id may not look like that.
+    - With a batch ``author``, a creating op takes it when its own ``author``
+      is empty, and is refused when it names someone else.
+
+    The input is not modified. A failure is a :class:`BatchError` naming the op index.
+    """
+    resolved: list[dict[str, Any]] = []
+    assigned: dict[int, str] = {}
+    created: dict[int, str] = {}
+    footprints: list[Footprint] = []
+    taken: set[str] = set()
+    for index, raw in enumerate(items):
+        kind: object = raw.get("op")
+        if not isinstance(kind, str):
+            raise BatchError("op field must be a string", index=index)
+        cls = REGISTRY.get(kind)
+        if cls is None:
+            raise BatchError(f"unknown op {kind!r}", index=index)
+        footprint: Footprint = cls.footprint
+        footprints.append(footprint)
+        named: object = raw.get(footprint.creates) if footprint.creates is not None else None
+        if isinstance(named, str) and named != "":
+            taken.add(named)
+    for index, raw in enumerate(items):
+        item: dict[str, Any] = {str(k): v for k, v in raw.items()}
+        footprint = footprints[index]
+        for name in footprint.targets:
+            value: object = item.get(name)
+            if isinstance(value, str):
+                item[name] = _deref(value, index=index, created=created)
+            elif isinstance(value, list):
+                item[name] = [
+                    _deref(v, index=index, created=created) if isinstance(v, str) else v
+                    for v in cast("list[object]", value)
+                ]
+        if footprint.creates is not None:
+            value = item.get(footprint.creates)
+            if value == "":
+                value = assign(taken)
+                taken.add(value)
+                item[footprint.creates] = value
+                assigned[index] = value
+            elif isinstance(value, str) and _BATCH_REF.match(value):
+                raise BatchError(
+                    f"{footprint.creates} {value!r} is a batch reference, not an id for a new "
+                    'object (send "" to have the host assign one)',
+                    index=index,
+                )
+            if isinstance(value, str):
+                created[index] = value
+            if author:
+                own: object = item.get("author", "")
+                if own == "" or own is None:
+                    item["author"] = author
+                elif own != author:
+                    raise BatchError(
+                        f"op author {own!r} is not the batch author {author!r}", index=index
+                    )
+        resolved.append(item)
+    return resolved, assigned
 
 
 def require_id(name: str, value: str) -> str:

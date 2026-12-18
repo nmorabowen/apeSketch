@@ -250,6 +250,7 @@
       <a class="btn" id="open-board" href="#">Open board</a>
       <button type="button" id="copy-url">Copy URL</button>
       <button type="button" id="refresh-qr">Refresh QR</button>
+      <button type="button" id="stop-pairing">Stop pairing</button>
     </div>
     <details>
       <summary>Technical details</summary>
@@ -258,12 +259,39 @@
     </details>
   </main>
   <script>
+    // Pairing (ADR 0016 §6): this page runs on the host computer. It reads the
+    // room token from /api/pair (loopback only), opens the LAN with
+    // POST /api/pair/start, and shows the QR of the tablet URL, which carries
+    // the token in its fragment. "Stop pairing" closes the LAN again.
     const qrWrap = document.getElementById("qr-wrap");
     const roomEl = document.getElementById("room");
     const boardEl = document.getElementById("board");
     const openBoard = document.getElementById("open-board");
     const wsEl = document.getElementById("ws");
     const rawEl = document.getElementById("raw");
+    const stopBtn = document.getElementById("stop-pairing");
+    let token = null;
+    let tabletUrl = null;
+
+    function post(path) {
+      return fetch(path, {
+        method: "POST",
+        headers: { "Content-Type": "application/json", "X-ApeSketch-Token": token },
+        body: "{}",
+      }).then(async (res) => {
+        const body = await res.json().catch(() => ({}));
+        if (!res.ok) throw new Error(body.message || body.error || "HTTP " + res.status);
+        return body;
+      });
+    }
+
+    function showOff(message) {
+      qrWrap.innerHTML = '<div class="err">' + message + "</div>";
+      boardEl.removeAttribute("href");
+      boardEl.textContent = "pairing is off";
+      openBoard.removeAttribute("href");
+      tabletUrl = null;
+    }
 
     function showQr(boardUrl) {
       fetch("/api/pair/qr.svg?t=" + Date.now())
@@ -293,23 +321,53 @@
         });
     }
 
-    function loadPair() {
-      return fetch("/api/pair")
-        .then((r) => r.json())
-        .then((info) => {
-          roomEl.textContent = info.room;
-          boardEl.href = info.board;
-          boardEl.textContent = info.board;
-          openBoard.href = info.board;
-          wsEl.textContent = info.ws;
-          rawEl.textContent = JSON.stringify(info, null, 2);
-          showQr(info.board);
-          return info;
-        });
+    function showInfo(info) {
+      roomEl.textContent = info.room;
+      wsEl.textContent = info.pairing && info.lan_ws_port
+        ? "ws://" + info.lan_host + ":" + info.lan_ws_port + "/ws"
+        : "(loopback only)";
+      // The token stays out of the visible text; the QR and Copy URL carry it.
+      const shown = { ...info, token: "(hidden)", ws: "(hidden)", board: info.board ? "(hidden)" : null };
+      rawEl.textContent = JSON.stringify(shown, null, 2);
+      stopBtn.disabled = !info.pairing;
+      if (!info.pairing || !info.board) {
+        showOff("Pairing is off. Press Refresh QR to pair a tablet.");
+        return info;
+      }
+      tabletUrl = info.board;
+      const visible = "http://" + info.lan_host + ":" + info.lan_http_port + "/";
+      boardEl.href = tabletUrl;
+      boardEl.textContent = visible;
+      openBoard.href = tabletUrl;
+      showQr(tabletUrl);
+      return info;
     }
 
+    function loadPair() {
+      return fetch("/api/pair")
+        .then(async (res) => {
+          if (res.status === 403) {
+            throw new Error("Pairing is set up on the host computer: open this page there.");
+          }
+          if (!res.ok) throw new Error("HTTP " + res.status);
+          return res.json();
+        })
+        .then((info) => {
+          token = info.token;
+          return info.pairing ? info : post("/api/pair/start");
+        })
+        .then(showInfo);
+    }
+
+    stopBtn.onclick = () => {
+      post("/api/pair/stop")
+        .then(showInfo)
+        .catch((err) => showOff(String(err.message || err)));
+    };
+
     document.getElementById("copy-url").onclick = async () => {
-      const url = boardEl.href;
+      const url = tabletUrl;
+      if (!url) return;
       try {
         await navigator.clipboard.writeText(url);
         document.getElementById("copy-url").textContent = "Copied";
@@ -321,7 +379,8 @@
       }
     };
 
-    document.getElementById("refresh-qr").onclick = () => loadPair();
+    document.getElementById("refresh-qr").onclick = () =>
+      loadPair().catch((err) => showOff(String(err.message || err)));
     document.getElementById("back-board").onclick = (ev) => {
       if (window.opener && !window.opener.closed) {
         ev.preventDefault();
@@ -334,9 +393,7 @@
         history.back();
       }
     };
-    loadPair().catch((err) => {
-      qrWrap.innerHTML = '<div class="err">' + String(err) + "</div>";
-    });
+    loadPair().catch((err) => showOff(String(err.message || err)));
   </script>
 </body>
 </html>

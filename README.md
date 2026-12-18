@@ -3,7 +3,7 @@
 </p>
 
 <p align="center">
-  <strong>Hand-ink bridge for the ape* structural toolchain.</strong><br>
+  <strong>Shared engineering whiteboard and ink bridge for the ape* structural toolchain.</strong><br>
   Tablet in. Session Document out. Agents and apeCAD read the same page.
 </p>
 
@@ -28,19 +28,24 @@ This repository is **public** (MIT). Status: pre-alpha — architecture under
 
 | ADR | Decision |
 |---|---|
-| [0002](AProjects/adrs/0002-ink-bridge-scratchpad.md) | Ink bridge, not a whiteboard product |
+| [0002](AProjects/adrs/0002-ink-bridge-scratchpad.md) | Ink bridge, not a whiteboard product (amended by 0016) |
 | [0003](AProjects/adrs/0003-python-document-clients.md) | Python Document; clients emit Ops |
 | [0004](AProjects/adrs/0004-lan-session-host.md) | LAN Session host; Wi-Fi Direct deferred |
 | [0005](AProjects/adrs/0005-own-core-adopt-patterns.md) | Own core; adopt patterns / small MIT deps |
 | [0007](AProjects/adrs/0007-instance-scoped-host.md) | One host process per instance root; 9966 is a preferred port |
 | [0013](AProjects/adrs/0013-desktop-shell-file-bound-host.md) | Desktop shell: an Electron window per file, a file-bound host (proposed) |
 | [0014](AProjects/adrs/0014-single-suffix-ape-extension.md) | `.ape` is the ape* family suffix, so files open on double-click (proposed) |
+| [0016](AProjects/adrs/0016-shared-engineering-whiteboard.md) | Shared engineering whiteboard; MCP door for agents; loopback by default |
 
 ## Installation
 
 ```bash
 pip install apeSketch
 ```
+
+PNG and PDF export (`/api/export/png`, `/api/export/pdf`, `board.png` in the
+agent bundle) need the `render` extra: `pip install "apeSketch[render]"`. SVG
+needs nothing extra.
 
 Then start a Session host:
 
@@ -78,6 +83,21 @@ python -m apeSketch --root <folder> --sessions <folder>/files --assets <folder>/
 
 `GET /api/host` reports that binding; `host.json` is the live stamp.
 
+An instance root is meant to live in git. A host that starts on a root with no
+`.gitignore` writes one ignoring `host.json` and `perf/`; an existing
+`.gitignore` is never touched. Saves are deterministic (sorted keys, LF), and
+assets are named by content (`a-<16 hex of SHA-256>`), so the same image
+uploaded twice is one file. To drop assets no saved session uses:
+
+```bash
+python -m apeSketch gc-assets --root path/to/instance --dry-run   # list only
+python -m apeSketch gc-assets --root path/to/instance             # remove
+```
+
+It refuses to remove while a host runs on that root. A `--file` board kept
+outside the library must be named with `--also path/to/board.ape`, or its
+images count as unused.
+
 From this checkout (shared OpenSees toolchain venv):
 
 ```powershell
@@ -112,7 +132,7 @@ src/apeSketch/       public Python package
   types.py           object model (strokes, images, text, pages)
   ops/               typed Ops, one module per domain (self-registering)
   document.py        ink Document (op-log state machine)
-  export.py          egress: SVG render + agent bundle
+  export.py          egress: SVG, PNG, PDF render + agent bundle
   session.py         SketchSession
   host/              server.py (HTTP) · ws.py (WebSocket) · cli.py · static/ board
 desktop/             Electron shell: a window per .ape file (ADR 0013, 0014)

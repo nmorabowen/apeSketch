@@ -8,23 +8,32 @@ from __future__ import annotations
 
 import argparse
 import asyncio
+import json
 import os
-import socket
 import sys
 import threading
 import webbrowser
 from collections.abc import Callable
 from pathlib import Path
+from typing import cast
+from urllib.error import URLError
+from urllib.request import ProxyHandler, Request, build_opener
 
 from apeSketch.assets import AssetStore
 from apeSketch.document import Document
+from apeSketch.errors import DocumentError
+from apeSketch.host.asset_gc import gc_assets
 from apeSketch.host.instance import (
     DEFAULT_HOST,
     DEFAULT_PORT,
+    PAIR_HOST,
     HostStamp,
     InstancePaths,
     clear_stamp,
+    detect_lan_ip,
+    ensure_gitignore,
     live_host,
+    pair_requested,
     resolve_instance,
     wait_until_up,
     write_stamp,
@@ -37,12 +46,7 @@ from apeSketch.substrate import title_from_filename
 
 
 def _lan_ip() -> str:
-    try:
-        with socket.socket(socket.AF_INET, socket.SOCK_DGRAM) as sock:
-            sock.connect(("8.8.8.8", 80))
-            return sock.getsockname()[0]
-    except OSError:
-        return "127.0.0.1"
+    return detect_lan_ip()
 
 
 def _resolve_startup_document(
@@ -110,6 +114,7 @@ def write_live_stamp(
             root=str(paths.root),
             advertise_host=advertise_host,
             http_only=http.http_only,
+            agent_token=http.auth.agent_token,
         ),
     )
 
@@ -122,11 +127,18 @@ def _print_banner(
     http_port: int,
     http_only: bool,
     file_path: Path | None = None,
+    pairing: bool = False,
 ) -> None:
-    board_url = f"http://{advertise_host}:{http_port}/"
+    # The board on this machine is loopback; the LAN is open only while
+    # pairing is on (ADR 0016 §6). The token is never printed.
+    board_url = f"http://127.0.0.1:{http_port}/"
     print(f"apeSketch board    {board_url}", flush=True)
     print(f"apeSketch instance {paths.root}", flush=True)
-    print(f"apeSketch pair     http://{advertise_host}:{http_port}/pair", flush=True)
+    print(f"apeSketch pair     http://127.0.0.1:{http_port}/pair", flush=True)
+    if pairing:
+        print(f"apeSketch lan      http://{advertise_host}:{http_port}/ (pairing on)", flush=True)
+    else:
+        print("apeSketch lan      off (open /pair, or POST /api/pair/start, to pair)", flush=True)
     print(f"apeSketch room     {session.room_code}", flush=True)
     if file_path is not None:
         print(f"apeSketch file     {file_path}", flush=True)
@@ -141,22 +153,126 @@ def _print_banner(
         print("apeSketch mode     HTTP only (no WS)", flush=True)
 
 
-def _attach_existing(stamp: HostStamp, paths: InstancePaths, *, no_browser: bool) -> None:
+def request_pairing(stamp: HostStamp, *, on: bool = True) -> dict[str, object] | None:
+    """Ask a live host to start (or stop) pairing, with the agent token from its stamp."""
+    if not stamp.agent_token:
+        return None
+    route = "start" if on else "stop"
+    request = Request(
+        f"http://127.0.0.1:{stamp.http_port}/api/pair/{route}",
+        data=b"{}",
+        headers={
+            "Content-Type": "application/json",
+            "Authorization": f"Bearer {stamp.agent_token}",
+        },
+        method="POST",
+    )
+    try:
+        with build_opener(ProxyHandler({})).open(request, timeout=10) as response:
+            parsed: object = json.loads(response.read().decode("utf-8"))
+    except (URLError, TimeoutError, OSError, json.JSONDecodeError, UnicodeDecodeError):
+        return None
+    if not isinstance(parsed, dict):
+        return None
+    return {str(k): v for k, v in cast("dict[object, object]", parsed).items()}
+
+
+def _attach_existing(
+    stamp: HostStamp, paths: InstancePaths, *, no_browser: bool, pair: bool = False
+) -> None:
     print(f"apeSketch attach   http://127.0.0.1:{stamp.http_port}/", flush=True)
     print(f"apeSketch instance {paths.root}", flush=True)
     print(f"apeSketch pid      {stamp.pid}", flush=True)
-    if stamp.advertise_host and stamp.advertise_host not in ("127.0.0.1", "0.0.0.0"):
-        print(
-            f"apeSketch board    http://{stamp.advertise_host}:{stamp.http_port}/",
-            flush=True,
-        )
+    if pair:
+        info = request_pairing(stamp)
+        if info is None:
+            print("apeSketch lan      could not start pairing on the live host", flush=True)
+        else:
+            host, port = info.get("lan_host"), info.get("lan_http_port")
+            print(f"apeSketch lan      http://{host}:{port}/ (pairing on)", flush=True)
     if not no_browser:
         webbrowser.open(f"http://127.0.0.1:{stamp.http_port}/")
 
 
+def gc_assets_main(argv: list[str]) -> int:
+    """``apeSketch gc-assets``: list or remove assets no saved session uses.
+
+    Returns the exit code: 0 done, 2 refused (a live host on the root, or a
+    document that cannot be read). ``--dry-run`` removes nothing and is
+    allowed beside a live host.
+    """
+    parser = argparse.ArgumentParser(
+        prog="apeSketch gc-assets",
+        description="Remove assets that no session document in the root's library references.",
+    )
+    parser.add_argument("--root", default=None, help="instance directory")
+    parser.add_argument("--sessions", default=None, help="session library directory")
+    parser.add_argument("--assets", default=None, help="asset directory")
+    parser.add_argument(
+        "--dry-run",
+        action="store_true",
+        help="print what would be removed and remove nothing",
+    )
+    parser.add_argument(
+        "--also",
+        action="append",
+        default=[],
+        metavar="PATH",
+        help="also count the images of this document file or folder as in use "
+        "(a --file board kept outside the library); repeatable",
+    )
+    args = parser.parse_args(argv)
+    paths = resolve_instance(root=args.root, sessions=args.sessions, assets=args.assets)
+    if not args.dry_run and live_host(paths) is not None:
+        print(
+            f"apeSketch gc-assets: a host is running on {paths.root}; its board may use "
+            "images no autosave has written yet. Stop it, or pass --dry-run.",
+            file=sys.stderr,
+        )
+        return 2
+    try:
+        report = gc_assets(
+            paths.sessions,
+            paths.assets,
+            dry_run=args.dry_run,
+            also=[Path(p) for p in args.also],
+        )
+    except DocumentError as exc:
+        print(f"apeSketch gc-assets: {exc}; nothing removed.", file=sys.stderr)
+        return 2
+    verb = "remove" if report.removed else "would remove"
+    for asset_id in report.stale:
+        print(f"{verb} {asset_id}")
+    print(
+        f"apeSketch gc-assets: {report.documents} documents, "
+        f"{len(report.referenced)} assets in use, "
+        f"{len(report.stale)} unreferenced ({report.stale_bytes} bytes) "
+        f"{'removed' if report.removed else 'would be removed (dry run)'}",
+        flush=True,
+    )
+    return 0
+
+
 def main(argv: list[str] | None = None) -> None:
+    args_in = list(sys.argv[1:] if argv is None else argv)
+    if args_in and args_in[0] == "gc-assets":
+        code = gc_assets_main(args_in[1:])
+        if code:
+            raise SystemExit(code)
+        return
     parser = argparse.ArgumentParser(description="apeSketch ink Session host")
-    parser.add_argument("--host", default=DEFAULT_HOST)
+    parser.add_argument(
+        "--host",
+        default=None,
+        help=f"bind address (default {DEFAULT_HOST}; {PAIR_HOST} with --pair)",
+    )
+    parser.add_argument(
+        "--pair",
+        action="store_true",
+        help=f"start with pairing on: listen on the LAN ({PAIR_HOST}) so a tablet can "
+        "join; also APESKETCH_PAIR=1. Without it the host is loopback only until "
+        "POST /api/pair/start (the board's Pair tablet button)",
+    )
     parser.add_argument(
         "--port",
         type=int,
@@ -195,9 +311,11 @@ def main(argv: list[str] | None = None) -> None:
         action="store_true",
         help="open the most recently updated saved session",
     )
-    args = parser.parse_args(argv)
+    args = parser.parse_args(args_in)
     if args.file and (args.load or args.resume):
         parser.error("--file cannot be combined with --load or --resume")
+    pair = bool(args.pair) or pair_requested()
+    bind = args.host if args.host else (PAIR_HOST if pair else DEFAULT_HOST)
 
     # Workbench may assign server.SESSIONS_DIR / server.ASSET_DIR before main().
     from apeSketch.host import server as server_mod
@@ -209,9 +327,10 @@ def main(argv: list[str] | None = None) -> None:
     )
     existing = live_host(paths)
     if existing is not None:
-        _attach_existing(existing, paths, no_browser=args.no_browser)
+        _attach_existing(existing, paths, no_browser=args.no_browser, pair=pair)
         return
 
+    ensure_gitignore(paths.root)
     store = SessionStore(paths.sessions)
     file_path: Path | None = None
     if args.file:
@@ -231,7 +350,7 @@ def main(argv: list[str] | None = None) -> None:
     )
 
     http = bind_http(
-        args.host,
+        bind,
         args.port,
         session,
         advertise_host=advertise,
@@ -258,6 +377,7 @@ def main(argv: list[str] | None = None) -> None:
         http_port=http_port,
         http_only=args.http_only,
         file_path=file_path,
+        pairing=http.auth.lan_open,
     )
 
     if not args.no_browser:
@@ -297,12 +417,19 @@ def main(argv: list[str] | None = None) -> None:
                 return
             http.ws_port = bound
             write_live_stamp(paths, http, advertise_host=advertise)
-        pair = session.pair_info(host=advertise, port=bound)
-        print(f"apeSketch ws       {pair['ws']}", flush=True)
+        # The room code and token stay off stdout (launchers log it).
+        print(f"apeSketch ws       ws://127.0.0.1:{bound}/ws", flush=True)
 
     try:
         asyncio.run(
-            serve_ws(session, args.host, http.ws_port, on_bound=on_ws_bound)
+            serve_ws(
+                session,
+                bind,
+                http.ws_port,
+                on_bound=on_ws_bound,
+                auth=http.auth,
+                control=http.ws_control,
+            )
         )
     except KeyboardInterrupt:
         pass

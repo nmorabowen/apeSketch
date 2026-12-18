@@ -10,6 +10,22 @@ with `--file <path> --exit-with-stdin`, so the board edits the file directly
 rather than a copy in the session library. A tablet can still pair with it
 (File → Pair a Tablet…).
 
+## Pairing a tablet
+
+The host listens on `127.0.0.1` only ([ADR 0016](../AProjects/adrs/0016-shared-engineering-whiteboard.md),
+decision 6, which amends ADR 0013 decision 5). **File → Pair a Tablet…**
+turns pairing on for that window's host: the shell reads the agent token
+from the host's `host.json` (readable by your user only) and calls
+`POST /api/pair/start`, so the host also listens on this machine's LAN
+address, on the same ports when they are free there. The pair window then
+shows the QR code; the URL in it carries the room token, so only a device
+that scanned it can write.
+
+Pairing stays on when you close the pair window, so the tablet stays
+joined. **File → Stop Pairing** (or the page's Stop pairing button) closes
+the LAN listener and drops the tablet. Closing the board window stops the
+host, and pairing with it.
+
 ## Run from the checkout
 
 ```powershell
@@ -58,8 +74,8 @@ installed after apeSketch, it takes double-click back. Settings → Apps →
 Default apps → `.ape` returns it to apeSketch.
 
 Opening a file that is already open focuses its window. An apeCAD file, or
-any file whose `schema` is not `apeSketch.document.v0`, gets a message
-instead of a window (ADR 0008 routing).
+any file whose `schema` is not `apeSketch.document.v1` or `.v0`, gets a
+message instead of a window (ADR 0008 routing; v1 is ADR 0016's schema).
 
 ## Things to know
 

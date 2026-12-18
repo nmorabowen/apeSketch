@@ -1,0 +1,368 @@
+{
+  "schema": "apeSketch.document.v0",
+  "units": "css_px",
+  "revision": 13,
+  "active_page_id": "p0",
+  "pages": {
+    "p0": {
+      "page_id": "p0",
+      "width": 1280.0,
+      "height": 800.0,
+      "background": "#f4f0e6",
+      "stroke_order": [
+        "s-a",
+        "s-b",
+        "s-c"
+      ],
+      "strokes": {
+        "s-a": {
+          "stroke_id": "s-a",
+          "points": [
+            [
+              15.0,
+              8.0,
+              0.0,
+              0.5
+            ],
+            [
+              65.0,
+              38.0,
+              1.0,
+              0.5
+            ]
+          ],
+          "style": {
+            "color": "#111111",
+            "width": 2.0,
+            "kind": "pen",
+            "tip": "round"
+          },
+          "layer": "default",
+          "author": "human",
+          "open": false
+        },
+        "s-b": {
+          "stroke_id": "s-b",
+          "points": [
+            [
+              30.0,
+              30.0,
+              0.0,
+              0.5
+            ],
+            [
+              90.0,
+              80.0,
+              5.0,
+              0.7
+            ]
+          ],
+          "style": {
+            "color": "#b03a2e",
+            "width": 4.0,
+            "kind": "chalk",
+            "tip": "round"
+          },
+          "layer": "default",
+          "author": "human",
+          "open": false
+        },
+        "s-c": {
+          "stroke_id": "s-c",
+          "points": [
+            [
+              5.0,
+              100.0,
+              0.0,
+              0.5
+            ]
+          ],
+          "style": {
+            "color": "#225588",
+            "width": 3.0,
+            "kind": "pen",
+            "tip": "round"
+          },
+          "layer": "default",
+          "author": "",
+          "open": false
+        }
+      },
+      "image_order": [
+        "i-a",
+        "i-b"
+      ],
+      "images": {
+        "i-a": {
+          "image_id": "i-a",
+          "asset_id": "a-0001",
+          "x": 0.0,
+          "y": 0.0,
+          "width": 120.0,
+          "height": 90.0,
+          "author": "agent",
+          "layer": "images",
+          "locked": false
+        },
+        "i-b": {
+          "image_id": "i-b",
+          "asset_id": "a-0002",
+          "x": 200.0,
+          "y": 10.0,
+          "width": 50.0,
+          "height": 50.0,
+          "author": "",
+          "layer": "images",
+          "locked": false
+        }
+      },
+      "text_order": [
+        "t-b",
+        "t-c"
+      ],
+      "texts": {
+        "t-b": {
+          "text_id": "t-b",
+          "content": "item",
+          "x": 150.0,
+          "y": 100.0,
+          "width": 220.0,
+          "height": 60.0,
+          "font_size": 28.0,
+          "color": "#111111",
+          "bold": false,
+          "italic": false,
+          "author": "",
+          "layer": "text",
+          "locked": false,
+          "blocks": [
+            {
+              "kind": "ul",
+              "indent": 0,
+              "runs": [
+                {
+                  "text": "item",
+                  "bold": true
+                }
+              ]
+            }
+          ]
+        },
+        "t-c": {
+          "text_id": "t-c",
+          "content": "last",
+          "x": 300.0,
+          "y": 300.0,
+          "width": 100.0,
+          "height": 30.0,
+          "font_size": 28.0,
+          "color": "#111111",
+          "bold": false,
+          "italic": false,
+          "author": "",
+          "layer": "text",
+          "locked": false,
+          "blocks": [
+            {
+              "kind": "p",
+              "indent": 0,
+              "runs": [
+                {
+                  "text": "last"
+                }
+              ]
+            }
+          ]
+        }
+      }
+    }
+  },
+  "ops": [
+    {
+      "op": "add_stroke",
+      "stroke_id": "s-a",
+      "author": "human",
+      "layer": "default",
+      "page_id": "p0",
+      "points": [
+        [
+          10.0,
+          10.0,
+          0.0,
+          0.5
+        ],
+        [
+          60.0,
+          40.0,
+          1.0,
+          0.5
+        ]
+      ],
+      "style": {
+        "color": "#111111",
+        "width": 2.0,
+        "kind": "pen",
+        "tip": "round"
+      }
+    },
+    {
+      "op": "add_text",
+      "text_id": "t-a",
+      "content": "first note",
+      "x": 20.0,
+      "y": 20.0,
+      "width": 200.0,
+      "height": 40.0,
+      "font_size": 18.0,
+      "color": "#111111",
+      "bold": false,
+      "italic": false,
+      "author": "agent",
+      "layer": "text",
+      "page_id": "p0"
+    },
+    {
+      "op": "add_image",
+      "image_id": "i-a",
+      "asset_id": "a-0001",
+      "x": 0.0,
+      "y": 0.0,
+      "width": 120.0,
+      "height": 90.0,
+      "author": "agent",
+      "layer": "images",
+      "page_id": "p0"
+    },
+    {
+      "op": "begin_stroke",
+      "stroke_id": "s-b",
+      "author": "human",
+      "layer": "default",
+      "page_id": "p0",
+      "style": {
+        "color": "#b03a2e",
+        "width": 4.0,
+        "kind": "chalk",
+        "tip": "round"
+      }
+    },
+    {
+      "op": "append_points",
+      "stroke_id": "s-b",
+      "page_id": "p0",
+      "points": [
+        [
+          30.0,
+          30.0,
+          0.0,
+          0.5
+        ],
+        [
+          90.0,
+          80.0,
+          5.0,
+          0.7
+        ]
+      ]
+    },
+    {
+      "op": "end_stroke",
+      "stroke_id": "s-b",
+      "page_id": "p0"
+    },
+    {
+      "op": "add_text",
+      "text_id": "t-b",
+      "content": "",
+      "x": 150.0,
+      "y": 100.0,
+      "width": 220.0,
+      "height": 60.0,
+      "font_size": 28.0,
+      "color": "#111111",
+      "bold": false,
+      "italic": false,
+      "author": "",
+      "layer": "text",
+      "page_id": "p0",
+      "blocks": [
+        {
+          "kind": "ul",
+          "indent": 0,
+          "runs": [
+            {
+              "text": "item",
+              "bold": true
+            }
+          ]
+        }
+      ]
+    },
+    {
+      "op": "add_image",
+      "image_id": "i-b",
+      "asset_id": "a-0002",
+      "x": 200.0,
+      "y": 10.0,
+      "width": 50.0,
+      "height": 50.0,
+      "author": "",
+      "layer": "images",
+      "page_id": "p0"
+    },
+    {
+      "op": "add_stroke",
+      "stroke_id": "s-c",
+      "author": "",
+      "layer": "default",
+      "page_id": "p0",
+      "points": [
+        [
+          5.0,
+          100.0,
+          0.0,
+          0.5
+        ]
+      ]
+    },
+    {
+      "op": "erase_text",
+      "text_id": "t-a",
+      "page_id": "p0"
+    },
+    {
+      "op": "add_text",
+      "text_id": "t-c",
+      "content": "last",
+      "x": 300.0,
+      "y": 300.0,
+      "width": 100.0,
+      "height": 30.0,
+      "font_size": 28.0,
+      "color": "#111111",
+      "bold": false,
+      "italic": false,
+      "author": "",
+      "layer": "text",
+      "page_id": "p0"
+    },
+    {
+      "op": "move_strokes",
+      "stroke_ids": [
+        "s-a"
+      ],
+      "dx": 5.0,
+      "dy": -2.0,
+      "page_id": "p0"
+    },
+    {
+      "op": "set_stroke_style",
+      "stroke_ids": [
+        "s-c"
+      ],
+      "page_id": "p0",
+      "color": "#225588",
+      "width": 3.0
+    }
+  ]
+}

@@ -6,7 +6,7 @@ from dataclasses import dataclass
 from typing import Any, ClassVar
 
 from apeSketch.errors import DocumentError
-from apeSketch.ops._base import points_from_raw, register, require_id, require_str
+from apeSketch.ops._base import Footprint, points_from_raw, register, require_id, require_str
 from apeSketch.types import InkPoint, StrokeStyle
 
 
@@ -31,6 +31,7 @@ def _author_layer(data: dict[str, Any], default_layer: str) -> tuple[str, str]:
 @dataclass(frozen=True, slots=True)
 class BeginStroke:
     kind: ClassVar[str] = "begin_stroke"
+    footprint: ClassVar[Footprint] = Footprint(creates="stroke_id", pen=True)
 
     stroke_id: str
     author: str = ""
@@ -71,6 +72,7 @@ class BeginStroke:
 @dataclass(frozen=True, slots=True)
 class AppendPoints:
     kind: ClassVar[str] = "append_points"
+    footprint: ClassVar[Footprint] = Footprint(targets=("stroke_id",), pen=True)
 
     stroke_id: str
     points: tuple[InkPoint, ...]
@@ -103,6 +105,7 @@ class AppendPoints:
 @dataclass(frozen=True, slots=True)
 class EndStroke:
     kind: ClassVar[str] = "end_stroke"
+    footprint: ClassVar[Footprint] = Footprint(targets=("stroke_id",), pen=True)
 
     stroke_id: str
     page_id: str = "p0"
@@ -123,6 +126,7 @@ class EndStroke:
 @dataclass(frozen=True, slots=True)
 class EraseStroke:
     kind: ClassVar[str] = "erase_stroke"
+    footprint: ClassVar[Footprint] = Footprint(targets=("stroke_id",))
 
     stroke_id: str
     page_id: str = "p0"
@@ -142,9 +146,15 @@ class EraseStroke:
 @register
 @dataclass(frozen=True, slots=True)
 class AddStroke:
-    """Insert a finished stroke in one Op (used when splitting after partial erase)."""
+    """Insert a finished stroke in one Op (used when splitting after partial erase).
+
+    The stroke goes on top of the z-order, or, with ``above``, directly above
+    that object (any kind) so a split piece stays under whatever was over the
+    original. An ``above`` id that is not on the page refuses the op.
+    """
 
     kind: ClassVar[str] = "add_stroke"
+    footprint: ClassVar[Footprint] = Footprint(creates="stroke_id")
 
     stroke_id: str
     points: tuple[InkPoint, ...]
@@ -152,10 +162,13 @@ class AddStroke:
     layer: str = "default"
     style: StrokeStyle | None = None
     page_id: str = "p0"
+    above: str | None = None
 
     def __post_init__(self) -> None:
         object.__setattr__(self, "stroke_id", require_id("stroke_id", self.stroke_id))
         object.__setattr__(self, "page_id", require_id("page_id", self.page_id))
+        if self.above is not None:
+            object.__setattr__(self, "above", require_id("above", self.above))
         object.__setattr__(self, "layer", self.layer.strip() or "default")
         if len(self.points) < 1:
             raise DocumentError("add_stroke needs at least one point")
@@ -171,11 +184,16 @@ class AddStroke:
         }
         if self.style is not None:
             payload["style"] = self.style.to_dict()
+        if self.above is not None:
+            payload["above"] = self.above
         return payload
 
     @classmethod
     def from_payload(cls, data: dict[str, Any], page_id: str) -> AddStroke:
         author, layer = _author_layer(data, "default")
+        above = data.get("above")
+        if above is not None and not isinstance(above, str):
+            raise DocumentError("above must be a string")
         return cls(
             stroke_id=require_str(data, "stroke_id"),
             points=points_from_raw(data.get("points")),
@@ -183,6 +201,7 @@ class AddStroke:
             layer=layer,
             style=_style_from_payload(data),
             page_id=page_id,
+            above=above,
         )
 
 
@@ -192,6 +211,7 @@ class ReplaceStrokePoints:
     """Replace a stroke's points. Empty points deletes the stroke."""
 
     kind: ClassVar[str] = "replace_stroke_points"
+    footprint: ClassVar[Footprint] = Footprint(targets=("stroke_id",))
 
     stroke_id: str
     points: tuple[InkPoint, ...]
@@ -238,6 +258,7 @@ def _stroke_ids_from_payload(data: dict[str, Any]) -> tuple[str, ...]:
 @dataclass(frozen=True, slots=True)
 class MoveStrokes:
     kind: ClassVar[str] = "move_strokes"
+    footprint: ClassVar[Footprint] = Footprint(targets=("stroke_ids",))
 
     stroke_ids: tuple[str, ...]
     dx: float
@@ -278,6 +299,7 @@ class MoveStrokes:
 @dataclass(frozen=True, slots=True)
 class SetStrokeStyle:
     kind: ClassVar[str] = "set_stroke_style"
+    footprint: ClassVar[Footprint] = Footprint(targets=("stroke_ids",))
 
     stroke_ids: tuple[str, ...]
     color: str | None = None

@@ -1,7 +1,9 @@
 # apeSketch — working rules for agents
 
-apeSketch is a standalone MIT Python library: an ink bridge from a tablet or
-browser board to a Python Session Document that agents and apeCAD read. What it
+apeSketch is a standalone MIT Python library: the shared engineering
+whiteboard on which a person (ink, on a tablet) and agents work on one page,
+and the ink bridge to a Python Session Document that agents and apeCAD read
+(ADR 0016). What it
 is and is not: [`AProjects/memory/intent.md`](AProjects/memory/intent.md).
 The default branch is **`master`**, not `main`.
 
@@ -20,6 +22,7 @@ decision, write a new ADR; do not edit the old one.
 | Anything that can change ink, erase or pan speed | [`AProjects/guides/perf-profile.md`](AProjects/guides/perf-profile.md) |
 | Choosing a Python environment | [`AProjects/guides/python-env.md`](AProjects/guides/python-env.md) |
 | Changing the desktop app (`desktop/`), `--file` or `--exit-with-stdin` | [ADR 0013](AProjects/adrs/0013-desktop-shell-file-bound-host.md) and [`desktop/README.md`](desktop/README.md) |
+| *Using* a board as an agent through `python -m apeSketch.agent` (not changing apeSketch) | [`src/apeSketch/agent/SKILL.md`](src/apeSketch/agent/SKILL.md) |
 
 The guide is a checklist that points into the ADRs, specs and guides. When you
 learn a new trap, write it where it belongs (an ADR if it decides something, a
@@ -71,6 +74,10 @@ python -m apeSketch --root <scratch-dir> --port 0 --no-browser
   leaves `host.json` and autosaved sessions behind, so delete the scratch root.
 - Ports 9966/9967 are only the preferred defaults, not the host's identity.
   apeCAD uses 8765.
+- The host binds `127.0.0.1` and every POST needs a token (ADR 0016 §6,
+  spec 0.5): the room token from `GET /api/pair` (loopback only) or
+  `agent_token` from `host.json`. `--pair` (or `POST /api/pair/start`)
+  opens the LAN. In tests, `tests/livehost.py` sends the token for you.
 - The draw and erase benches (`scripts/bench_*.mjs`) need Playwright
   (`npm install`) and a host on port 9972 or on `APESKETCH_PORT`. The gates are
   in ADR 0010. Details: perf-profile.md.
@@ -92,7 +99,9 @@ python -m apeSketch --root <scratch-dir> --port 0 --no-browser
 ## Cross-repo contracts
 
 - **Workbench / Habitat** bind an instance with `--root` / `--sessions` /
-  `--assets` and read `GET /api/host` (ADR 0007). Workbench may assign
+  `--assets` and read `GET /api/host` (ADR 0007). A tablet needs `--pair`
+  or `POST /api/pair/start`, and a proxy must forward `Authorization`,
+  `X-ApeSketch-Token` and `X-ApeSketch-Actor` (ADR 0016 §6). Workbench may assign
   `server.SESSIONS_DIR` / `server.ASSET_DIR` before `main()`. Keep that
   contract (ADR 0011, "Consequences"; `host/cli.py`).
 - **apeCAD** shares the ape* envelope, routed by the `schema` field. The

@@ -19,11 +19,62 @@
       --danger: #8a3b2b;
       --rail: 52px;
     }
+    /* Board text: "Archivo Narrow" with per-glyph fallback to "DejaVu Sans"
+       (ADR 0016 §4). textwrap.js and textlayout.py measure with these files. */
+    @font-face {
+      font-family: "Archivo Narrow";
+      src: url("/brand/fonts/ArchivoNarrow-Regular.ttf") format("truetype");
+      font-weight: 400;
+      font-style: normal;
+      font-display: swap;
+    }
+    @font-face {
+      font-family: "Archivo Narrow";
+      src: url("/brand/fonts/ArchivoNarrow-Italic.ttf") format("truetype");
+      font-weight: 400;
+      font-style: italic;
+      font-display: swap;
+    }
     @font-face {
       font-family: "Archivo Narrow";
       src: url("/brand/fonts/ArchivoNarrow-Bold.ttf") format("truetype");
       font-weight: 700;
       font-style: normal;
+      font-display: swap;
+    }
+    @font-face {
+      font-family: "Archivo Narrow";
+      src: url("/brand/fonts/ArchivoNarrow-BoldItalic.ttf") format("truetype");
+      font-weight: 700;
+      font-style: italic;
+      font-display: swap;
+    }
+    @font-face {
+      font-family: "DejaVu Sans";
+      src: url("/brand/fonts/DejaVuSans.ttf") format("truetype");
+      font-weight: 400;
+      font-style: normal;
+      font-display: swap;
+    }
+    @font-face {
+      font-family: "DejaVu Sans";
+      src: url("/brand/fonts/DejaVuSans-Oblique.ttf") format("truetype");
+      font-weight: 400;
+      font-style: italic;
+      font-display: swap;
+    }
+    @font-face {
+      font-family: "DejaVu Sans";
+      src: url("/brand/fonts/DejaVuSans-Bold.ttf") format("truetype");
+      font-weight: 700;
+      font-style: normal;
+      font-display: swap;
+    }
+    @font-face {
+      font-family: "DejaVu Sans";
+      src: url("/brand/fonts/DejaVuSans-BoldOblique.ttf") format("truetype");
+      font-weight: 700;
+      font-style: italic;
       font-display: swap;
     }
     * { box-sizing: border-box; }
@@ -78,7 +129,8 @@
       border-radius: 4px;
       background: rgba(252, 251, 247, 0.96);
       color: var(--ink);
-      font: 400 28px/1.25 "Segoe UI", system-ui, sans-serif;
+      font: 400 28px/1.25 "Archivo Narrow", "DejaVu Sans";
+      font-kerning: none;
       outline: none;
       box-shadow: 0 4px 18px rgba(0,0,0,0.12);
       overflow: auto;
@@ -907,6 +959,6 @@
   <script src="/selection.js"></script>
   <script src="/brush.js"></script>
   <script src="/history.js"></script>
-  <script src="/board.js"></script>
+  <script type="module" src="/board.js"></script>
 </body>
 </html>

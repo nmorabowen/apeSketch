@@ -4,10 +4,13 @@
 const { spawn } = require("node:child_process");
 const crypto = require("node:crypto");
 const fs = require("node:fs");
+const http = require("node:http");
 const os = require("node:os");
 const path = require("node:path");
 
-const SCHEMA_ID = "apeSketch.document.v0";
+const SCHEMA_ID = "apeSketch.document.v1";
+/** Schemas the host reads: v1, and v0 files written before it (ADR 0016 decision 2). */
+const READABLE_SCHEMAS = new Set(["apeSketch.document.v0", SCHEMA_ID]);
 const READY_TIMEOUT_MS = 30000;
 const EXIT_GRACE_MS = 5000;
 
@@ -57,7 +60,7 @@ function checkDocument(filePath) {
     return "It is JSON, but not an ape* document.";
   }
   const schema = parsed.schema;
-  if (schema === undefined || schema === SCHEMA_ID) return null;
+  if (schema === undefined || READABLE_SCHEMAS.has(schema)) return null;
   if (typeof schema === "string") {
     const product = schema.split(".")[0];
     return `It is an ${product} document (${schema}), not an apeSketch sketch.`;
@@ -66,8 +69,10 @@ function checkDocument(filePath) {
 }
 
 /**
- * Start a file-bound host. Resolves with { child, port } once both the HTTP
- * and WebSocket ports are bound, so the board connects on first load.
+ * Start a file-bound host. Resolves with { child, port, python, root } once
+ * both the HTTP and WebSocket ports are bound, so the board connects on first
+ * load. The host listens on 127.0.0.1 only until pairing is turned on
+ * (setPairing; ADR 0016 decision 6, amending ADR 0013 decision 5).
  */
 function startHost(filePath, { userData, devSrc }) {
   const abs = path.resolve(filePath);
@@ -110,7 +115,7 @@ function startHost(filePath, { userData, devSrc }) {
         stopHost(child);
         reject(err);
       } else {
-        resolve({ child, port, python });
+        resolve({ child, port, python, root });
       }
     };
     const timer = setTimeout(
@@ -148,6 +153,58 @@ function startHost(filePath, { userData, devSrc }) {
 }
 
 /**
+ * Turn pairing on or off for a host: POST /api/pair/start or /stop on
+ * loopback, with the agent token from the host's own stamp (<root>/host.json,
+ * readable by this user only). While pairing is on the host also listens on
+ * this machine's LAN address, so a tablet can join from the QR code.
+ * Resolves with the host's pair info (lan_host, lan_http_port, board, ...).
+ */
+function setPairing({ root, port }, on) {
+  let token;
+  try {
+    token = JSON.parse(fs.readFileSync(path.join(root, "host.json"), "utf8")).agent_token;
+  } catch (err) {
+    return Promise.reject(new Error(`Cannot read the host's stamp: ${err.message}`));
+  }
+  if (!token) return Promise.reject(new Error("The host's stamp has no agent token (an older host?)."));
+  const body = "{}";
+  return new Promise((resolve, reject) => {
+    const req = http.request(
+      {
+        host: "127.0.0.1",
+        port,
+        path: `/api/pair/${on ? "start" : "stop"}`,
+        method: "POST",
+        headers: {
+          "Content-Type": "application/json",
+          "Content-Length": Buffer.byteLength(body),
+          Authorization: `Bearer ${token}`,
+        },
+      },
+      (res) => {
+        let text = "";
+        res.setEncoding("utf8");
+        res.on("data", (chunk) => {
+          text += chunk;
+        });
+        res.on("end", () => {
+          let parsed = null;
+          try {
+            parsed = JSON.parse(text);
+          } catch {
+            parsed = null;
+          }
+          if (res.statusCode === 200) resolve(parsed);
+          else reject(new Error((parsed && (parsed.message || parsed.error)) || `HTTP ${res.statusCode}`));
+        });
+      },
+    );
+    req.on("error", reject);
+    req.end(body);
+  });
+}
+
+/**
  * Close the host's stdin: it saves, clears its stamp and exits
  * (--exit-with-stdin). Force-kill only if it has not gone in EXIT_GRACE_MS.
  * Resolves when the process is gone.
@@ -173,4 +230,13 @@ function stopHost(child) {
   });
 }
 
-module.exports = { checkDocument, fileKey, findPython, startHost, stopHost, SCHEMA_ID };
+module.exports = {
+  checkDocument,
+  fileKey,
+  findPython,
+  setPairing,
+  startHost,
+  stopHost,
+  SCHEMA_ID,
+  READABLE_SCHEMAS,
+};

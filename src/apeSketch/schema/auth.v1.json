@@ -1,0 +1,125 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "https://nmorabowen.github.io/apeSketch/schema/auth.v1.json",
+  "title": "apeSketch authentication and pairing, schema v1",
+  "description": "Who may write to a host, and how a tablet pairs (ADR 0016, What changes 6 and 9). Every POST except /api/measure needs a token, sent as 'Authorization: Bearer <token>' or 'X-ApeSketch-Token: <token>': the room token (GET /api/pair, loopback only), the agent token (host.json), or a per-actor token (POST /api/agents/attach). An attached agent also sends 'X-ApeSketch-Actor: agent:<client>#<n>'; the host then stamps that actor as the author of its batches and ops. On the WebSocket the same credentials go in the query: ?room=<code>&token=<room token>, ?token=<agent token>, or ?actor=<percent-encoded actor>&token=<actor token>. Reads (GET) are open to loopback peers; a LAN peer reads with a token (header, or ?token= on a GET) and only while pairing is on. The root is the body of POST /api/agents/attach; $defs hold the other shapes.",
+  "$ref": "#/$defs/attach_request",
+  "$defs": {
+    "token": {
+      "type": "string",
+      "minLength": 16
+    },
+    "actor": {
+      "description": "An agent actor assigned by the host: agent:<client>#<n>. The agent chooses <client>; the host chooses <n>, one more than any number used for that client on this host or on the live board.",
+      "type": "string",
+      "pattern": "^agent:[A-Za-z0-9][A-Za-z0-9._-]{0,39}#[1-9][0-9]*$"
+    },
+    "attach_request": {
+      "description": "POST /api/agents/attach, with the agent token. Each call assigns a new actor.",
+      "type": "object",
+      "properties": {
+        "client": {
+          "description": "What the agent calls itself: 1-40 letters, digits, '.', '_' or '-'.",
+          "type": "string",
+          "pattern": "^[A-Za-z0-9][A-Za-z0-9._-]{0,39}$"
+        }
+      },
+      "required": ["client"],
+      "additionalProperties": false,
+      "examples": [{ "client": "claude" }]
+    },
+    "attach_result": {
+      "description": "200 from POST /api/agents/attach. Write as this actor with X-ApeSketch-Actor and its token. tag prefixes the ids the host assigns to the actor's new objects.",
+      "type": "object",
+      "properties": {
+        "actor": { "$ref": "#/$defs/actor" },
+        "tag": { "type": "string", "pattern": "^agent-[A-Za-z0-9-]+$" },
+        "token": { "$ref": "#/$defs/token" }
+      },
+      "required": ["actor", "tag", "token"],
+      "additionalProperties": false,
+      "examples": [
+        { "actor": "agent:claude#1", "tag": "agent-claude-1", "token": "Zp3l5r0VfQ0m8K1y2b9x7c6v5n4m3q2w" }
+      ]
+    },
+    "refusal": {
+      "description": "401: no token, or one this host did not issue. 403: a loopback-only route from a LAN peer, a LAN peer while pairing is off, an actor the host did not assign, a token that is not that actor's, an author that is not the caller's actor, an 'agent:' author claimed without its actor, or attach without the agent token. On the WebSocket the same body arrives as {type: 'error', status, error, message}; a connection refused at the door is closed with code 4401 (credentials) or 4403 (pairing is off).",
+      "type": "object",
+      "properties": {
+        "error": { "enum": ["unauthorized", "forbidden"] },
+        "message": { "type": "string" }
+      },
+      "required": ["error", "message"],
+      "additionalProperties": false,
+      "examples": [
+        { "error": "unauthorized", "message": "a write needs the room token or the agent token (Authorization: Bearer <token>, or X-ApeSketch-Token)" },
+        { "error": "forbidden", "message": "actor 'agent:claude#9' was not assigned by this host; POST /api/agents/attach first" }
+      ]
+    },
+    "pair_info": {
+      "description": "GET /api/pair (loopback peers only), and the 200 answer of POST /api/pair/start and /api/pair/stop (loopback, with a token). board is the URL a tablet opens, the content of GET /api/pair/qr.svg: the LAN address with the room code, room token and LAN WebSocket port in its fragment, which the browser never sends to a server. It is null while pairing is off.",
+      "type": "object",
+      "properties": {
+        "room": { "type": "string" },
+        "token": { "$ref": "#/$defs/token" },
+        "ws": { "type": "string", "pattern": "^ws://127\\.0\\.0\\.1:[0-9]+/ws\\?room=" },
+        "local": { "type": "string", "pattern": "^http://127\\.0\\.0\\.1:[0-9]+/$" },
+        "pair": { "type": "string" },
+        "http_port": { "type": "integer" },
+        "ws_port": { "type": "integer" },
+        "pairing": { "type": "boolean" },
+        "lan_host": { "type": "string" },
+        "lan_http_port": { "type": ["integer", "null"] },
+        "lan_ws_port": { "type": ["integer", "null"] },
+        "board": {
+          "type": ["string", "null"],
+          "pattern": "^http://[^/]+/#room=[A-Z0-9]+&token=[A-Za-z0-9_-]+(&ws=[0-9]+)?$"
+        }
+      },
+      "required": ["room", "token", "ws", "local", "pair", "http_port", "ws_port", "pairing",
+                   "lan_host", "lan_http_port", "lan_ws_port", "board"],
+      "additionalProperties": false,
+      "examples": [
+        {
+          "room": "K7PQ2M",
+          "token": "3fX8b0cN1pQ2rS4tU6vW8y",
+          "ws": "ws://127.0.0.1:9967/ws?room=K7PQ2M&token=3fX8b0cN1pQ2rS4tU6vW8y",
+          "local": "http://127.0.0.1:9966/",
+          "pair": "http://127.0.0.1:9966/pair",
+          "http_port": 9966,
+          "ws_port": 9967,
+          "pairing": true,
+          "lan_host": "192.168.1.20",
+          "lan_http_port": 9966,
+          "lan_ws_port": 9967,
+          "board": "http://192.168.1.20:9966/#room=K7PQ2M&token=3fX8b0cN1pQ2rS4tU6vW8y&ws=9967"
+        }
+      ]
+    },
+    "no_lan": {
+      "description": "503 from POST /api/pair/start: no LAN address, or no port to listen on there.",
+      "type": "object",
+      "properties": {
+        "error": { "const": "no_lan" },
+        "message": { "type": "string" }
+      },
+      "required": ["error", "message"],
+      "additionalProperties": false
+    },
+    "host_stamp": {
+      "description": "<root>/host.json, written by a live host and readable by its owner only (mode 0600; on Windows an ACL for the current user alone). agent_token is the only place the agent token appears.",
+      "type": "object",
+      "properties": {
+        "pid": { "type": "integer", "minimum": 1 },
+        "http_port": { "type": "integer", "minimum": 1 },
+        "ws_port": { "type": "integer", "minimum": 0 },
+        "root": { "type": "string", "minLength": 1 },
+        "advertise_host": { "type": "string" },
+        "http_only": { "type": "boolean" },
+        "agent_token": { "$ref": "#/$defs/token" }
+      },
+      "required": ["pid", "http_port", "ws_port", "root", "advertise_host", "http_only", "agent_token"],
+      "additionalProperties": false
+    }
+  }
+}

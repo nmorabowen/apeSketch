@@ -39,9 +39,10 @@ def test_session_apply_many_dicts() -> None:
     )
     assert message["type"] == "ops"
     assert len(message["ops"]) == 3
-    # Fan-out as individual op messages so older clients stay in sync.
-    assert len(seen) == 3
-    assert all(item["type"] == "op" for item in seen)
+    # One atomic batch: one revision, one broadcast (spec 0.2; tests/test_batch.py).
+    assert message["rev"] == session.document.revision == 1
+    assert [item["type"] for item in seen] == ["batch"]
+    assert seen[0]["ops"] == message["ops"]
     assert len(session.document.strokes()) == 1
 
 

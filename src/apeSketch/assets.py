@@ -3,8 +3,8 @@
 from __future__ import annotations
 
 import base64
+import hashlib
 import re
-import secrets
 import threading
 from dataclasses import dataclass
 from pathlib import Path
@@ -39,6 +39,16 @@ class StoredAsset:
     data: bytes
 
 
+def asset_id_for(data: bytes) -> str:
+    """Content-addressed id: ``a-`` plus the first 16 hex digits of SHA-256.
+
+    The same bytes always get the same id, so a board kept in git does not
+    grow a copy per upload. Older stores hold random ``a-<token>`` ids; those
+    files keep resolving by name (``AssetStore.get`` never parses an id).
+    """
+    return f"a-{hashlib.sha256(data).hexdigest()[:16]}"
+
+
 class AssetStore:
     """In-memory asset store with optional disk mirror under ``root``."""
 
@@ -60,9 +70,14 @@ class AssetStore:
             raise DocumentError("empty asset")
         if len(data) > MAX_ASSET_BYTES:
             raise DocumentError(f"asset exceeds {MAX_ASSET_BYTES} bytes")
-        asset_id = f"a-{secrets.token_urlsafe(10)}"
-        item = StoredAsset(asset_id=asset_id, mime=mime_norm, data=data)
+        asset_id = asset_id_for(data)
         with self._lock:
+            # Same bytes, same id: keep what is there and write nothing.
+            existing = self._items.get(asset_id) or self._read_disk(asset_id)
+            if existing is not None:
+                self._items[asset_id] = existing
+                return existing
+            item = StoredAsset(asset_id=asset_id, mime=mime_norm, data=data)
             self._items[asset_id] = item
             if self._root is not None:
                 path = self._root / f"{asset_id}{_ext_for_mime(mime_norm)}"
@@ -85,6 +100,16 @@ class AssetStore:
             item = self._items.get(asset_id)
             if item is not None:
                 return item
+        item = self._read_disk(asset_id)
+        if item is not None:
+            with self._lock:
+                self._items[asset_id] = item
+        return item
+
+    def _read_disk(self, asset_id: str) -> StoredAsset | None:
+        """The asset stored under ``asset_id`` on disk, whatever its id's form."""
+        if not is_asset_id(asset_id):
+            return None
         if self._root is None:
             return None
         for path in self._root.glob(f"{asset_id}.*"):
@@ -96,12 +121,38 @@ class AssetStore:
                 if mime_path.is_file()
                 else _mime_for_ext(path.suffix)
             )
-            data = path.read_bytes()
-            item = StoredAsset(asset_id=asset_id, mime=_normalize_mime(mime), data=data)
-            with self._lock:
-                self._items[asset_id] = item
-            return item
+            return StoredAsset(
+                asset_id=asset_id, mime=_normalize_mime(mime), data=path.read_bytes()
+            )
         return None
+
+    def ids_on_disk(self) -> list[str]:
+        """Every ``a-*`` asset id with a file under the root, sorted.
+
+        Only names this store writes count; anything else in the folder is
+        not ours and is never listed (so a clean-up cannot touch it).
+        """
+        if self._root is None:
+            return []
+        ids = {
+            p.name.split(".", 1)[0]
+            for p in self._root.iterdir()
+            if p.is_file() and p.name.startswith("a-")
+        }
+        return sorted(ids)
+
+    def files_for(self, asset_id: str) -> list[Path]:
+        """The data and ``.mime`` files that make up ``asset_id`` on disk."""
+        if not is_asset_id(asset_id):
+            return []
+        if self._root is None:
+            return []
+        return sorted(self._root.glob(f"{asset_id}.*"))
+
+    def forget(self, asset_id: str) -> None:
+        """Drop ``asset_id`` from the in-memory cache (after its files go)."""
+        with self._lock:
+            self._items.pop(asset_id, None)
 
     def data_uri(self, asset_id: str) -> str | None:
         item = self.get(asset_id)

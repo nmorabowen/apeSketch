@@ -8,6 +8,7 @@ from __future__ import annotations
 import json
 import os
 import socket
+import subprocess
 import sys
 import time
 from collections.abc import Iterator
@@ -17,7 +18,10 @@ from typing import Any
 from urllib.error import URLError
 from urllib.request import ProxyHandler, build_opener
 
-DEFAULT_HOST = "0.0.0.0"
+DEFAULT_HOST = "127.0.0.1"
+"""Loopback by default (ADR 0016 §6): the LAN is opened by pairing, not at start."""
+PAIR_HOST = "0.0.0.0"
+"""What ``--pair`` (or ``APESKETCH_PAIR=1``) binds at start."""
 DEFAULT_PORT = 9966
 HOST_STAMP_NAME = "host.json"
 PORT_SEARCH_SPAN = 80
@@ -40,6 +44,9 @@ class HostStamp:
     root: str
     advertise_host: str
     http_only: bool = False
+    #: Local agents write with it (ADR 0016 §6). Only this file carries it,
+    #: and ``write_stamp`` makes the file readable by its owner only.
+    agent_token: str = ""
 
     def to_dict(self) -> dict[str, Any]:
         return {
@@ -49,6 +56,7 @@ class HostStamp:
             "root": self.root,
             "advertise_host": self.advertise_host,
             "http_only": self.http_only,
+            "agent_token": self.agent_token,
         }
 
     @classmethod
@@ -59,6 +67,7 @@ class HostStamp:
         root = data.get("root")
         advertise = data.get("advertise_host", "127.0.0.1")
         http_only = data.get("http_only", False)
+        agent_token = data.get("agent_token", "")
         if not isinstance(pid, int) or pid <= 0:
             return None
         if not isinstance(http_port, int) or http_port <= 0:
@@ -71,6 +80,8 @@ class HostStamp:
             advertise = "127.0.0.1"
         if not isinstance(http_only, bool):
             http_only = False
+        if not isinstance(agent_token, str):
+            agent_token = ""
         return cls(
             pid=pid,
             http_port=http_port,
@@ -78,6 +89,7 @@ class HostStamp:
             root=root,
             advertise_host=advertise,
             http_only=http_only,
+            agent_token=agent_token,
         )
 
 
@@ -248,15 +260,113 @@ def read_stamp(path: Path) -> HostStamp | None:
 
 
 def write_stamp(path: Path, stamp: HostStamp) -> None:
+    """Write the stamp, readable and writable by its owner only (it holds the agent token).
+
+    POSIX: mode 0600 from creation. Windows: the file's ACL is cut to the
+    current user (``restrict_to_owner``) before the token is written into it.
+    """
     path.parent.mkdir(parents=True, exist_ok=True)
-    path.write_text(json.dumps(stamp.to_dict(), indent=2) + "\n", encoding="utf-8")
+    data = (json.dumps(stamp.to_dict(), indent=2) + "\n").encode("utf-8")
+    flags = os.O_WRONLY | os.O_CREAT | getattr(os, "O_BINARY", 0)
+    fd = os.open(path, flags, 0o600)
+    os.close(fd)
+    restrict_to_owner(path)
+    # Truncate and write in place: the file keeps the ACL just set.
+    with open(path, "r+b") as handle:
+        handle.truncate(0)
+        handle.write(data)
+
+
+_RESTRICTED: set[str] = set()
+_CREATE_NO_WINDOW = 0x08000000
+
+
+def restrict_to_owner(path: Path) -> bool:
+    """Make ``path`` readable and writable by the current user only, as far as the OS allows.
+
+    POSIX: ``chmod 600``. Windows: ``icacls`` drops inherited entries and
+    grants the current user full control, once per file per process (the
+    stamp is rewritten in place, so its ACL stays). Returns False when it
+    could not be done; the file is then as private as its folder.
+    """
+    if sys.platform != "win32":
+        try:
+            os.chmod(path, 0o600)
+        except OSError:
+            return False
+        return True
+    key = os.path.normcase(str(path))
+    if key in _RESTRICTED:
+        return True
+    user = os.environ.get("USERNAME", "")
+    domain = os.environ.get("USERDOMAIN", "")
+    if not user:
+        return False
+    principal = f"{domain}\\{user}" if domain else user
+    try:
+        done = subprocess.run(
+            ["icacls", str(path), "/inheritance:r", "/grant:r", f"{principal}:F"],
+            capture_output=True,
+            timeout=15,
+            check=False,
+            creationflags=_CREATE_NO_WINDOW,
+        )
+    except (OSError, subprocess.SubprocessError):
+        return False
+    if done.returncode != 0:
+        return False
+    _RESTRICTED.add(key)
+    return True
+
+
+#: What a host keeps out of git in its instance root: its own stamp and perf
+#: records. Sessions and assets are the work product and stay trackable.
+GITIGNORE_NAME = ".gitignore"
+GITIGNORE_BODY = f"{HOST_STAMP_NAME}\nperf/\n"
+
+
+def ensure_gitignore(root: Path) -> bool:
+    """Write ``<root>/.gitignore`` when the root has none; never touch one.
+
+    Returns True when this call created it. A ``.gitignore`` the owner (or an
+    earlier run) left there is theirs, so it is left alone even if it does not
+    list ``host.json``. Creation is exclusive, so two hosts racing do not
+    clobber each other. LF endings on every platform.
+    """
+    root.mkdir(parents=True, exist_ok=True)
+    try:
+        with open(root / GITIGNORE_NAME, "xb") as handle:
+            handle.write(GITIGNORE_BODY.encode("utf-8"))
+    except FileExistsError:
+        return False
+    return True
 
 
 def clear_stamp(path: Path) -> None:
+    _RESTRICTED.discard(os.path.normcase(str(path)))
     try:
         path.unlink()
     except OSError:
         return
+
+
+def pair_requested(env: dict[str, str] | None = None) -> bool:
+    """``APESKETCH_PAIR=1`` (or true/yes/on): start with the LAN open, as ``--pair``."""
+    raw = (os.environ if env is None else env).get("APESKETCH_PAIR", "")
+    return raw.strip().lower() in ("1", "true", "yes", "on")
+
+
+def detect_lan_ip() -> str:
+    """This machine's address on the default route, or ``127.0.0.1`` with no network.
+
+    Nothing is sent: connecting a UDP socket only picks the interface.
+    """
+    try:
+        with socket.socket(socket.AF_INET, socket.SOCK_DGRAM) as sock:
+            sock.connect(("8.8.8.8", 80))
+            return str(sock.getsockname()[0])
+    except OSError:
+        return "127.0.0.1"
 
 
 _LOCAL_OPENER = build_opener(ProxyHandler({}))

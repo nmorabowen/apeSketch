@@ -1,3 +1,15 @@
+import {
+  DEFAULT_TEXT_FONT,
+  MIN_TEXT_SIZE,
+  ensureTextBlocks,
+  loadTextFonts,
+  measureContentHeight,
+  prepareTextContext,
+  resolveRunStyle,
+  textFontCss,
+  wrapBlockRuns,
+} from "./textwrap.js";
+
 (() => {
   const canvas = document.getElementById("board");
   const ctx = canvas.getContext("2d", { alpha: false });
@@ -45,7 +57,25 @@
 
   let pair = null;
   let ws = null;
+  /**
+   * The room token, sent on every write (ADR 0016 §6). This machine's board
+   * reads it from GET /api/pair (loopback only); a paired tablet reads it from
+   * the QR URL's fragment (#room=&token=&ws=), kept per origin for reloads.
+   * @type {string | null}
+   */
+  let authToken = null;
+  const PAIR_STORAGE_KEY = "apeSketch.pair";
   let documentState = null;
+  /**
+   * Agents' "working here" regions (spec 0.7, ADR 0016 §9): drawn as dashed,
+   * labelled boxes on the overlay; display only, nothing here enforces them.
+   * `until` is a performance.now() deadline from the host's relative `expires_in`.
+   * @type {Array<{claim_id: string, actor: string, page_id: string,
+   *   region: {x: number, y: number, width: number, height: number},
+   *   note: string, until: number}>}
+   */
+  let claims = [];
+  let claimTimer = null;
   let currentStrokeId = null;
   let flushTimer = null;
   /**
@@ -142,10 +172,8 @@
   let textCreateDrag = null;
   let ignoreTextEditorBlur = false;
   const MIN_IMAGE_SIZE = 24;
-  const MIN_TEXT_SIZE = 40;
   const DEFAULT_TEXT_WIDTH = 240;
   const DEFAULT_TEXT_HEIGHT = 72;
-  const DEFAULT_TEXT_FONT = 28;
   const TEXT_CREATE_DRAG_MIN = 12;
   let textFontSize = DEFAULT_TEXT_FONT;
   let textBold = false;
@@ -197,8 +225,12 @@
    */
   let partialSession = null;
 
-  const inkLayer = document.createElement("canvas");
-  const inkCtx = inkLayer.getContext("2d");
+  // Strokes are baked into cached layers, one per run of consecutive strokes
+  // in the page's z_order; images and text between runs are drawn directly.
+  // Runs past MAX_INK_LAYERS are drawn straight to the canvas each frame.
+  const MAX_INK_LAYERS = 4;
+  /** @type {{canvas: HTMLCanvasElement, ctx: CanvasRenderingContext2D}[]} */
+  const inkLayers = [];
   const gridLayer = document.createElement("canvas");
   const gridCtx = gridLayer.getContext("2d");
   const baseLayer = document.createElement("canvas");
@@ -282,11 +314,12 @@
       const page = documentState && documentState.pages && documentState.pages.p0;
       if (!page) return { strokes: 0, points: 0 };
       let points = 0;
-      for (const sid of page.stroke_order || []) {
+      const sids = strokeIdsOf(page);
+      for (const sid of sids) {
         const s = page.strokes[sid];
         if (s && s.points) points += s.points.length;
       }
-      return { strokes: (page.stroke_order || []).length, points };
+      return { strokes: sids.length, points };
     },
     snapshot() {
       const scene = this.scene();
@@ -401,7 +434,7 @@
     },
     async refreshServerSummary() {
       try {
-        const res = await fetch("/api/perf/summary");
+        const res = await fetch("/api/perf/summary", { headers: authHeaders() });
         if (!res.ok) return;
         this.serverSummary = await res.json();
       } catch (_) {}
@@ -410,7 +443,7 @@
       try {
         await fetch("/api/perf", {
           method: "POST",
-          headers: { "Content-Type": "application/json" },
+          headers: authHeaders({ "Content-Type": "application/json" }),
           body: JSON.stringify(sample),
         });
       } catch (_) {}
@@ -1212,7 +1245,7 @@
   }
 
   async function refreshSessions() {
-    const res = await fetch("/api/sessions");
+    const res = await fetch("/api/sessions", { headers: authHeaders() });
     const data = await res.json();
     if (!res.ok) throw new Error(data.error || `sessions failed (${res.status})`);
     applySessionInfo(data);
@@ -1222,7 +1255,7 @@
   async function postSession(path, body) {
     const res = await fetch(path, {
       method: "POST",
-      headers: { "Content-Type": "application/json" },
+      headers: authHeaders({ "Content-Type": "application/json" }),
       body: JSON.stringify(body || {}),
     });
     let data = null;
@@ -1294,6 +1327,11 @@
   function applySnapshotMessage(msg) {
     if (!msg || !msg.document) return;
     documentState = msg.document;
+    setClaims(msg.claims);
+    if (documentState.pages) {
+      for (const pid of Object.keys(documentState.pages)) ensureZOrder(documentState.pages[pid]);
+    }
+    touchZ();
     undoHistory.clear();
     if (msg.session) {
       activeSessionId = msg.session.id || null;
@@ -1323,7 +1361,7 @@
       applyPageBackground(page.background);
     }
     if (page && page.images) {
-      for (const iid of page.image_order || Object.keys(page.images)) {
+      for (const iid of imageIdsOf(page)) {
         const image = page.images[iid];
         if (image && image.asset_id) ensureImageAsset(image.asset_id);
       }
@@ -1614,6 +1652,60 @@
   }
 
 
+  function setClaims(list) {
+    const now = performance.now();
+    claims = (Array.isArray(list) ? list : [])
+      .filter((c) => c && c.region && Number(c.expires_in) > 0)
+      .map((c) => ({ ...c, until: now + 1000 * Number(c.expires_in) }));
+    scheduleClaimExpiry();
+    scheduleOverlay();
+  }
+
+  function scheduleClaimExpiry() {
+    if (claimTimer !== null) clearTimeout(claimTimer);
+    claimTimer = null;
+    if (!claims.length) return;
+    const next = Math.min(...claims.map((c) => c.until));
+    claimTimer = setTimeout(() => {
+      const now = performance.now();
+      claims = claims.filter((c) => c.until > now);
+      scheduleClaimExpiry();
+      scheduleOverlay();
+    }, Math.max(0, next - performance.now()) + 20);
+  }
+
+  function pageClaims() {
+    if (!claims.length) return claims;
+    const pid = (documentState && documentState.active_page_id) || "p0";
+    const now = performance.now();
+    return claims.filter((c) => c.page_id === pid && c.until > now);
+  }
+
+  function drawClaims(list) {
+    const px = 1 / view.scale;
+    octx.save();
+    octx.font = textFontCss(12 * px, true, false);
+    octx.textBaseline = "bottom";
+    for (const c of list) {
+      const r = c.region;
+      octx.setLineDash([8 * px, 5 * px]);
+      octx.lineWidth = 1.5 * px;
+      octx.strokeStyle = "rgba(176, 106, 0, 0.9)";
+      octx.fillStyle = "rgba(176, 106, 0, 0.06)";
+      octx.fillRect(r.x, r.y, r.width, r.height);
+      octx.strokeRect(r.x, r.y, r.width, r.height);
+      octx.setLineDash([]);
+      const label = c.note ? `${c.actor} · ${c.note}` : c.actor;
+      const w = octx.measureText(label).width + 8 * px;
+      const h = 16 * px;
+      octx.fillStyle = "rgba(176, 106, 0, 0.9)";
+      octx.fillRect(r.x, r.y - h, w, h);
+      octx.fillStyle = "#ffffff";
+      octx.fillText(label, r.x + 4 * px, r.y - 2 * px);
+    }
+    octx.restore();
+  }
+
   function scheduleOverlay() {
     if (overlayPending || redrawPending) return;
     overlayPending = true;
@@ -1703,153 +1795,76 @@
     img.decoding = "async";
     img.onload = () => scheduleRedraw();
     img.onerror = () => setStatus(`asset missing ${assetId}`);
-    img.src = `/api/asset/${encodeURIComponent(assetId)}`;
+    img.src = assetUrl(assetId);
     imageElCache.set(assetId, img);
     return img;
   }
 
-  function drawPageImages(page) {
-    if (!page || !page.image_order || !page.images) return;
-    for (const iid of page.image_order) {
-      const image = page.images[iid];
-      if (!image) continue;
-      const el = ensureImageAsset(image.asset_id);
-      if (!el || !el.complete || !el.naturalWidth) continue;
-      ctx.drawImage(el, image.x, image.y, image.width, image.height);
-    }
-  }
-
-  function textFontCss(fontSize, bold, italic) {
-    const style = italic ? "italic" : "normal";
-    const weight = bold ? "700" : "400";
-    return `${style} ${weight} ${fontSize}px "Segoe UI", system-ui, sans-serif`;
-  }
-
-  function ensureTextBlocks(text) {
-    if (!text) return [{ kind: "p", indent: 0, runs: [{ text: "" }] }];
-    if (Array.isArray(text.blocks) && text.blocks.length) return text.blocks;
-    const lines = String(text.content || "").split("\n");
-    return lines.map((line) => ({
-      kind: "p",
-      indent: 0,
-      runs: [{ text: line }],
-    }));
+  function drawImageObject(image) {
+    if (!image) return;
+    const el = ensureImageAsset(image.asset_id);
+    if (!el || !el.complete || !el.naturalWidth) return;
+    ctx.drawImage(el, image.x, image.y, image.width, image.height);
   }
 
   function flattenBlocksPlain(blocks) {
     return (blocks || []).map((b) => (b.runs || []).map((r) => r.text || "").join("")).join("\n");
   }
 
-  function resolveRunStyle(run, text) {
-    return {
-      text: run.text || "",
-      font_size: run.font_size != null ? run.font_size : text.font_size || DEFAULT_TEXT_FONT,
-      bold: run.bold != null ? !!run.bold : !!text.bold,
-      italic: run.italic != null ? !!run.italic : !!text.italic,
-      color: run.color != null ? run.color : text.color || "#111111",
-    };
-  }
+  // Text waits for its fonts: no frame is painted in a fallback font.
+  let textFontsReady = false;
+  loadTextFonts().then(() => {
+    textFontsReady = true;
+    scheduleRedraw();
+  });
 
-  /** Wrap a block's runs into visual lines of {runs, height}. */
-  function wrapBlockRuns(targetCtx, block, text, maxWidth) {
-    const lines = [];
-    let lineRuns = [];
-    let lineWidth = 0;
-    let lineHeight = text.font_size || DEFAULT_TEXT_FONT;
-
-    function pushLine() {
-      if (!lineRuns.length) {
-        lines.push({
-          runs: [{ text: "", font_size: lineHeight, bold: false, italic: false, color: text.color }],
-          height: lineHeight * 1.25,
-        });
-      } else {
-        lines.push({ runs: lineRuns, height: lineHeight * 1.25 });
-      }
-      lineRuns = [];
-      lineWidth = 0;
-      lineHeight = text.font_size || DEFAULT_TEXT_FONT;
-    }
-
-    const allRuns = block.runs && block.runs.length ? block.runs : [{ text: "" }];
-    for (const raw of allRuns) {
-      const style = resolveRunStyle(raw, text);
-      const parts = style.text.split(/(\s+)/);
-      for (const part of parts) {
-        if (!part) continue;
-        targetCtx.font = textFontCss(style.font_size, style.bold, style.italic);
-        const partW = targetCtx.measureText(part).width;
-        if (lineRuns.length && lineWidth + partW > maxWidth && !/^\s+$/.test(part)) {
-          pushLine();
-        }
-        lineRuns.push({
-          text: part,
-          font_size: style.font_size,
-          bold: style.bold,
-          italic: style.italic,
-          color: style.color,
-        });
-        lineWidth += partW;
-        lineHeight = Math.max(lineHeight, style.font_size);
-      }
-    }
-    pushLine();
-    return lines;
-  }
-
-  function drawPageTexts(page) {
-    if (!page || !page.text_order || !page.texts) return;
+  function drawTextObject(text) {
+    if (!text || text.text_id === editingTextId || !textFontsReady) return;
     ctx.save();
-    for (const tid of page.text_order) {
-      if (tid === editingTextId) continue;
-      const text = page.texts[tid];
-      if (!text) continue;
-      ctx.save();
-      ctx.beginPath();
-      ctx.rect(text.x, text.y, text.width, text.height);
-      ctx.clip();
+    prepareTextContext(ctx);
+    ctx.beginPath();
+    ctx.rect(text.x, text.y, text.width, text.height);
+    ctx.clip();
 
-      const blocks = ensureTextBlocks(text);
-      let y = text.y + 4;
-      const olCounters = {};
-      for (const block of blocks) {
-        const indentPx = 18 * (block.indent || 0);
-        let marker = "";
-        if (block.kind === "ul") marker = "•";
-        else if (block.kind === "ol") {
-          olCounters[block.indent || 0] = (olCounters[block.indent || 0] || 0) + 1;
-          for (const k of Object.keys(olCounters)) {
-            if (Number(k) > (block.indent || 0)) delete olCounters[k];
-          }
-          marker = `${olCounters[block.indent || 0]}.`;
+    const blocks = ensureTextBlocks(text);
+    let y = text.y + 4;
+    const olCounters = {};
+    for (const block of blocks) {
+      const indentPx = 18 * (block.indent || 0);
+      let marker = "";
+      if (block.kind === "ul") marker = "•";
+      else if (block.kind === "ol") {
+        olCounters[block.indent || 0] = (olCounters[block.indent || 0] || 0) + 1;
+        for (const k of Object.keys(olCounters)) {
+          if (Number(k) > (block.indent || 0)) delete olCounters[k];
         }
-        const markerW = marker ? 18 : 0;
-        const maxW = Math.max(8, text.width - 8 - indentPx - markerW);
-        const lines = wrapBlockRuns(ctx, block, text, maxW);
-        for (const line of lines) {
-          if (y > text.y + text.height) break;
-          let x = text.x + 4 + indentPx;
-          if (marker) {
-            const fs = text.font_size || DEFAULT_TEXT_FONT;
-            ctx.font = textFontCss(fs * 0.9, false, false);
-            ctx.fillStyle = text.color || "#111111";
-            ctx.textBaseline = "top";
-            ctx.fillText(marker, x, y);
-            x += markerW;
-            marker = ""; // only first line of block
-          }
-          for (const run of line.runs) {
-            ctx.font = textFontCss(run.font_size, run.bold, run.italic);
-            ctx.fillStyle = run.color;
-            ctx.textBaseline = "top";
-            ctx.fillText(run.text, x, y);
-            x += ctx.measureText(run.text).width;
-          }
-          y += line.height;
-        }
-        y += 2;
+        marker = `${olCounters[block.indent || 0]}.`;
       }
-      ctx.restore();
+      const markerW = marker ? 18 : 0;
+      const maxW = Math.max(8, text.width - 8 - indentPx - markerW);
+      const lines = wrapBlockRuns(ctx, block, text, maxW);
+      for (const line of lines) {
+        if (y > text.y + text.height) break;
+        let x = text.x + 4 + indentPx;
+        if (marker) {
+          const fs = text.font_size || DEFAULT_TEXT_FONT;
+          ctx.font = textFontCss(fs * 0.9, false, false);
+          ctx.fillStyle = text.color || "#111111";
+          ctx.textBaseline = "top";
+          ctx.fillText(marker, x, y);
+          x += markerW;
+          marker = ""; // only first line of block
+        }
+        for (const run of line.runs) {
+          ctx.font = textFontCss(run.font_size, run.bold, run.italic);
+          ctx.fillStyle = run.color;
+          ctx.textBaseline = "top";
+          ctx.fillText(run.text, x, y);
+          x += ctx.measureText(run.text).width;
+        }
+        y += line.height;
+      }
+      y += 2;
     }
     ctx.restore();
   }
@@ -2213,21 +2228,6 @@
     syncTextStyleControls();
   }
 
-  function measureContentHeight(text) {
-    const blocks = ensureTextBlocks(text);
-    let y = 8;
-    const probe = document.createElement("canvas").getContext("2d");
-    for (const block of blocks) {
-      const indentPx = 18 * (block.indent || 0);
-      const markerW = block.kind === "ul" || block.kind === "ol" ? 18 : 0;
-      const maxW = Math.max(8, text.width - 8 - indentPx - markerW);
-      const lines = wrapBlockRuns(probe, block, text, maxW);
-      for (const line of lines) y += line.height;
-      y += 2;
-    }
-    return Math.max(MIN_TEXT_SIZE, y);
-  }
-
   function getText(textId) {
     const page = getPage();
     return page && page.texts ? page.texts[textId] : null;
@@ -2302,9 +2302,10 @@
 
   function hitTopTextAt(x, y) {
     const page = getPage();
-    if (!page || !page.text_order) return null;
-    for (let i = page.text_order.length - 1; i >= 0; i--) {
-      const tid = page.text_order[i];
+    if (!page) return null;
+    const tids = textIdsOf(page);
+    for (let i = tids.length - 1; i >= 0; i--) {
+      const tid = tids[i];
       const text = page.texts && page.texts[tid];
       if (text && pointInImage(text, x, y)) return tid;
     }
@@ -2544,6 +2545,137 @@
     return page && page.strokes ? page.strokes[strokeId] : null;
   }
 
+  // ---- page z_order (schema v1): one list of every object id, bottom first.
+  // The per-kind maps (strokes / images / texts) hold the objects; z_order is
+  // the only draw order. Every change to a z_order goes through these helpers,
+  // which bump zVersion so the per-kind id lists below are recomputed.
+
+  let zVersion = 0;
+  /** @type {{page: any, version: number, strokes: string[], images: string[], texts: string[]} | null} */
+  let zKindCache = null;
+
+  function touchZ() {
+    zVersion += 1;
+  }
+
+  /** Give a page its z_order; a v0-shaped page maps to images, then text, then strokes. */
+  function ensureZOrder(page) {
+    if (!page) return page;
+    if (!page.strokes) page.strokes = {};
+    if (!page.images) page.images = {};
+    if (!page.texts) page.texts = {};
+    if (!Array.isArray(page.z_order)) {
+      page.z_order = [
+        ...(page.image_order || Object.keys(page.images)),
+        ...(page.text_order || Object.keys(page.texts)),
+        ...(page.stroke_order || Object.keys(page.strokes)),
+      ];
+      touchZ();
+    }
+    if ("stroke_order" in page || "image_order" in page || "text_order" in page) {
+      delete page.stroke_order;
+      delete page.image_order;
+      delete page.text_order;
+    }
+    return page;
+  }
+
+  function zOrderOf(page) {
+    return page && Array.isArray(page.z_order) ? page.z_order : [];
+  }
+
+  function zKindLists(page) {
+    if (zKindCache && zKindCache.page === page && zKindCache.version === zVersion) {
+      return zKindCache;
+    }
+    const strokes = [];
+    const images = [];
+    const texts = [];
+    for (const id of zOrderOf(page)) {
+      if (page.strokes && page.strokes[id]) strokes.push(id);
+      else if (page.images && page.images[id]) images.push(id);
+      else if (page.texts && page.texts[id]) texts.push(id);
+    }
+    zKindCache = { page, version: zVersion, strokes, images, texts };
+    return zKindCache;
+  }
+
+  /** Stroke ids in draw order (a view of z_order; do not mutate). */
+  function strokeIdsOf(page) {
+    return page ? zKindLists(page).strokes : [];
+  }
+
+  function imageIdsOf(page) {
+    return page ? zKindLists(page).images : [];
+  }
+
+  function textIdsOf(page) {
+    return page ? zKindLists(page).texts : [];
+  }
+
+  function pageObjectOf(page, id) {
+    return (
+      (page.strokes && page.strokes[id]) ||
+      (page.images && page.images[id]) ||
+      (page.texts && page.texts[id]) ||
+      null
+    );
+  }
+
+  /**
+   * Mirror of Page.add: put obj on top of the stack with the envelope fields.
+   * Returns false, adding nothing, when the id is already on the page (the
+   * host refuses such an add too).
+   */
+  function pushZ(page, id, kind, obj) {
+    ensureZOrder(page);
+    if (pageObjectOf(page, id)) return false;
+    const order = page.z_order;
+    const top = order.length ? pageObjectOf(page, order[order.length - 1]) : null;
+    obj.id = id;
+    obj.kind = kind;
+    obj.z = top && typeof top.z === "number" ? top.z + 1 : order.length;
+    if (obj.group_id === undefined) obj.group_id = null;
+    if (obj.locked === undefined) obj.locked = false;
+    order.push(id);
+    if (kind === "stroke") page.strokes[id] = obj;
+    else if (kind === "image") page.images[id] = obj;
+    else page.texts[id] = obj;
+    touchZ();
+    return true;
+  }
+
+  /**
+   * Mirror of Page.insert_above: put obj directly above refId in the z_order,
+   * renumbering z. Returns false, adding nothing, when the id is taken or refId
+   * is not on the page (the host refuses such an add too).
+   */
+  function insertZAbove(page, id, kind, obj, refId) {
+    ensureZOrder(page);
+    if (pageObjectOf(page, id)) return false;
+    const at = page.z_order.indexOf(refId);
+    if (at < 0) return false;
+    obj.id = id;
+    obj.kind = kind;
+    if (obj.group_id === undefined) obj.group_id = null;
+    if (obj.locked === undefined) obj.locked = false;
+    page.z_order.splice(at + 1, 0, id);
+    if (kind === "stroke") page.strokes[id] = obj;
+    else if (kind === "image") page.images[id] = obj;
+    else page.texts[id] = obj;
+    page.z_order.forEach((oid, z) => {
+      const o = pageObjectOf(page, oid);
+      if (o) o.z = z;
+    });
+    touchZ();
+    return true;
+  }
+
+  function dropZ(page, id) {
+    if (Array.isArray(page.z_order)) page.z_order = page.z_order.filter((other) => other !== id);
+    touchZ();
+  }
+
   function boxBounds(obj) {
     return {
       minX: obj.x,
@@ -2555,23 +2687,38 @@
 
   function hitTopStrokeAt(x, y, radius) {
     const page = getPage();
-    if (!page || !page.stroke_order) return null;
+    if (!page) return null;
     const r = radius != null ? radius : Math.max(4 / view.scale, 3);
-    for (let i = page.stroke_order.length - 1; i >= 0; i--) {
-      const sid = page.stroke_order[i];
+    const sids = strokeIdsOf(page);
+    for (let i = sids.length - 1; i >= 0; i--) {
+      const sid = sids[i];
       const stroke = page.strokes && page.strokes[sid];
       if (stroke && strokeHitsPoint(stroke, x, y, r)) return sid;
     }
     return null;
   }
 
+  /** The topmost object under (x, y) in the page's z_order, any kind. */
   function pickTopObjectAt(x, y) {
-    const tid = hitTopTextAt(x, y);
-    if (tid) return Sel.refKey("text", tid);
-    const iid = hitTopImageAt(x, y);
-    if (iid) return Sel.refKey("image", iid);
-    const sid = hitTopStrokeAt(x, y);
-    if (sid) return Sel.refKey("stroke", sid);
+    const page = getPage();
+    if (!page) return null;
+    const r = Math.max(4 / view.scale, 3);
+    const order = zOrderOf(page);
+    for (let i = order.length - 1; i >= 0; i--) {
+      const id = order[i];
+      const text = page.texts && page.texts[id];
+      if (text) {
+        if (pointInImage(text, x, y)) return Sel.refKey("text", id);
+        continue;
+      }
+      const image = page.images && page.images[id];
+      if (image) {
+        if (pointInImage(image, x, y)) return Sel.refKey("image", id);
+        continue;
+      }
+      const stroke = page.strokes && page.strokes[id];
+      if (stroke && strokeHitsPoint(stroke, x, y, r)) return Sel.refKey("stroke", id);
+    }
     return null;
   }
 
@@ -2581,13 +2728,13 @@
     if (!page) return keys;
     const pickRect = Sel.normalizeRect(x0, y0, x1, y1);
 
-    for (const iid of page.image_order || []) {
+    for (const iid of imageIdsOf(page)) {
       const image = page.images && page.images[iid];
       if (image && Sel.rectsIntersect(pickRect, boxBounds(image))) {
         keys.push(Sel.refKey("image", iid));
       }
     }
-    for (const tid of page.text_order || []) {
+    for (const tid of textIdsOf(page)) {
       const text = page.texts && page.texts[tid];
       if (text && Sel.rectsIntersect(pickRect, boxBounds(text))) {
         keys.push(Sel.refKey("text", tid));
@@ -2623,19 +2770,19 @@
     const keys = [];
     if (!page || !poly || poly.length < 3) return keys;
 
-    for (const iid of page.image_order || []) {
+    for (const iid of imageIdsOf(page)) {
       const image = page.images && page.images[iid];
       if (image && Sel.bboxCenterInPolygon(boxBounds(image), poly)) {
         keys.push(Sel.refKey("image", iid));
       }
     }
-    for (const tid of page.text_order || []) {
+    for (const tid of textIdsOf(page)) {
       const text = page.texts && page.texts[tid];
       if (text && Sel.bboxCenterInPolygon(boxBounds(text), poly)) {
         keys.push(Sel.refKey("text", tid));
       }
     }
-    for (const sid of page.stroke_order || []) {
+    for (const sid of strokeIdsOf(page)) {
       const stroke = page.strokes && page.strokes[sid];
       if (!stroke) continue;
       const pad = ((stroke.style && stroke.style.width) || 2) / 2;
@@ -2748,6 +2895,10 @@
     const ops = [];
     const strokeIds = Object.keys(gesture.orig.strokes);
     if (strokeIds.length) {
+      // The drag already moved these strokes' points; move_strokes is relative
+      // and sendOps applies it locally, so put them back first or this tab
+      // moves them twice. (Image/text transforms are absolute: no reset.)
+      applySelectionSnapshots({ strokes: gesture.orig.strokes, images: {}, texts: {} }, 0, 0);
       ops.push({
         op: "move_strokes",
         stroke_ids: strokeIds,
@@ -2974,9 +3125,10 @@
 
   function hitTopImageAt(x, y) {
     const page = getPage();
-    if (!page || !page.image_order) return null;
-    for (let i = page.image_order.length - 1; i >= 0; i--) {
-      const iid = page.image_order[i];
+    if (!page) return null;
+    const iids = imageIdsOf(page);
+    for (let i = iids.length - 1; i >= 0; i--) {
+      const iid = iids[i];
       const image = page.images && page.images[iid];
       if (image && pointInImage(image, x, y)) return iid;
     }
@@ -3290,7 +3442,7 @@
     const data_base64 = bytesToBase64(bytes);
     const res = await fetch("/api/asset", {
       method: "POST",
-      headers: { "Content-Type": "application/json" },
+      headers: authHeaders({ "Content-Type": "application/json" }),
       body: JSON.stringify({ mime, data_base64 }),
     });
     let payload = null;
@@ -3401,7 +3553,7 @@
   }
 
   async function exportFromApi(path, filename) {
-    const res = await fetch(path);
+    const res = await fetch(path, { headers: authHeaders() });
     if (!res.ok) {
       const body = await res.text();
       throw new Error(body || `export failed (${res.status})`);
@@ -3939,10 +4091,15 @@
     const groupBounds = selectedIds.size > 0 ? getSelectionBounds() : null;
     const hasSelectionUi =
       selectedIds.size > 0 || selectDrag || singleBox || selectedImageId || selectedTextId;
-    if (!hasSelectionUi && !eraserCursor && !textCreateDrag && !rule) return;
+    const shownClaims = pageClaims();
+    if (!hasSelectionUi && !eraserCursor && !textCreateDrag && !rule && !shownClaims.length) {
+      return;
+    }
     octx.save();
     octx.translate(view.x, view.y);
     octx.scale(view.scale, view.scale);
+
+    if (shownClaims.length) drawClaims(shownClaims);
 
     if (textCreateDrag) {
       const rect = normalizeCreateRect(
@@ -4157,24 +4314,86 @@
     gridBake = { x: view.x, y: view.y, scale: view.scale };
   }
 
-  function rebuildInkLayer(page, skipIds) {
-    if (inkLayer.width !== canvas.width || inkLayer.height !== canvas.height) {
-      inkLayer.width = canvas.width;
-      inkLayer.height = canvas.height;
+  /**
+   * Split the page's z_order into draw segments: runs of consecutive strokes
+   * ({kind: "ink", ids}) and single images / texts ({kind, id}). Strokes in
+   * skipIds are painted live elsewhere and left out.
+   */
+  function drawSegments(page, skipIds) {
+    const segs = [];
+    if (!page) return segs;
+    let run = null;
+    for (const id of zOrderOf(page)) {
+      if (page.strokes && page.strokes[id]) {
+        if (skipIds && skipIds.has(id)) continue;
+        if (!run) {
+          run = { kind: "ink", ids: [] };
+          segs.push(run);
+        }
+        run.ids.push(id);
+      } else if (page.images && page.images[id]) {
+        segs.push({ kind: "image", id });
+        run = null;
+      } else if (page.texts && page.texts[id]) {
+        segs.push({ kind: "text", id });
+        run = null;
+      }
     }
-    inkCtx.setTransform(1, 0, 0, 1, 0, 0);
-    inkCtx.clearRect(0, 0, inkLayer.width, inkLayer.height);
-    if (!page) {
-      inkDirty = false;
-      return;
+    return segs;
+  }
+
+  /** Changes whenever a stroke run starts, ends or changes length. */
+  function segmentsKey(segs) {
+    return segs.map((seg) => (seg.kind === "ink" ? seg.ids.length : seg.kind[0])).join(",");
+  }
+
+  let segCache = { page: null, version: -1, skip: "", segs: [] };
+
+  function cachedSegments(page, skipIds, skipKey) {
+    if (segCache.page === page && segCache.version === zVersion && segCache.skip === skipKey) {
+      return segCache.segs;
     }
-    applyWorldTransform(inkCtx);
-    for (const sid of page.stroke_order || []) {
-      if (skipIds && skipIds.has(sid)) continue;
-      const stroke = page.strokes[sid];
-      if (!stroke) continue;
-      drawStrokePoints(stroke.points || [], strokeStyleOf(stroke), { ctx: inkCtx });
+    const segs = drawSegments(page, skipIds);
+    segCache = { page, version: zVersion, skip: skipKey, segs };
+    return segs;
+  }
+
+  function inkLayerAt(i) {
+    while (inkLayers.length <= i) {
+      const layerCanvas = document.createElement("canvas");
+      inkLayers.push({ canvas: layerCanvas, ctx: layerCanvas.getContext("2d") });
     }
+    return inkLayers[i];
+  }
+
+  function rebuildInkLayers(page, segs) {
+    let used = 0;
+    if (page) {
+      for (const seg of segs) {
+        if (seg.kind !== "ink") continue;
+        if (used >= MAX_INK_LAYERS) break;
+        const layer = inkLayerAt(used);
+        used += 1;
+        if (layer.canvas.width !== canvas.width || layer.canvas.height !== canvas.height) {
+          layer.canvas.width = canvas.width;
+          layer.canvas.height = canvas.height;
+        }
+        layer.ctx.setTransform(1, 0, 0, 1, 0, 0);
+        layer.ctx.clearRect(0, 0, layer.canvas.width, layer.canvas.height);
+        applyWorldTransform(layer.ctx);
+        for (const sid of seg.ids) {
+          const stroke = page.strokes[sid];
+          if (!stroke) continue;
+          drawStrokePoints(stroke.points || [], strokeStyleOf(stroke), { ctx: layer.ctx });
+        }
+      }
+    }
+    // Release layers no run needs any more.
+    for (let i = used; i < inkLayers.length; i++) {
+      inkLayers[i].canvas.width = 0;
+      inkLayers[i].canvas.height = 0;
+    }
+    inkLayers.length = used;
     inkDirty = false;
     inkBake = { x: view.x, y: view.y, scale: view.scale };
   }
@@ -4183,7 +4402,7 @@
     if (spatialIndex && spatialRev === docRevision) return spatialIndex;
     const index = new Map();
     if (page) {
-      for (const sid of page.stroke_order || []) {
+      for (const sid of strokeIdsOf(page)) {
         const stroke = page.strokes[sid];
         if (!stroke || !stroke.points || stroke.points.length < 2) continue;
         const bb = strokeBBox(stroke, 0);
@@ -4296,26 +4515,44 @@
       ctx.drawImage(gridLayer, gdx, gdy);
     }
 
-    applyViewTransform();
-    drawPageImages(page);
-    drawPageTexts(page);
-
     const bakeSkip = new Set();
     if (partialSession) {
       for (const sid of partialSession.originals.keys()) bakeSkip.add(sid);
     }
     if (currentStrokeId) bakeSkip.add(currentStrokeId);
     if (provisional && provisional.strokeId) bakeSkip.add(provisional.strokeId);
-    const wantKey = stable + "#" + [...bakeSkip].sort().join(",");
+    const skipKey = [...bakeSkip].sort().join(",");
+    const segs = cachedSegments(page, bakeSkip.size ? bakeSkip : null, skipKey);
+    const wantKey = stable + "#" + skipKey + "#" + segmentsKey(segs);
     if (inkDirty || inkViewKey !== wantKey) {
-      rebuildInkLayer(page, bakeSkip.size ? bakeSkip : null);
+      rebuildInkLayers(page, segs);
       inkViewKey = wantKey;
     }
 
+    // Every object in z_order: images and text directly, stroke runs from
+    // their cached layer (blitted with the pan offset since the bake).
     const idx = (view.x - inkBake.x) * dpr;
     const idy = (view.y - inkBake.y) * dpr;
-    ctx.setTransform(1, 0, 0, 1, 0, 0);
-    ctx.drawImage(inkLayer, idx, idy);
+    applyViewTransform();
+    let inkRun = 0;
+    for (const seg of segs) {
+      if (seg.kind === "image") {
+        drawImageObject(page.images[seg.id]);
+      } else if (seg.kind === "text") {
+        drawTextObject(page.texts[seg.id]);
+      } else if (inkRun < inkLayers.length) {
+        ctx.setTransform(1, 0, 0, 1, 0, 0);
+        ctx.drawImage(inkLayers[inkRun].canvas, idx, idy);
+        applyViewTransform();
+        inkRun += 1;
+      } else {
+        for (const sid of seg.ids) {
+          const stroke = page.strokes[sid];
+          if (stroke) drawStrokePoints(stroke.points || [], strokeStyleOf(stroke));
+        }
+        inkRun += 1;
+      }
+    }
 
     applyViewTransform();
     if (partialSession) {
@@ -4473,30 +4710,32 @@
     return [p.x, p.y, p.t ?? 0, p.pressure ?? 0.5];
   }
 
+  function emptyPage(pageId) {
+    return { page_id: pageId, z_order: [], strokes: {}, images: {}, texts: {} };
+  }
+
+  /** The local mirror of the Document's ops (schema v1: one z_order per page). */
   function applyLocalOp(op, { paint = true } = {}) {
     if (!documentState) {
-      documentState = {
-        active_page_id: "p0",
-        pages: { p0: { page_id: "p0", stroke_order: [], strokes: {} } },
-      };
+      documentState = { active_page_id: "p0", pages: { p0: emptyPage("p0") } };
     }
     const pageId = op.page_id || "p0";
     if (!documentState.pages[pageId]) {
-      documentState.pages[pageId] = { page_id: pageId, stroke_order: [], strokes: {} };
+      documentState.pages[pageId] = emptyPage(pageId);
     }
-    const page = documentState.pages[pageId];
+    const page = ensureZOrder(documentState.pages[pageId]);
     if (op.op === "begin_stroke") {
-      page.strokes[op.stroke_id] = {
+      pushZ(page, op.stroke_id, "stroke", {
         stroke_id: op.stroke_id,
         points: [],
         style: op.style || { color: "#111111", width: 2, kind: "pen" },
         author: op.author || "",
+        layer: op.layer || "default",
         open: true,
-      };
-      page.stroke_order.push(op.stroke_id);
+      });
     } else if (op.op === "append_points") {
       const stroke = page.strokes[op.stroke_id];
-      if (stroke) {
+      if (stroke && !stroke.locked) {
         stroke.points.push(...op.points);
         stroke._bbox = null;
       }
@@ -4505,15 +4744,14 @@
       if (stroke) stroke.open = false;
     } else if (op.op === "erase_stroke") {
       delete page.strokes[op.stroke_id];
-      page.stroke_order = page.stroke_order.filter((id) => id !== op.stroke_id);
+      dropZ(page, op.stroke_id);
       removeSelectionKey(Sel.refKey("stroke", op.stroke_id));
     } else if (op.op === "clear_page") {
       page.strokes = {};
-      page.stroke_order = [];
       page.images = {};
-      page.image_order = [];
       page.texts = {};
-      page.text_order = [];
+      page.z_order = [];
+      touchZ();
       setSelectedImage(null);
       setSelectedText(null);
       clearSelection();
@@ -4524,9 +4762,7 @@
     } else if (op.op === "set_background") {
       applyPageBackground(op.color);
     } else if (op.op === "add_image") {
-      if (!page.images) page.images = {};
-      if (!page.image_order) page.image_order = [];
-      page.images[op.image_id] = {
+      pushZ(page, op.image_id, "image", {
         image_id: op.image_id,
         asset_id: op.asset_id,
         x: op.x,
@@ -4536,14 +4772,11 @@
         author: op.author || "",
         layer: op.layer || "images",
         locked: false,
-      };
-      page.image_order.push(op.image_id);
+      });
       ensureImageAsset(op.asset_id);
     } else if (op.op === "erase_image") {
       if (page.images) delete page.images[op.image_id];
-      if (page.image_order) {
-        page.image_order = page.image_order.filter((id) => id !== op.image_id);
-      }
+      dropZ(page, op.image_id);
       if (selectedImageId === op.image_id) setSelectedImage(null);
       removeSelectionKey(Sel.refKey("image", op.image_id));
     } else if (op.op === "transform_image") {
@@ -4560,14 +4793,13 @@
       const image = page.images[op.image_id];
       if (image) image.locked = !!op.locked;
     } else if (op.op === "add_text") {
-      if (!page.texts) page.texts = {};
-      if (!page.text_order) page.text_order = [];
-      if (!page.texts[op.text_id]) {
+      if (!pageObjectOf(page, op.text_id)) {
+        // Plain content splits into one paragraph per line, as Document does.
         const blocks =
           Array.isArray(op.blocks) && op.blocks.length
             ? op.blocks
-            : [{ kind: "p", indent: 0, runs: [{ text: op.content || "" }] }];
-        page.texts[op.text_id] = {
+            : ensureTextBlocks({ content: op.content || "" });
+        pushZ(page, op.text_id, "text", {
           text_id: op.text_id,
           content: op.content || flattenBlocksPlain(blocks),
           x: op.x,
@@ -4582,15 +4814,14 @@
           layer: op.layer || "text",
           locked: false,
           blocks,
-        };
-        page.text_order.push(op.text_id);
+        });
       }
     } else if (op.op === "set_text_content") {
       const text = page.texts && page.texts[op.text_id];
       if (text && !text.locked) {
         text.content = op.content || "";
-        if (Array.isArray(op.blocks)) text.blocks = op.blocks;
-        else text.blocks = [{ kind: "p", indent: 0, runs: [{ text: text.content }] }];
+        if (Array.isArray(op.blocks) && op.blocks.length) text.blocks = op.blocks;
+        else text.blocks = ensureTextBlocks({ content: text.content });
       }
     } else if (op.op === "set_text_style") {
       const text = page.texts && page.texts[op.text_id];
@@ -4617,9 +4848,7 @@
       }
     } else if (op.op === "erase_text") {
       if (page.texts) delete page.texts[op.text_id];
-      if (page.text_order) {
-        page.text_order = page.text_order.filter((id) => id !== op.text_id);
-      }
+      dropZ(page, op.text_id);
       if (selectedTextId === op.text_id) setSelectedText(null);
       removeSelectionKey(Sel.refKey("text", op.text_id));
       if (editingTextId === op.text_id) {
@@ -4630,7 +4859,7 @@
       const text = page.texts && page.texts[op.text_id];
       if (text) text.locked = !!op.locked;
     } else if (op.op === "add_stroke") {
-      page.strokes[op.stroke_id] = {
+      const stroke = {
         stroke_id: op.stroke_id,
         points: op.points.slice(),
         style: op.style || { color: "#111111", width: 2, kind: "pen" },
@@ -4638,23 +4867,28 @@
         layer: op.layer || "default",
         open: false,
       };
-      page.stroke_order.push(op.stroke_id);
+      // "above": directly above that object instead of on top (a partial-erase
+      // split piece stays under what was over the original stroke).
+      if (op.above) insertZAbove(page, op.stroke_id, "stroke", stroke, op.above);
+      else pushZ(page, op.stroke_id, "stroke", stroke);
     } else if (op.op === "replace_stroke_points") {
-      if (!op.points || op.points.length === 0) {
+      const target = page.strokes[op.stroke_id];
+      if (target && target.locked) {
+        // Locked strokes refuse edits (the host refuses the op too).
+      } else if (!op.points || op.points.length === 0) {
         delete page.strokes[op.stroke_id];
-        page.stroke_order = page.stroke_order.filter((id) => id !== op.stroke_id);
-      } else {
-        const stroke = page.strokes[op.stroke_id];
-        if (stroke) {
-          stroke.points = op.points.slice();
-          stroke.open = false;
-          stroke._bbox = null;
-        }
+        dropZ(page, op.stroke_id);
+      } else if (target) {
+        target.points = op.points.slice();
+        target.open = false;
+        target._bbox = null;
       }
     } else if (op.op === "move_strokes") {
-      for (const sid of op.stroke_ids || []) {
+      // The host moves all or none (refused if any is unknown or locked); keeps z.
+      const ids = op.stroke_ids || [];
+      const movable = ids.every((sid) => page.strokes[sid] && !page.strokes[sid].locked);
+      for (const sid of movable ? ids : []) {
         const stroke = page.strokes[sid];
-        if (!stroke) continue;
         stroke.points = (stroke.points || []).map((p) => {
           const pt = pointAsList(p);
           return [pt[0] + op.dx, pt[1] + op.dy, pt[2], pt[3]];
@@ -4662,9 +4896,11 @@
         stroke._bbox = null;
       }
     } else if (op.op === "set_stroke_style") {
-      for (const sid of op.stroke_ids || []) {
+      // All or none, as the host does; keeps z.
+      const ids = op.stroke_ids || [];
+      const editable = ids.every((sid) => page.strokes[sid] && !page.strokes[sid].locked);
+      for (const sid of editable ? ids : []) {
         const stroke = page.strokes[sid];
-        if (!stroke) continue;
         if (!stroke.style) stroke.style = { color: "#111111", width: 2, kind: "pen" };
         if (op.color != null) stroke.style.color = op.color;
         if (op.width != null) stroke.style.width = op.width;
@@ -4687,7 +4923,7 @@
       for (const op of ops) {
         fetch("/api/op", {
           method: "POST",
-          headers: { "Content-Type": "application/json" },
+          headers: authHeaders({ "Content-Type": "application/json" }),
           body: JSON.stringify(op),
         }).catch(() => {});
       }
@@ -4728,6 +4964,54 @@
     emitOps(batch);
     undoHistory.flushQueued();
     scheduleRedraw();
+  }
+
+  /** Headers for a request to the host: the room token when we have one. */
+  function authHeaders(extra) {
+    const headers = Object.assign({}, extra || {});
+    if (authToken) headers["X-ApeSketch-Token"] = authToken;
+    return headers;
+  }
+
+  /** An image's URL. An <img> sends no header, so off this machine it carries the token. */
+  function assetUrl(assetId) {
+    const url = `/api/asset/${encodeURIComponent(assetId)}`;
+    if (!authToken || (pair && pair.onHost)) return url;
+    return `${url}?token=${encodeURIComponent(authToken)}`;
+  }
+
+  /** The QR's credentials: #room=..&token=..&ws=.. (a fragment never reaches a server). */
+  function readPairFragment() {
+    const hash = location.hash.replace(/^#/, "");
+    if (!hash) return null;
+    const params = new URLSearchParams(hash);
+    const room = params.get("room");
+    const token = params.get("token");
+    if (!room || !token) return null;
+    return { room, token, ws: params.get("ws") || "" };
+  }
+
+  function storedPair() {
+    try {
+      const raw = localStorage.getItem(PAIR_STORAGE_KEY);
+      const parsed = raw ? JSON.parse(raw) : null;
+      return parsed && parsed.room && parsed.token ? parsed : null;
+    } catch (_) {
+      return null;
+    }
+  }
+
+  /** A tablet's pair record, from the QR fragment or kept from an earlier visit. */
+  function tabletPair(found) {
+    const wsPort = found.ws ? Number(found.ws) : 0;
+    const scheme = location.protocol === "https:" ? "wss" : "ws";
+    const query = `room=${encodeURIComponent(found.room)}&token=${encodeURIComponent(found.token)}`;
+    return {
+      room: found.room,
+      token: found.token,
+      ws: wsPort ? `${scheme}://${location.hostname}:${wsPort}/ws?${query}` : null,
+      onHost: false,
+    };
   }
 
   /** Undo ops for `ops`, built against `page` instead of the live page. */
@@ -4797,8 +5081,27 @@
   }
 
   async function loadPair() {
-    const res = await fetch("/api/pair");
-    pair = await res.json();
+    const fromQr = readPairFragment();
+    if (fromQr) {
+      try {
+        localStorage.setItem(PAIR_STORAGE_KEY, JSON.stringify(fromQr));
+      } catch (_) {}
+      // Keep the token off the address bar (and out of a shared screenshot).
+      history.replaceState(null, "", location.pathname + location.search);
+      pair = tabletPair(fromQr);
+    } else {
+      // This machine: the host hands the room token to loopback peers only.
+      const res = await fetch("/api/pair");
+      if (res.ok) {
+        pair = await res.json();
+        pair.onHost = true;
+      } else {
+        const kept = storedPair();
+        if (!kept) throw new Error("not paired: scan the QR code on the host computer again");
+        pair = tabletPair(kept);
+      }
+    }
+    authToken = pair.token || null;
     Perf.room = pair.room || null;
     setStatus(`room ${pair.room}`);
     return pair;
@@ -4817,7 +5120,11 @@
       ws.send(JSON.stringify({ type: "hello", author, role: "capture" }));
       setStatus(`room ${pair.room} · live`);
     };
-    ws.onclose = () => setStatus(`room ${pair.room} · disconnected`);
+    ws.onclose = (ev) => {
+      if (ev.code === 4401) setStatus(`room ${pair.room} · not paired: scan the QR again`);
+      else if (ev.code === 4403) setStatus(`room ${pair.room} · pairing is off`);
+      else setStatus(`room ${pair.room} · disconnected`);
+    };
     ws.onerror = () => setStatus(`room ${pair.room} · ws error`);
     ws.onmessage = (ev) => {
       const msg = JSON.parse(ev.data);
@@ -4825,11 +5132,16 @@
         applySnapshotMessage(msg);
         return;
       }
+      if (msg.type === "claims") {
+        setClaims(msg.claims);
+        return;
+      }
       if (msg.type === "op" && msg.op) {
         applyLocalOp(msg.op);
         return;
       }
-      if (msg.type === "ops" && Array.isArray(msg.ops)) {
+      // A batch is one revision: every op of it through the same local path.
+      if ((msg.type === "batch" || msg.type === "ops") && Array.isArray(msg.ops)) {
         for (const op of msg.ops) {
           applyLocalOp(op, { paint: false });
         }
@@ -4868,52 +5180,39 @@
     inkLockedToRule = false;
   }
 
+  /** Erase the topmost object under (x, y) in the page's z_order, any kind. */
   function eraseWholeAt(x, y) {
     const page = documentState && documentState.pages.p0;
     if (!page) return false;
-    let hit = false;
-    const texts = page.text_order || [];
-    for (let i = texts.length - 1; i >= 0; i--) {
-      const tid = texts[i];
-      const text = page.texts && page.texts[tid];
-      if (!text) continue;
-      if (pointInImage(text, x, y)) {
-        queueSyncOp({ op: "erase_text", text_id: tid, page_id: "p0" });
-        return true;
-      }
-    }
-    const images = page.image_order || [];
-    for (let i = images.length - 1; i >= 0; i--) {
-      const iid = images[i];
-      const image = page.images && page.images[iid];
-      if (!image) continue;
-      if (
-        x >= image.x &&
-        x <= image.x + image.width &&
-        y >= image.y &&
-        y <= image.y + image.height
-      ) {
-        queueSyncOp({ op: "erase_image", image_id: iid, page_id: "p0" });
-        return true;
-      }
-    }
     const candidates = USE_SPATIAL
       ? querySpatialIds(page, x, y, eraserRadiusWorld)
       : null;
-    for (let i = page.stroke_order.length - 1; i >= 0; i--) {
-      const sid = page.stroke_order[i];
-      if (candidates && !candidates.has(sid)) continue;
-      if (erasedStrokeIds.has(sid)) continue;
-      const stroke = page.strokes[sid];
+    const order = zOrderOf(page);
+    for (let i = order.length - 1; i >= 0; i--) {
+      const id = order[i];
+      const text = page.texts && page.texts[id];
+      if (text) {
+        if (!pointInImage(text, x, y)) continue;
+        queueSyncOp({ op: "erase_text", text_id: id, page_id: "p0" });
+        return true;
+      }
+      const image = page.images && page.images[id];
+      if (image) {
+        if (!pointInImage(image, x, y)) continue;
+        queueSyncOp({ op: "erase_image", image_id: id, page_id: "p0" });
+        return true;
+      }
+      if (candidates && !candidates.has(id)) continue;
+      if (erasedStrokeIds.has(id)) continue;
+      const stroke = page.strokes[id];
       if (!stroke) continue;
       if (strokeHitsPoint(stroke, x, y, eraserRadiusWorld)) {
-        erasedStrokeIds.add(sid);
-        queueSyncOp({ op: "erase_stroke", stroke_id: sid, page_id: "p0" });
-        hit = true;
-        break;
+        erasedStrokeIds.add(id);
+        queueSyncOp({ op: "erase_stroke", stroke_id: id, page_id: "p0" });
+        return true;
       }
     }
-    return hit;
+    return false;
   }
 
   function adoptStrokeIntoSession(sid, stroke) {
@@ -4941,7 +5240,7 @@
       ? querySpatialIds(page, cx, cy, margin)
       : null;
     let added = false;
-    for (const sid of page.stroke_order) {
+    for (const sid of strokeIdsOf(page)) {
       if (candidates && !candidates.has(sid)) continue;
       if (partialSession.originals.has(sid)) continue;
       const stroke = page.strokes[sid];
@@ -5065,6 +5364,10 @@
         points: runs[0],
       });
 
+      // Each piece goes directly above the previous one, the first above the
+      // original, so the pieces stay in place under images and text that were
+      // above the stroke (an add_stroke without "above" lands on top).
+      let below = sid;
       for (let r = 1; r < runs.length; r++) {
         const newId = `s-${Date.now().toString(36)}-${Math.random().toString(36).slice(2, 6)}`;
         outOps.push({
@@ -5075,7 +5378,9 @@
           layer: orig.layer || "default",
           style: orig.style,
           points: runs[r],
+          above: below,
         });
+        below = newId;
       }
     }
 
@@ -5966,7 +6271,21 @@
   document.getElementById("btn-redo").onclick = () => runHistory("redo");
   syncUndoButtons({ canUndo: false, canRedo: false });
 
-  document.getElementById("btn-pair").onclick = () => {
+  document.getElementById("btn-pair").onclick = async () => {
+    // Open the LAN for tablets (ADR 0016 §6); the pair page shows the QR.
+    try {
+      const res = await fetch("/api/pair/start", {
+        method: "POST",
+        headers: authHeaders({ "Content-Type": "application/json" }),
+        body: "{}",
+      });
+      if (!res.ok) {
+        const body = await res.json().catch(() => null);
+        setStatus((body && (body.message || body.error)) || `pairing failed (${res.status})`);
+      }
+    } catch (err) {
+      setStatus(String(err.message || err));
+    }
     location.href = "/pair";
   };
 
@@ -6496,7 +6815,7 @@
       };
       await fetch("/api/perf", {
         method: "POST",
-        headers: { "Content-Type": "application/json" },
+        headers: authHeaders({ "Content-Type": "application/json" }),
         body: JSON.stringify({
           t: new Date().toISOString(),
           source: "bench-draw",
@@ -6586,7 +6905,7 @@
       };
       await fetch("/api/perf", {
         method: "POST",
-        headers: { "Content-Type": "application/json" },
+        headers: authHeaders({ "Content-Type": "application/json" }),
         body: JSON.stringify({
           t: new Date().toISOString(),
           source: "bench",

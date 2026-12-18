@@ -1,0 +1,109 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "https://nmorabowen.github.io/apeSketch/schema/layout.v1.json",
+  "title": "apeSketch text layout, v1",
+  "description": "Measured text layout (spec 0.3, textlayout.py). Derived from the Document, never stored in it. `snapshot_layout` is the top-level `layout` of a snapshot message (GET /api/snapshot, WebSocket `snapshot`); `measure_request` / `measure_response` are POST /api/measure. Lengths are CSS px.",
+  "$ref": "#/$defs/snapshot_layout",
+  "$defs": {
+    "length": { "type": "number", "minimum": 0 },
+    "positive": { "type": "number", "exclusiveMinimum": 0 },
+    "code_points": {
+      "description": "Characters in neither shipped font, as U+XXXX. They were measured with DejaVu Sans .notdef; the browser draws them from a system font, so their width is not the board's.",
+      "type": "array",
+      "items": { "type": "string", "pattern": "^U\\+[0-9A-F]{4,6}$" }
+    },
+    "bbox": {
+      "type": "object",
+      "properties": {
+        "x": { "type": "number" },
+        "y": { "type": "number" },
+        "width": { "$ref": "#/$defs/length" },
+        "height": { "$ref": "#/$defs/length" }
+      },
+      "required": ["x", "y", "width", "height"],
+      "additionalProperties": false
+    },
+    "text_entry": {
+      "description": "One text box. bbox: the stored box grown to hold the laid-out text. lines: visual lines after wrapping. content_height: the height board.js grows the box to (max(40, 8 + line heights + 2 per block)). overflow: the board clips some of the text (taller than the box, or a word wider than it).",
+      "type": "object",
+      "properties": {
+        "bbox": { "$ref": "#/$defs/bbox" },
+        "lines": { "type": "integer", "minimum": 1 },
+        "content_height": { "$ref": "#/$defs/positive" },
+        "overflow": { "type": "boolean" },
+        "missing": { "$ref": "#/$defs/code_points" }
+      },
+      "required": ["bbox", "lines", "content_height", "overflow"],
+      "additionalProperties": false
+    },
+    "snapshot_layout": {
+      "description": "{page_id: {text_id: text_entry}} for every text box of every page.",
+      "type": "object",
+      "additionalProperties": {
+        "type": "object",
+        "additionalProperties": { "$ref": "#/$defs/text_entry" }
+      }
+    },
+    "measure_request": {
+      "description": "Text not yet placed. blocks as in add_text (used when non-empty), else content split into paragraphs on newlines; one of the two is required. width is the box width; font_size, bold and italic are the box defaults runs inherit.",
+      "type": "object",
+      "properties": {
+        "blocks": { "type": "array", "items": { "$ref": "document.v1.json#/$defs/text_block" } },
+        "content": { "type": "string" },
+        "width": { "$ref": "#/$defs/positive" },
+        "font_size": { "$ref": "#/$defs/positive", "default": 28 },
+        "bold": { "type": "boolean", "default": false },
+        "italic": { "type": "boolean", "default": false }
+      },
+      "required": ["width"],
+      "anyOf": [{ "required": ["blocks"] }, { "required": ["content"] }],
+      "examples": [
+        { "content": "Muro M1: espesor 30 cm", "width": 240, "font_size": 20 },
+        {
+          "blocks": [
+            { "kind": "p", "indent": 0, "runs": [{ "text": "Cortante " }, { "text": "Vu = 85 t", "bold": true }] },
+            { "kind": "ul", "indent": 1, "runs": [{ "text": "verificar phi Vn" }] }
+          ],
+          "width": 260
+        }
+      ]
+    },
+    "line": {
+      "type": "object",
+      "properties": {
+        "text": { "type": "string" },
+        "width": { "$ref": "#/$defs/length", "description": "Advance of the line's parts, trailing whitespace included." },
+        "height": { "$ref": "#/$defs/positive" }
+      },
+      "required": ["text", "width", "height"],
+      "additionalProperties": false
+    },
+    "measure_response": {
+      "description": "width/height: the box that holds the text as wrapped (padding included; height without the 40 px floor). content_height: the height board.js grows a box to. lines: every visual line, blocks in order; blocks: the same lines per block with its wrap width.",
+      "type": "object",
+      "properties": {
+        "width": { "$ref": "#/$defs/length" },
+        "height": { "$ref": "#/$defs/positive" },
+        "content_height": { "$ref": "#/$defs/positive" },
+        "lines": { "type": "array", "items": { "$ref": "#/$defs/line" } },
+        "blocks": {
+          "type": "array",
+          "items": {
+            "type": "object",
+            "properties": {
+              "kind": { "enum": ["p", "ul", "ol"] },
+              "indent": { "type": "integer", "minimum": 0, "maximum": 6 },
+              "max_width": { "$ref": "#/$defs/positive" },
+              "lines": { "type": "array", "items": { "$ref": "#/$defs/line" }, "minItems": 1 }
+            },
+            "required": ["kind", "indent", "max_width", "lines"],
+            "additionalProperties": false
+          }
+        },
+        "missing": { "$ref": "#/$defs/code_points" }
+      },
+      "required": ["width", "height", "content_height", "lines", "blocks", "missing"],
+      "additionalProperties": false
+    }
+  }
+}
