@@ -48,8 +48,11 @@ class SessionHttpServer(ThreadingHTTPServer):
         store: SessionStore,
         instance: InstancePaths,
         http_only: bool = False,
+        file_path: Path | None = None,
     ) -> None:
         self.session = session
+        # A file-bound host (ADR 0013) saves to this path, not the library.
+        self.file_path = file_path
         self.advertise_host = advertise_host
         self.ws_port = ws_port
         self.store = store
@@ -71,12 +74,14 @@ class SessionHttpServer(ThreadingHTTPServer):
             "ws_port": self.ws_port,
             "advertise_host": self.advertise_host,
             "http_only": self.http_only,
+            "file": str(self.file_path) if self.file_path is not None else None,
         }
 
     def session_payload(self) -> dict[str, Any]:
         return {
             "active_id": self.session.session_id,
             "title": self.session.session_title,
+            "file": str(self.file_path) if self.file_path is not None else None,
             "revision": self.session.document.revision,
             "sessions": [meta.to_dict() for meta in self.store.list()],
         }
@@ -98,6 +103,16 @@ class SessionHttpServer(ThreadingHTTPServer):
         self.session.bind_session(meta.id, meta.title)
         return meta.to_dict()
 
+    def save_file(self) -> None:
+        """Write the live Document to the bound file (ADR 0013)."""
+        if self.file_path is not None:
+            self.session.document.save(self.file_path)
+
+    def unbind_file(self) -> None:
+        """Flush to the bound file, then leave it: the board switched sessions."""
+        self.flush_autosave()
+        self.file_path = None
+
     def schedule_autosave(self) -> None:
         with self._autosave_lock:
             if self._autosave_timer is not None:
@@ -111,6 +126,9 @@ class SessionHttpServer(ThreadingHTTPServer):
         with self._autosave_lock:
             self._autosave_timer = None
         try:
+            if self.file_path is not None:
+                self.save_file()
+                return
             if self.session.session_id is None:
                 if self.session.document.revision <= 0:
                     return
@@ -130,6 +148,9 @@ class SessionHttpServer(ThreadingHTTPServer):
                 self._autosave_timer.cancel()
                 self._autosave_timer = None
         try:
+            if self.file_path is not None:
+                self.save_file()
+                return
             if self.session.session_id is None:
                 if self.session.document.revision > 0:
                     self.ensure_bound_session()
@@ -310,6 +331,10 @@ class SessionHttpHandler(BaseHTTPRequestHandler):
                     raise DocumentError("title must be a string")
                 if isinstance(title, str) and title.strip():
                     self.server.session.session_title = title.strip()
+                if self.server.file_path is not None:
+                    self.server.flush_autosave()
+                    self._send_json(200, self.server.session_payload())
+                    return
                 meta = self.server.ensure_bound_session()
                 self._send_json(200, {"session": meta, **self.server.session_payload()})
             except DocumentError as exc:
@@ -323,7 +348,7 @@ class SessionHttpHandler(BaseHTTPRequestHandler):
                 title = payload.get("title")
                 if title is not None and not isinstance(title, str):
                     raise DocumentError("title must be a string")
-                self.server.flush_autosave()
+                self.server.unbind_file()
                 label = title.strip() if isinstance(title, str) and title.strip() else "Untitled"
                 doc = Document()
                 meta = self.server.store.create(doc, title=label)
@@ -351,7 +376,7 @@ class SessionHttpHandler(BaseHTTPRequestHandler):
                 sid = payload.get("id")
                 if not isinstance(sid, str) or not sid:
                     raise DocumentError("id required")
-                self.server.flush_autosave()
+                self.server.unbind_file()
                 meta, doc = self.server.store.load(sid)
                 self.server.session.replace_document(
                     doc,
@@ -384,7 +409,7 @@ class SessionHttpHandler(BaseHTTPRequestHandler):
                 if filename is not None and not isinstance(filename, str):
                     raise DocumentError("filename must be a string")
                 label = title_from_open_request(title, filename)
-                self.server.flush_autosave()
+                self.server.unbind_file()
                 doc = Document.from_dict({str(k): v for k, v in doc_raw.items()})
                 meta = self.server.store.create(doc, title=label)
                 self.server.session.replace_document(
@@ -553,6 +578,7 @@ def bind_http(
     store: SessionStore,
     instance: InstancePaths,
     http_only: bool,
+    file_path: Path | None = None,
 ) -> SessionHttpServer:
     last_error: OSError | None = None
     for port in iter_http_ports(preferred_port):
@@ -565,6 +591,7 @@ def bind_http(
                 store=store,
                 instance=instance,
                 http_only=http_only,
+                file_path=file_path,
             )
         except OSError as exc:
             last_error = exc

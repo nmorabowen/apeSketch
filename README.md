@@ -33,6 +33,7 @@ This repository is **public** (MIT). Status: pre-alpha — architecture under
 | [0004](AProjects/adrs/0004-lan-session-host.md) | LAN Session host; Wi-Fi Direct deferred |
 | [0005](AProjects/adrs/0005-own-core-adopt-patterns.md) | Own core; adopt patterns / small MIT deps |
 | [0007](AProjects/adrs/0007-instance-scoped-host.md) | One host process per instance root; 9966 is a preferred port |
+| [0013](AProjects/adrs/0013-desktop-shell-file-bound-host.md) | Desktop shell: an Electron window per file, a file-bound host (proposed) |
 
 ## Installation
 
@@ -86,6 +87,17 @@ C:\Users\nmb\venv\opensees_env\Scripts\python.exe -m apeSketch
 
 Do **not** rely on apeSketch’s local `.venv` for day-to-day work; keep deps in `opensees_env`.
 
+## Desktop app
+
+[`desktop/`](desktop/README.md) is an Electron shell that opens `.ape.json`
+files like a regular app: one window per file, and edits save back to that
+file ([ADR 0013](AProjects/adrs/0013-desktop-shell-file-bound-host.md)).
+Behind each window it runs a host bound to the file:
+
+```bash
+python -m apeSketch --file "Bridge notes.ape.json"
+```
+
 ## Layout
 
 ```
@@ -97,6 +109,7 @@ src/apeSketch/       public Python package
   export.py          egress: SVG render + agent bundle
   session.py         SketchSession
   host/              server.py (HTTP) · ws.py (WebSocket) · cli.py · static/ board
+desktop/             Electron shell: a window per .ape.json file (ADR 0013)
 docs/                GitHub Pages
 tests/
 ```

@@ -1,0 +1,121 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+  <meta charset="utf-8">
+  <meta http-equiv="Content-Security-Policy" content="default-src 'self'; style-src 'unsafe-inline'; script-src 'unsafe-inline'; img-src 'self'">
+  <title>apeSketch</title>
+  <style>
+    :root {
+      --paper: #f4f0e6;
+      --paper-alt: #ede7d6;
+      --ink: #101820;
+      --navy: #0b2540;
+      --accent: #c64a1a;
+      --muted: rgba(16, 24, 32, 0.55);
+      --hair: rgba(16, 24, 32, 0.18);
+    }
+    * { box-sizing: border-box; }
+    body {
+      margin: 0;
+      padding: 36px 40px;
+      background: var(--paper);
+      color: var(--ink);
+      font: 14px/1.45 "Archivo Narrow", "Segoe UI", system-ui, sans-serif;
+      user-select: none;
+    }
+    header { display: flex; align-items: center; gap: 14px; margin-bottom: 28px; }
+    header img { width: 52px; height: 52px; }
+    h1 { margin: 0; font-size: 28px; letter-spacing: 0.01em; color: var(--navy); }
+    header p { margin: 2px 0 0; color: var(--muted); }
+    .actions { display: flex; gap: 10px; margin-bottom: 28px; }
+    button {
+      font: inherit;
+      font-weight: 600;
+      padding: 9px 18px;
+      border-radius: 6px;
+      border: 1px solid var(--navy);
+      background: var(--navy);
+      color: var(--paper);
+      cursor: pointer;
+    }
+    button.secondary { background: transparent; color: var(--navy); }
+    button:focus-visible { outline: 2px solid var(--accent); outline-offset: 2px; }
+    h2 {
+      font-size: 12px;
+      text-transform: uppercase;
+      letter-spacing: 0.08em;
+      color: var(--muted);
+      margin: 0 0 8px;
+    }
+    ul { list-style: none; margin: 0; padding: 0; border-top: 1px solid var(--hair); }
+    li button {
+      width: 100%;
+      text-align: left;
+      background: transparent;
+      color: var(--ink);
+      border: 0;
+      border-bottom: 1px solid var(--hair);
+      border-radius: 0;
+      padding: 9px 4px;
+      font-weight: 400;
+    }
+    li button:hover { background: var(--paper-alt); }
+    li .name { display: block; font-weight: 600; }
+    li .dir {
+      display: block;
+      color: var(--muted);
+      font-size: 12px;
+      overflow: hidden;
+      text-overflow: ellipsis;
+      white-space: nowrap;
+    }
+    .empty { color: var(--muted); padding: 10px 4px; border-bottom: 1px solid var(--hair); }
+  </style>
+</head>
+<body>
+  <header>
+    <img src="resources/icon.png" alt="">
+    <div>
+      <h1>apeSketch</h1>
+      <p>Ink in, Python Document out.</p>
+    </div>
+  </header>
+  <div class="actions">
+    <button id="new">New sketch…</button>
+    <button id="open" class="secondary">Open…</button>
+  </div>
+  <h2>Recent</h2>
+  <ul id="recent"></ul>
+  <script>
+    const api = window.apeSketch;
+    document.getElementById("new").onclick = () => api.newSketch();
+    document.getElementById("open").onclick = () => api.open();
+    api.recent().then((files) => {
+      const list = document.getElementById("recent");
+      if (!files.length) {
+        const li = document.createElement("li");
+        li.className = "empty";
+        li.textContent = "No recent sketches.";
+        list.appendChild(li);
+        return;
+      }
+      for (const file of files) {
+        const parts = file.split(/[\\/]/);
+        const li = document.createElement("li");
+        const btn = document.createElement("button");
+        const name = document.createElement("span");
+        name.className = "name";
+        name.textContent = parts.pop();
+        const dir = document.createElement("span");
+        dir.className = "dir";
+        dir.textContent = parts.join("/");
+        btn.append(name, dir);
+        btn.title = file;
+        btn.onclick = () => api.openPath(file);
+        li.appendChild(btn);
+        list.appendChild(li);
+      }
+    });
+  </script>
+</body>
+</html>
