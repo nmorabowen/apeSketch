@@ -244,6 +244,27 @@
       background: var(--accent-soft);
       outline: 1px solid var(--accent);
     }
+    /* The Pick panel (Tap / Rect / Loop) for the Select tool. Like its
+       siblings it needs display: none here: .dock sets display: flex, which
+       overrides the hidden attribute, so without this rule the panel always
+       showed at the top left, over the brand. */
+    .dock-select {
+      left: 84px;
+      top: 50%;
+      transform: translateY(-50%);
+      flex-direction: column;
+      gap: 6px;
+      padding: 8px 10px;
+      display: none;
+    }
+    .dock-select.open {
+      display: flex;
+      animation: dock-in 280ms cubic-bezier(0.2, 0.8, 0.2, 1) both;
+    }
+    .dock-select .style-row {
+      display: flex;
+      gap: 4px;
+    }
     .dock-text {
       left: 84px;
       top: 50%;
@@ -464,6 +485,7 @@
     .bg-swatch.board { --swatch: #0b2540; }
     .dock-style .label,
     .dock-eraser .label,
+    .dock-select .label,
     .dock-export .label {
       font-size: 9px;
       letter-spacing: 0.06em;
