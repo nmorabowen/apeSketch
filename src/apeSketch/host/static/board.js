@@ -15,6 +15,7 @@ import {
 } from "./mathclient.js";
 import { createEquationEditor } from "./equationeditor.js";
 import { equationMath } from "./kinds/equation.js";
+import { typedAnswer } from "./kinds/answers.js";
 import { pointInBox as pointInImage, setBox } from "./kinds/box.js";
 import Kinds from "./kinds/index.js";
 import { dashArray, drawHeads, endDirection, headParts, isDecorated, styleExtras } from "./kinds/linestyle.js";
@@ -2516,7 +2517,9 @@ import { createTableTool, tidyBlocks as tidyCellBlocks } from "./tabletool.js";
     const textId = `t-${Date.now().toString(36)}-${Math.random().toString(36).slice(2, 6)}`;
     const fontSize = textFontSize || DEFAULT_TEXT_FONT;
     const blocks = [{ kind: "p", indent: 0, runs: [{ text: "" }] }];
-    const w = Math.max(MIN_TEXT_SIZE, width != null ? width : DEFAULT_TEXT_WIDTH);
+    // A click in a question's zone types an answer to it (spec item 14, kinds/answers.js).
+    const answer = width == null ? typedAnswer(getPage(), worldX, worldY, DEFAULT_TEXT_WIDTH, MIN_TEXT_SIZE) : null;
+    const w = Math.max(MIN_TEXT_SIZE, answer ? answer.width : width != null ? width : DEFAULT_TEXT_WIDTH);
     const h = Math.max(
       MIN_TEXT_SIZE,
       height != null ? height : Math.max(fontSize * 2.2, DEFAULT_TEXT_HEIGHT)
@@ -2535,6 +2538,7 @@ import { createTableTool, tidyBlocks as tidyCellBlocks } from "./tabletool.js";
       italic: textItalic,
       blocks,
       author,
+      ...(answer ? { answer_of: answer.answer_of } : {}),
       page_id: "p0",
     });
     setSelectedText(textId);
@@ -5563,6 +5567,11 @@ import { createTableTool, tidyBlocks as tidyCellBlocks } from "./tabletool.js";
     get textFontsReady() {
       return textFontsReady;
     },
+    /** The page being drawn, and the z_order's version: a question card counts its answers (kinds/question.js). */
+    currentPage: () => getPage(),
+    get zVersion() {
+      return zVersion;
+    },
   };
 
   /**
@@ -6134,6 +6143,10 @@ import { createTableTool, tidyBlocks as tidyCellBlocks } from "./tabletool.js";
       // above the stroke (an add_stroke without "above" lands on top).
       let below = sid;
       const pieces = [];
+      // The pieces still answer the stroke's question (spec item 14).
+      const answerPage = getPage();
+      const answerOf = answerPage && answerPage.strokes && answerPage.strokes[sid]
+        ? answerPage.strokes[sid].answer_of : null;
       for (let r = 1; r < runs.length; r++) {
         const newId = `s-${Date.now().toString(36)}-${Math.random().toString(36).slice(2, 6)}`;
         outOps.push({
@@ -6146,6 +6159,7 @@ import { createTableTool, tidyBlocks as tidyCellBlocks } from "./tabletool.js";
           style: { ...orig.style },
           points: runs[r],
           above: below,
+          ...(answerOf ? { answer_of: answerOf } : {}),
         });
         below = newId;
         pieces.push(newId);

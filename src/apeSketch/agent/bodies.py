@@ -48,6 +48,7 @@ from apeSketch.geometry import BBox, bbox
 from apeSketch.kinds import kind_names, spec_of
 from apeSketch.ops import REGISTRY as OP_REGISTRY
 from apeSketch.ops._base import part_ancestors
+from apeSketch.questions import question_view
 from apeSketch.session import WAIT_MAX_S
 from apeSketch.types import Page, PageObject
 
@@ -673,7 +674,32 @@ def _wait_for_change(backend: Backend, args: _Args) -> Envelope:
         raise ToolError(
             "INVALID_ARGUMENT", f"wait_for_change: timeout must be 0 to {WAIT_MAX_S:g} seconds"
         )
-    return _ok(backend.wait_for_change(rev, timeout))
+    result = backend.wait_for_change(rev, timeout)
+    if result.get("changed"):
+        # Spec item 14: a question asked or answered meanwhile is named here,
+        # so an agent waiting for an answer needs no second call to see it.
+        try:
+            events = backend.changes_since(rev).get("questions")
+        except ToolError:
+            events = None
+        if events:
+            result = {**result, "questions": events}
+    return _ok(result)
+
+
+def _questions(backend: Backend, args: _Args) -> Envelope:
+    view = backend.read_page(args.str_or_none("page"))
+    wanted = args.str_or_none("id")
+    found = [
+        question_view(view.page, q)
+        for q in view.page.questions.values()
+        if wanted is None or q.question_id == wanted
+    ]
+    if wanted is not None and not found:
+        raise ToolError(
+            "INVALID_ARGUMENT", f"questions: no question {wanted!r} on page {view.page.page_id!r}"
+        )
+    return _ok({"revision": view.revision, "page_id": view.page.page_id, "questions": found})
 
 
 def _measure(backend: Backend, args: _Args) -> Envelope:
@@ -838,14 +864,17 @@ TOOLS: Final[tuple[ToolSpec, ...]] = (
     ToolSpec(
         "changes_since",
         "What changed after revision rev: each revision's author, note and touched ids, "
-        "merged touched ids per page, and the authors. complete=false: read the page again.",
+        "merged touched ids per page, and the authors; questions lists each question asked "
+        "or answered since (answered, answers, changed, by). complete=false: read the page "
+        "again.",
         _schema({"rev": {"type": "integer", "minimum": 0}}, ["rev"]),
         _changes_since,
     ),
     ToolSpec(
         "wait_for_change",
         f"Block until the revision is no longer rev (the person drew, another agent wrote), "
-        f"or timeout seconds (at most {WAIT_MAX_S:g}). Then changes_since(rev).",
+        f"or timeout seconds (at most {WAIT_MAX_S:g}). Then changes_since(rev); a question "
+        f"answered meanwhile is already listed in questions.",
         _schema(
             {
                 "rev": {"type": "integer", "minimum": 0},
@@ -854,6 +883,15 @@ TOOLS: Final[tuple[ToolSpec, ...]] = (
             ["rev"],
         ),
         _wait_for_change,
+    ),
+    ToolSpec(
+        "questions",
+        "Read the questions on a page (or one, by id) and their answers: the person's "
+        "strokes and text boxes linked to each (answer_of), typed text, any recognised "
+        "text, and answer_region (render it with fit=region to read the handwriting). Ask "
+        "with an add_question op; wait_for_change names questions answered meanwhile.",
+        _schema({"page": _PAGE, "id": {"type": "string"}}),
+        _questions,
     ),
     ToolSpec(
         "measure",

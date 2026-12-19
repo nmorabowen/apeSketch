@@ -168,6 +168,13 @@
           "required": ["table_id"]
         },
         {
+          "properties": {
+            "op": { "const": "add_question" },
+            "question_id": { "const": "" }
+          },
+          "required": ["question_id"]
+        },
+        {
           "description": "A new row: the id is the row's, unique in its table (not an object id; the page has no object by that name).",
           "properties": {
             "op": { "const": "insert_row" },
@@ -385,9 +392,31 @@
         "revision": { "$ref": "#/$defs/revision_number" },
         "since": { "type": "integer" },
         "complete": { "type": "boolean" },
-        "revisions": { "type": "array", "items": { "$ref": "#/$defs/revision" } }
+        "revisions": { "type": "array", "items": { "$ref": "#/$defs/revision" } },
+        "questions": {
+          "description": "Spec 14: one entry per question asked, changed or answered after since, as it is now; absent when there is none.",
+          "type": "array",
+          "items": { "$ref": "#/$defs/question_event" }
+        }
       },
       "required": ["revision", "since", "complete", "revisions"],
+      "additionalProperties": false
+    },
+    "question_event": {
+      "description": "A question as it is now. answered: it has at least one answer on the page (status says whether it still takes more). answers: every answer, bottom of the z-order first. changed: the answers touched since (new, edited, unlinked or erased). by / rev: the actor and revision of the latest of those changes, else of the latest change to the question itself.",
+      "type": "object",
+      "properties": {
+        "question": { "type": "string" },
+        "page_id": { "type": "string" },
+        "content": { "type": "string" },
+        "status": { "enum": ["open", "answered"] },
+        "answered": { "type": "boolean" },
+        "answers": { "type": "array", "items": { "type": "string" } },
+        "changed": { "type": "array", "items": { "type": "string" } },
+        "by": { "type": "string" },
+        "rev": { "$ref": "#/$defs/revision_number" }
+      },
+      "required": ["question", "page_id", "content", "status", "answered", "answers", "changed", "by", "rev"],
       "additionalProperties": false
     }
   }

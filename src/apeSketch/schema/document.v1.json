@@ -57,7 +57,8 @@
         "frames": { "type": "object", "additionalProperties": { "$ref": "#/$defs/frame" } },
         "equations": { "type": "object", "additionalProperties": { "$ref": "#/$defs/equation" } },
         "connectors": { "type": "object", "additionalProperties": { "$ref": "#/$defs/connector" } },
-        "tables": { "type": "object", "additionalProperties": { "$ref": "#/$defs/table" } }
+        "tables": { "type": "object", "additionalProperties": { "$ref": "#/$defs/table" } },
+        "questions": { "type": "object", "additionalProperties": { "$ref": "#/$defs/question" } }
       },
       "required": ["page_id", "width", "height", "background", "z_order", "strokes", "images", "texts"],
       "additionalProperties": false
@@ -68,7 +69,7 @@
       "type": "object",
       "properties": {
         "id": { "$ref": "#/$defs/object_id" },
-        "kind": { "enum": ["stroke", "image", "text", "shape", "frame", "equation", "connector", "table"] },
+        "kind": { "enum": ["stroke", "image", "text", "shape", "frame", "equation", "connector", "table", "question"] },
         "author": { "type": "string" },
         "layer": { "type": "string" },
         "locked": { "type": "boolean" },
@@ -100,6 +101,10 @@
       "required": ["color", "width", "kind", "tip"],
       "additionalProperties": false
     },
+    "answer_of": {
+      "description": "The question this stroke or text answers (spec 14); absent when none. It may name a question no longer on the page (erasing a question keeps its answers' links).",
+      "$ref": "#/$defs/object_id"
+    },
     "stroke": {
       "allOf": [{ "$ref": "#/$defs/envelope" }],
       "properties": {
@@ -107,7 +112,12 @@
         "stroke_id": { "$ref": "#/$defs/object_id" },
         "points": { "type": "array", "items": { "$ref": "#/$defs/point" } },
         "style": { "$ref": "#/$defs/stroke_style" },
-        "open": { "type": "boolean" }
+        "open": { "type": "boolean" },
+        "answer_of": { "$ref": "#/$defs/answer_of" },
+        "recognised_text": {
+          "description": "What an agent read in this stroke (set_recognised_text), stored as written. Absent when none.",
+          "type": "string"
+        }
       },
       "required": ["stroke_id", "points", "style", "open"],
       "unevaluatedProperties": false
@@ -167,7 +177,8 @@
         "color": { "$ref": "#/$defs/color" },
         "bold": { "type": "boolean" },
         "italic": { "type": "boolean" },
-        "blocks": { "type": "array", "items": { "$ref": "#/$defs/text_block" } }
+        "blocks": { "type": "array", "items": { "$ref": "#/$defs/text_block" } },
+        "answer_of": { "$ref": "#/$defs/answer_of" }
       },
       "required": [
         "text_id",
@@ -411,6 +422,38 @@
       "unevaluatedProperties": false
     },
 
+    "question": {
+      "description": "A question (spec 14): a card x, y, width, height; the prompt (content, blocks) laid out as a text box in the band prompt_height tall at its top (less 6 px each side); the answer zone is the rest of the card below the band. status open takes answers (strokes and text whose answer_of names it), answered is closed to new ones.",
+      "allOf": [{ "$ref": "#/$defs/envelope" }],
+      "properties": {
+        "kind": { "const": "question" },
+        "question_id": { "$ref": "#/$defs/object_id" },
+        "content": { "type": "string" },
+        "blocks": { "type": "array", "items": { "$ref": "#/$defs/text_block" } },
+        "x": { "type": "number" },
+        "y": { "type": "number" },
+        "width": { "type": "number", "minimum": 40 },
+        "height": { "$ref": "#/$defs/positive" },
+        "prompt_height": { "type": "number", "minimum": 16 },
+        "font_size": { "$ref": "#/$defs/positive" },
+        "color": { "$ref": "#/$defs/color" },
+        "status": { "enum": ["open", "answered"] }
+      },
+      "required": [
+        "question_id",
+        "content",
+        "blocks",
+        "x",
+        "y",
+        "width",
+        "height",
+        "prompt_height",
+        "font_size",
+        "color",
+        "status"
+      ],
+      "unevaluatedProperties": false
+    },
     "any_object": {
       "description": "One page object of any kind, as a page holds it.",
       "oneOf": [
@@ -421,7 +464,8 @@
         { "$ref": "#/$defs/frame" },
         { "$ref": "#/$defs/equation" },
         { "$ref": "#/$defs/connector" },
-        { "$ref": "#/$defs/table" }
+        { "$ref": "#/$defs/table" },
+        { "$ref": "#/$defs/question" }
       ]
     },
     "object_record": {

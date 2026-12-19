@@ -426,6 +426,8 @@ class Changes:
     since: int
     complete: bool
     revisions: tuple[Revision, ...]
+    questions: tuple[dict[str, Any], ...] = ()
+    """Questions asked, answered or changed after ``since`` (``apeSketch.questions``)."""
 
     def touched(self) -> dict[str, tuple[str, ...]]:
         """Every id touched after ``since``, per page, in first-touched order."""
@@ -443,12 +445,15 @@ class Changes:
         return tuple(merged)
 
     def to_dict(self) -> dict[str, Any]:
-        return {
+        out: dict[str, Any] = {
             "revision": self.revision,
             "since": self.since,
             "complete": self.complete,
             "revisions": [revision.to_dict() for revision in self.revisions],
         }
+        if self.questions:
+            out["questions"] = [dict(event) for event in self.questions]
+        return out
 
 
 def make_revision(

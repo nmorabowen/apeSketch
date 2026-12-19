@@ -4,9 +4,10 @@ description: >
   How to work on an apeSketch board as an agent, beside a person drawing on a
   tablet and other agents: through the MCP server `python -m apeSketch.agent`
   (tools session_list/open/new/save/rename, page_get, render, apply, revert,
-  find, changes_since, wait_for_change, measure, claim, release, reattach). Use
-  it to read a board, place text, ink and pictures without overlap, answer the
-  person, wait for their ink, undo a batch, and handle STALE, REFUSED and
+  find, changes_since, wait_for_change, questions, measure, claim, release,
+  reattach). Use it to read a board, place text, ink and pictures without
+  overlap, answer the person, ask them a question and read the answer they
+  write, wait for their ink, undo a batch, and handle STALE, REFUSED and
   DETACHED. Not for
   changing apeSketch's own code: that is the repo's AGENTS.md and the
   apesketch-board-feature skill.
@@ -111,6 +112,40 @@ erase by hand what a `revert` puts back exactly.
 - Write a `note` on every batch: the person sees it in history.
 - Same `idempotency_key` twice applies once: reuse it only to retry the very
   same batch after a lost answer (one is generated when you send none).
+
+## Asking the person a question
+
+Ask on the board when you need the person's input, and read what they write
+or type in the answer zone.
+
+1. **Ask.** `apply` an `add_question` (`question_id` or `""`, `content` or
+   `blocks` with inline math as in text boxes, `x`, `y`, `width` (default
+   480), `height`). The card has the prompt in a band on top and the
+   **answer zone** below it (200 tall by default). Leave `prompt_height` out:
+   the host sizes the band to the prompt. Place it in free space, as any object.
+2. **Wait.** `wait_for_change(rev)` with the revision `apply` returned. When
+   the person answers, its result lists `questions`:
+   `{"question": "q3", "answered": true, "answers": [ids], "changed": [ids],
+   "by": "<actor>", "rev": n}` (`changes_since` gives the same list). Keep
+   waiting while the person is still writing (they may add strokes).
+3. **Read.** `questions(id="q3")` returns each answer (`kind`, `author`,
+   `bbox`; a text box's `content`), `typed` (the typed answers joined) and
+   `answer_region`. For handwriting, `render` with `fit="region"` and
+   `region` = `answer_region` and read the picture.
+4. **Optionally record what you read**: `set_recognised_text` (`ids`: the
+   strokes, `text`; `null` clears) stores it on the person's strokes as
+   written (needs their ids in `allow_foreign`). apeSketch recognises nothing.
+5. **Close it** when done: `set_question` (`question_id`, `status:
+   "answered"`); ink in its zone is then no longer linked. `set_question` also
+   edits the prompt, the card (`x`, `y`, `width`, `height`) or the band.
+
+How answers are linked: a **person's** stroke that ends, or text box placed,
+with its centre in an open question's zone answers it, in the same revision
+(`answer_of` on the stroke or text). Where zones overlap, the topmost question
+wins. Your own ink and text are never linked by the zone: link with
+`set_answer_of` (`ids`, `question_id`, or `null` to unlink; the person's ink
+needs `allow_foreign`), or `answer_of` on `add_stroke` / `add_text`. Moving an
+answer does not unlink it; erasing a question leaves its answers' links.
 
 ## Ops you will use
 

@@ -75,6 +75,7 @@ def _cases(v: float) -> list[tuple[str, dict[str, Any]]]:
     }
     eq = {"op": "add_equation", "equation_id": "e", "source": "x"}
     frame = {"op": "add_frame", "frame_id": "f", "x": 0, "y": 0, "width": 10, "height": 10}
+    question = {"op": "add_question", "question_id": "q", "content": "Why?", "width": 300}
     return [
         ("stroke x", {"op": "add_stroke", "stroke_id": "a", "points": [[v, 0, 0, 0.5]]}),
         ("stroke y", {"op": "add_stroke", "stroke_id": "a", "points": [[0, v, 0, 0.5]]}),
@@ -159,6 +160,13 @@ def _cases(v: float) -> list[tuple[str, dict[str, Any]]]:
         ("insert_column", {"op": "insert_column", "table_id": "tb", "col_id": "c9", "width": v}),
         ("set_table_style", {"op": "set_table_style", "table_id": "tb", "font_size": v}),
         ("table pos", _table(y=v)),
+        ("question x", {**question, "x": v}),
+        ("question prompt_height", {**question, "prompt_height": v}),
+        ("question height", {**question, "prompt_height": 20, "height": 40 + v}),
+        ("question font_size", {**question, "font_size": v}),
+        ("set_question y", {"op": "set_question", "question_id": "q", "y": v}),
+        ("set_question prompt_height", {"op": "set_question", "question_id": "q",
+                                        "prompt_height": v}),
     ]
 
 

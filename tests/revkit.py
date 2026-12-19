@@ -67,9 +67,24 @@ def table(table_id: str = "tb") -> dict[str, Any]:
     }
 
 
+def question(question_id: str = "q1", y: float = 600.0, **more: Any) -> dict[str, Any]:
+    """A question card at (40, y): its band 40 tall, its zone the 200 below."""
+    return {
+        "op": "add_question",
+        "question_id": question_id,
+        "content": "Which load case governs?",
+        "x": 40,
+        "y": y,
+        "width": 400,
+        "height": 240,
+        "prompt_height": 40,
+        **more,
+    }
+
+
 def board() -> Document:
     """Revision 1: strokes, texts, shapes, an image, a frame holding two, a group, a
-    connector bound to two shapes, and a table, all the person's."""
+    connector bound to two shapes, a table and a question, all the person's."""
     doc = Document()
     doc.apply_batch(
         [
@@ -107,6 +122,7 @@ def board() -> Document:
             },
             table(),
             {"op": "group", "group_id": "g1", "ids": ["s2", "s3"]},
+            question(),
         ],
         author=HUMAN,
         note="the board",
@@ -247,6 +263,17 @@ SCENARIOS: dict[str, list[dict[str, Any]]] = {
         {"op": "insert_column", "table_id": "tb", "col_id": "n-c", "cells": {"r2": "x"}},
         {"op": "set_cell", "table_id": "tb", "row_id": "r1", "col_id": "c1", "content": "L"},
         {"op": "set_column", "table_id": "tb", "col_id": "c1", "width": 77},
+    ],
+    "add_question": [question("n-q", 900)],
+    "set_question": [
+        {"op": "set_question", "question_id": "q1", "content": "Which case?", "status": "answered"}
+    ],
+    "set_answer_of": [{"op": "set_answer_of", "ids": ["s1", "t1"], "question_id": "q1"}],
+    "set_recognised_text": [{"op": "set_recognised_text", "ids": ["s2", "s3"], "text": "LC2"}],
+    "answers_made_and_linked": [
+        stroke("n-s", 300, answer_of="q1"),
+        text("n-t", "LC2", 700, answer_of="q1"),
+        {"op": "set_recognised_text", "ids": ["$0"], "text": "LC2"},
     ],
     "set_background": [{"op": "set_background", "color": "#1f2a24"}],
     "clear_page": [{"op": "clear_page"}],
