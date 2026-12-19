@@ -281,6 +281,7 @@ otherwise and now says to use `blocks`.
 
 | # | Item | New ops / API | Files | Tests |
 |---|---|---|---|---|
+| 2.0 | **Revision records and rollback** (ADR 0016 A2) each non-ink revision records its objects before and after; a stroke once, at `end_stroke`; the newest records are saved with the board, bounded by count and size; ops on an unknown page are refused | `revert_batch(rev)` as a new batch of inverse ops, refused (naming the object) when a later revision changed it; refusal when the revision's records are gone | `history.py`, `document.py`, `host/session_store.py`, `host/server.py`, `agent/` | `tests/test_revision_records.py`: records round-trip through save and load; limits drop the oldest records, never the log entry; `tests/test_revert.py` core cases; the per-author undo test in `tests/agent/test_two_agents.py` passes |
 | 14 | **Questions** prompt + answer zone; ink or text in zone gets `answer_of`; optional `recognised_text` | `add_question`, `set_answer_of` (host sets it on `end_stroke`/`add_text` inside a zone), `set_recognised_text` | `types.py`, `ops/<domain>.py`, `document.py`, `session.py`, `board.js` | `tests/test_questions.py`: stroke ending in zone links; `changes_since` reports "question q3 answered" |
 | 15 | **Presence and per-author undo** "working here" region during a batch; agent cursor; undo the agent's last batch from the UI | WS `presence` messages (not Document state); `revert_batch(rev)` as a new batch of inverse ops | `session.py`, `document.py` (inverse ops per op), `board.js` | `tests/test_revert.py`: reverting an agent batch leaves later human strokes intact; conflict when a later batch edited the same object is a refusal naming it |
 | 16 | **History** revisions with author + note; restore as a new revision | `GET /api/history`, `POST /api/history/restore {rev}` | `document.py`, `host/session_store.py`, `host/server.py`, `board.js` | `tests/test_history.py`: restore adds a revision; earlier revisions unchanged |
@@ -301,7 +302,7 @@ the UI without losing their own ink.
 |---|---|---|
 | Q1 | PNG rasteriser: `resvg-py` (Rust wheel) or Pillow? | `resvg-py` as `[render]` extra after license check; Pillow fallback for ink only |
 | Q2 | Math rendered server-side for export: KaTeX needs JS. Typst (already the office tool) can render to SVG from Python via `typst` CLI. Which is the stored source? | **Answered 2026-12-18:** Typst math source, rendered by the host with Typst; no KaTeX (ADR 0016 A1) |
-| Q3 | Saved-session format: drop the full op log (smaller, deterministic) and keep only state + revision log? | Yes; full op logs kept only in a rotating debug file |
+| Q3 | Saved-session format: drop the full op log (smaller, deterministic) and keep only state + revision log? | Yes; full op logs kept only in a rotating debug file. **2026-12-19:** the revision log also keeps before/after records of the newest revisions, so rollback and history survive a restart (ADR 0016 A2) |
 | Q4 | Pairing switch: CLI flag only, or also a button in the board (loopback only)? | Both |
 
 ---

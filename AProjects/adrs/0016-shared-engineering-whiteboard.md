@@ -309,3 +309,25 @@ sandbox model is now (`mathrender.py`, `mathworker.py`):
   caches key on `mathrender.generation()` so they measure again after one.
 - **Cost:** the first render starts the child (about 0.1 s instead of
   0.01 s); warm renders stay about 2 ms and cached ones about 1 µs.
+
+### A2 — rollback and history survive a restart (2026-12-19, owner)
+
+Rolling back an agent's batch (Phase 2 item 15) and restoring an old
+revision (item 16) need each revision's objects as they were before and
+after it. The revision log kept only the ids a revision touched. The owner
+chose to keep those records **in the saved file**, so rollback and history
+reach back across a host restart, rather than only for the current host run:
+
+- **Each non-ink revision records the before and after state** of every
+  object it created, edited or erased. A stroke is recorded once, when it
+  ends, never per `append_points`.
+- **The saved file keeps the records of the newest revisions** (a few
+  hundred, bounded by count and by size), in a stable order so a saved board
+  still diffs cleanly in git. Older revisions keep their author and note but
+  lose their records, and cannot be rolled back or restored; the host says so
+  instead of guessing.
+- **Cost:** saved files grow by roughly the size of the objects those
+  revisions touched. Files without records (older versions) load with an
+  empty rollback history.
+- Rollback and restore are new revisions; history is never rewritten
+  (decision 7 holds).
