@@ -263,7 +263,7 @@ class Document:
         requests = [
             request
             for op in ops
-            for request in mathrender.op_requests(op, self._peek_equation)
+            for request in mathrender.op_requests(op, self._peek_equation, REGISTRY)
         ]
         return mathrender.prepare(requests)
 

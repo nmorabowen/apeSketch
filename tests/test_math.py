@@ -10,9 +10,7 @@ from __future__ import annotations
 import base64
 import re
 import time
-import types
 from collections.abc import Iterator
-from concurrent.futures import ThreadPoolExecutor
 from pathlib import Path
 from typing import Any
 
@@ -186,7 +184,7 @@ def test_bad_typst_is_refused_with_the_compilers_message() -> None:
     doc = Document()
     with pytest.raises(DocumentError, match="unclosed delimiter"):
         doc.apply(AddEquation(equation_id="eq", source="frac(a", x=0, y=0, width=9, height=9))
-    with pytest.raises(DocumentError, match="unknown variable"):
+    with pytest.raises(DocumentError, match="not a Typst math function or symbol"):
         doc.apply(_math_text("t", "nosuchthing(x)"))
     assert doc.page().equations == {} and doc.page().texts == {}
 
@@ -246,32 +244,35 @@ def test_inline_math_shares_the_texts_baseline_in_export(tmp_path: Path) -> None
     assert float(image.group(1)) + out.baseline == pytest.approx(float(text_y.group(1)), abs=0.01)
 
 
+@needs_typst
 def test_render_timings_are_bounded(monkeypatch: pytest.MonkeyPatch) -> None:
-    """A compile that overruns RENDER_TIMEOUT is refused, and the refusal is not cached."""
+    """A compile that overruns RENDER_TIMEOUT is killed and refused; the renderer is free at once.
 
-    class FakeError(Exception):
-        pass
+    The child process is killed (``mathworker``): the next render does not wait
+    for the runaway one. The refusal is remembered for ``TIMEOUT_MEMORY``.
+    More in ``tests/test_math_sandbox.py``.
+    """
+    slow = 'x + "slow"'
+    loop = "let n = 0; for i in range(20000) { for j in range(20000) { n += 1 } }; n"
+    real = mathrender._document  # pyright: ignore[reportPrivateUsage]
 
-    class SlowCompiler:
-        calls = 0
+    def document(source: str, size: float, color: str, display: bool) -> bytes:
+        if source == slow:
+            return f"#{{ {loop} }}\n#pagebreak()\nx\n".encode()
+        return real(source, size, color, display)
 
-        def compile(self, *, input: bytes, format: str) -> list[bytes]:  # noqa: A002
-            SlowCompiler.calls += 1
-            time.sleep(0.3)
-            raise FakeError("never reached")
-
-    monkeypatch.setattr(mathrender, "RENDER_TIMEOUT", 0.05)
+    monkeypatch.setattr(mathrender, "_document", document)
+    monkeypatch.setattr(mathrender, "RENDER_TIMEOUT", 0.3)
     renderer = mathrender._Renderer()  # pyright: ignore[reportPrivateUsage]
-    renderer._compiler = SlowCompiler()  # pyright: ignore[reportPrivateUsage]
-    renderer._typst = types.SimpleNamespace(TypstError=FakeError)  # pyright: ignore[reportPrivateUsage]
-    renderer._pool = ThreadPoolExecutor(max_workers=1)  # pyright: ignore[reportPrivateUsage]
-    with pytest.raises(MathSourceError, match="longer than"):
-        renderer.render("x", 20.0, "#111111", False)
-    time.sleep(0.4)  # the abandoned compile ends and frees the renderer
-    with pytest.raises(MathSourceError, match="longer than"):
-        renderer.render("x", 20.0, "#111111", False)
-    assert SlowCompiler.calls == 2  # tried again: a time-out is not the source's fault
-    renderer._pool.shutdown(wait=True)  # pyright: ignore[reportPrivateUsage]
+    try:
+        started = time.monotonic()
+        with pytest.raises(MathSourceError, match="longer than"):
+            renderer.render(slow, 20.0, "#111111", False)
+        assert time.monotonic() - started < 3.0
+        out = renderer.render("x^2", 20.0, "#111111", False)  # no wait for the runaway compile
+        assert out.width > 0
+    finally:
+        renderer.close()
 
 
 @needs_typst
@@ -282,11 +283,10 @@ def test_deep_nesting_and_huge_renders_are_refused() -> None:
         mathrender.render("x " * 990, 400)
     with pytest.raises(MathSourceError, match="px a side"):
         mathrender.render("mat(" + ";".join(["x"] * 900) + ")", 400)
-    # Math scope has no file functions: `image` is the symbol, the path a string.
-    out = mathrender.render('image("tests/fixtures/typst_equation.svg")', 20)
-    assert b"<image" not in out.svg
-    for name in ("read", "eval", "json", "plugin", "sys", "link"):
-        with pytest.raises(MathSourceError, match="unknown variable"):
+    # No file functions: refused by name before Typst sees them (even `image`,
+    # which in Typst's math scope is only the symbol).
+    for name in ("image", "read", "eval", "json", "plugin", "sys", "link"):
+        with pytest.raises(MathSourceError, match="may not use"):
             mathrender.render(f'{name}("x")', 20)
 
 

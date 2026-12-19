@@ -20,10 +20,11 @@ sandbox's last wall; the scanner (``mathrender.check_source``) is the first.
   platform with no reading it runs uncapped. Either way a crash is the
   child's, never the host's.
 - **Stack.** Typst lays nested math out recursively; ``frac(`` nested 200
-  deep overflows a default thread stack and takes the process down. The
-  child compiles on a thread with a ``STACK_BYTES`` stack, so every source
-  the scanner allows (at most 2000 characters; Typst's parser stops nesting
-  at depth 256) has room.
+  deep overflows a default thread stack and took the host process down. The
+  child compiles on a thread with a ``STACK_BYTES`` stack and gives the
+  threads Typst starts ``RUST_STACK_BYTES`` (``RUST_MIN_STACK``), so every
+  source the scanner allows (at most 2000 characters; Typst's parser stops
+  nesting at depth 256) has room; if one still overflows, only the child dies.
 - **Network.** typst-py has no offline switch: a ``@preview`` package import
   downloads from the package index. The child's environment points every
   HTTP(S) proxy variable at ``127.0.0.1:9`` (nothing listens; the connection
@@ -45,6 +46,7 @@ The protocol is one JSON object per line: ``{"doc": "<typst document>"}`` in,
 from __future__ import annotations
 
 import contextlib
+import importlib
 import json
 import os
 import queue
@@ -54,10 +56,18 @@ import sys
 import tempfile
 import threading
 import time
-from typing import IO, Any, Final
+from typing import IO, Any, Final, cast
 
-STACK_BYTES: Final = 128 * 1024 * 1024
-"""Stack of the child's compile thread: reserved, committed only as used (Windows allows < 256 MiB)."""
+STACK_BYTES: Final = 64 * 1024 * 1024
+"""Stack of the child's compile thread (committed on Windows: it counts against ``memory``)."""
+
+RUST_STACK_BYTES: Final = 64 * 1024 * 1024
+"""Stack of the threads Typst starts itself (``RUST_MIN_STACK``; reserved, not committed).
+
+Typst lays pages out on threads of its own: with Rust's 2 MiB default, a
+two-page render of ``frac(`` nested 222 deep overflows one even when the
+calling thread has room.
+"""
 
 WATCH_INTERVAL: Final = 0.02
 """Seconds between the child's own memory readings."""
@@ -182,9 +192,11 @@ class Worker:
             pages: Any = reply.get("pages")
             if not isinstance(pages, list):
                 raise WorkerCrashed("the math renderer answered nonsense")
-            return [str(page).encode("utf-8") for page in pages]  # pyright: ignore[reportUnknownVariableType, reportUnknownArgumentType]
+            return [str(page).encode("utf-8") for page in cast("list[object]", pages)]
         raw_hints: Any = reply.get("hints") or []
-        hints = [str(hint) for hint in raw_hints] if isinstance(raw_hints, list) else []  # pyright: ignore[reportUnknownVariableType]
+        hints: list[str] = []
+        if isinstance(raw_hints, list):
+            hints = [str(hint) for hint in cast("list[object]", raw_hints)]
         if reply.get("fatal"):
             self._stop()  # Typst itself failed: a fresh child for the next source
         raise CompileError(str(reply.get("message", "")), hints)
@@ -234,7 +246,8 @@ class Worker:
             raise WorkerStartError(f"the math renderer could not start ({exc.strerror})") from None
         self.starts += 1
         self._proc = proc
-        self._job = _Job.capture(proc, self._memory) if sys.platform == "win32" else None
+        capped = sys.platform == "win32" and self._memory > 0
+        self._job = _Job.capture(proc, self._memory) if capped else None
         self.capped = self._job is not None
         answers: queue.Queue[Any] = queue.Queue()
         self._answers = answers
@@ -332,6 +345,7 @@ def child_environment() -> dict[str, str]:
     env["NO_PROXY"] = ""
     env["no_proxy"] = ""
     env["PYTHONIOENCODING"] = "utf-8"
+    env["RUST_MIN_STACK"] = str(RUST_STACK_BYTES)
     return env
 
 
@@ -377,8 +391,12 @@ class _Job:
                 ctypes.sizeof(info),
             )
             process_handle: Any = getattr(proc, "_handle", None)
-            if not ok or process_handle is None or not kernel32.AssignProcessToJobObject(  # pyright: ignore[reportUnknownMemberType]
-                handle, int(process_handle)
+            if (
+                not ok
+                or process_handle is None
+                or not kernel32.AssignProcessToJobObject(  # pyright: ignore[reportUnknownMemberType]
+                    handle, int(process_handle)
+                )
             ):
                 kernel32.CloseHandle(handle)  # pyright: ignore[reportUnknownMemberType]
                 return None
@@ -523,7 +541,7 @@ def _send(out: IO[bytes], message: dict[str, Any]) -> None:
 def _serve(typst_dir: str, root: str, max_page_bytes: int, inp: IO[bytes], out: IO[bytes]) -> None:
     if typst_dir:
         sys.path.insert(0, typst_dir)
-    import typst  # noqa: PLC0415 (the child's only import outside the standard library)
+    typst: Any = importlib.import_module("typst")  # the child's only non-stdlib import
 
     fonts: Any = typst.Fonts(include_system_fonts=False, include_embedded_fonts=True)
     compiler: Any = typst.Compiler(
@@ -544,18 +562,20 @@ def _serve(typst_dir: str, root: str, max_page_bytes: int, inp: IO[bytes], out: 
         try:
             result: Any = compiler.compile(input=document, format="svg")
         except typst.TypstError as exc:
-            hints: Any = getattr(exc, "hints", None) or []
+            error: Any = exc
+            hints: list[object] = list(getattr(error, "hints", None) or [])
             _send(
                 out,
                 {
                     "ok": False,
-                    "message": str(getattr(exc, "message", "") or exc),
+                    "message": str(getattr(error, "message", "") or error),
                     "hints": [str(hint) for hint in hints],
                 },
             )
             continue
         except BaseException as exc:  # a Typst panic arrives as a BaseException
-            _send(out, {"ok": False, "fatal": True, "message": f"Typst failed ({type(exc).__name__})"})
+            failure = f"Typst failed ({type(exc).__name__})"
+            _send(out, {"ok": False, "fatal": True, "message": failure})
             return
         pages: list[Any] = list(result) if isinstance(result, list) else [result]  # pyright: ignore[reportUnknownArgumentType]
         if any(len(page) > max_page_bytes for page in pages):

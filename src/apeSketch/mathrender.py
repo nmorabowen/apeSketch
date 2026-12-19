@@ -84,7 +84,6 @@ render is a dict lookup.
 
 from __future__ import annotations
 
-import contextlib
 import functools
 import importlib.util
 import os
@@ -93,14 +92,14 @@ import threading
 import time
 import unicodedata
 from collections import OrderedDict
-from collections.abc import Callable, Iterable, Iterator, Mapping
+from collections.abc import Callable, Iterable, Mapping
 from dataclasses import dataclass
 from typing import Any, Final, cast
 
 from apeSketch import mathworker
 from apeSketch.assets import asset_id_for
 from apeSketch.errors import DocumentError, RenderUnavailableError
-from apeSketch.svgsafe import SVG_MIME, sanitize_svg
+from apeSketch.svgsafe import SVG_MIME, SvgRefused, sanitize_svg
 
 MAX_SOURCE_CHARS: Final = 2000
 """Longest math source, in characters."""
@@ -560,12 +559,16 @@ class _Renderer:
         self._compile_lock = threading.Lock()
         self._cache: OrderedDict[_Key, MathRender] = OrderedDict()
         # (source, size, display) -> (message, refused until; None: for good)
-        self._errors: OrderedDict[tuple[str, float, bool], tuple[str, float | None]] = (
-            OrderedDict()
-        )
+        self._errors: OrderedDict[tuple[str, float, bool], tuple[str, float | None]] = OrderedDict()
         self._missing = False
         self._typst_dir: str | None = None
         self._worker: mathworker.Worker | None = None
+        self.generation = 0
+        """Bumped by every failure that may pass (see :func:`generation`)."""
+
+    def _bump(self) -> None:
+        with self._lock:
+            self.generation += 1
 
     def available(self) -> bool:
         if self._missing:
@@ -606,8 +609,10 @@ class _Renderer:
             pages = self._compile(_document(source, size, hex_color, display), timeout)
             out = _measured(source, size, hex_color, display, pages)
         except _TransientError as exc:
+            self._bump()
             raise MathSourceError(str(exc)) from None
         except _TimedOut as exc:
+            self._bump()
             if not under_lock:  # the short limit is the caller's, not the source's fault
                 self._remember((source, size, display), str(exc), TIMEOUT_MEMORY)
             raise MathSourceError(str(exc)) from None
@@ -624,8 +629,6 @@ class _Renderer:
         """Render ``requests`` now and pin each answer to this thread (see :func:`prepare`)."""
         distinct: dict[_Key, None] = {}
         for source, size, color, display in requests:
-            if not isinstance(source, str):
-                continue
             try:
                 checked = check_font_size(size)
             except MathSourceError:
@@ -817,11 +820,17 @@ def _measured(
         raise MathSourceError(f"math renders to more than {MAX_SVG_BYTES} bytes of SVG")
     descent = max(0.0, strut_h - STRUT)
     baseline = min(height, max(0.0, height - descent))
-    # The root's size in px, one per Typst point (Typst writes pt).
+    # The root's size in px, one per Typst point (Typst writes pt). An empty
+    # equation (``thin``, ``zws``) is one self-closing <svg/>.
     head_end = pages[0].index(b">")
+    if pages[0][head_end - 1 : head_end] == b"/":
+        head_end -= 1
     head = _ROOT_SIZE_RE.sub(b"", pages[0][:head_end])
     head += f' width="{width!r}" height="{height!r}"'.encode()
-    svg = sanitize_svg(head + pages[0][head_end:])
+    try:
+        svg = sanitize_svg(head + pages[0][head_end:])
+    except SvgRefused as exc:
+        raise MathSourceError(f"the math render was refused: {exc}") from None
     return MathRender(
         source=source,
         font_size=size,
@@ -869,6 +878,19 @@ def metrics(
         return None
 
 
+def generation() -> int:
+    """A number that changes whenever a render failed for a reason that may pass.
+
+    The renderer was busy, a compile timed out, or the child could not start:
+    asked again later, the same source may render. A refusal the source
+    earns (it does not compile, it crashed the child, it is too big) does not
+    change it. A layout cached from math metrics (``tablelayout``) keys on
+    this, so a cell laid out as text during a passing failure is measured
+    again, never kept that way.
+    """
+    return _RENDERER.generation
+
+
 def require(source: str) -> None:
     """Refuse a source a math op carries: unavailable, not math only, or not compiling."""
     check_source(source)
@@ -891,14 +913,17 @@ def prepare(requests: Iterable[Request]) -> Pins:
     return _RENDERER.prepare(list(requests))
 
 
-@contextlib.contextmanager
-def locked() -> Iterator[None]:
-    """Mark this thread as holding the Document lock: a render it was not given compiles short."""
-    _LOCAL.locked += 1
-    try:
-        yield
-    finally:
+class _Locked:
+    def __enter__(self) -> None:
+        _LOCAL.locked += 1
+
+    def __exit__(self, *_exc: object) -> None:
         _LOCAL.locked -= 1
+
+
+def locked() -> _Locked:
+    """``with``: this thread holds the Document lock; a render it was not given compiles short."""
+    return _Locked()
 
 
 def _math_runs(value: object, depth: int = 0) -> list[tuple[str, Mapping[str, object]]]:
@@ -910,8 +935,8 @@ def _math_runs(value: object, depth: int = 0) -> list[tuple[str, Mapping[str, ob
         entry: Mapping[str, object] = value  # pyright: ignore[reportUnknownVariableType]
         if entry.get("math") is True and isinstance(entry.get("text"), str):
             found.append((str(entry["text"]), entry))
-        for item in entry.values():
-            if isinstance(item, (Mapping, list, tuple)):
+        for name, item in entry.items():
+            if name != "points" and isinstance(item, (Mapping, list, tuple)):  # ink holds no text
                 found.extend(_math_runs(cast(object, item), depth + 1))
     elif isinstance(value, (list, tuple)):
         items: list[object] = list(value)  # pyright: ignore[reportUnknownArgumentType]
@@ -940,17 +965,36 @@ def _text(value: object) -> str | None:
     return value if isinstance(value, str) and value.strip() else None
 
 
-def op_requests(op: object, equation: Callable[[str, str], object] | None = None) -> list[Request]:
+def op_requests(
+    op: object,
+    equation: Callable[[str, str], object] | None = None,
+    classes: Mapping[str, object] | None = None,
+) -> list[Request]:
     """The renders applying ``op`` (an op, or its wire dict) will ask for, to :func:`prepare`.
 
     Every inline-math run at :data:`REQUIRE_SIZE` (what :func:`require_op`
-    checks) and at the size and colour its layout will most likely use; an
-    equation op's check and its display render. ``equation(page_id,
-    equation_id)`` looks up the equation a ``set_equation_source`` changes
-    (read without a lock: a guess is only a cache warm). Pen ops ask nothing.
+    checks) and at the size and colour its layout will most likely use (the
+    run's, else its box's: the op's ``font_size`` and ``text_color`` or
+    ``color``, else the op class's defaults from ``classes``, the op
+    registry); an equation op's check and its display render.
+    ``equation(page_id, equation_id)`` looks up the equation a
+    ``set_equation_source`` changes (read without a lock: a guess is only a
+    cache warm). Pen ops ask nothing.
     """
     if isinstance(op, Mapping):
         data: Mapping[str, object] = op  # pyright: ignore[reportUnknownVariableType]
+        cls = classes.get(str(data.get("op"))) if classes is not None else None
+        if getattr(getattr(cls, "footprint", None), "pen", False):
+            return []
+        defaults: object = getattr(cls, "__dataclass_fields__", None)
+        if isinstance(defaults, Mapping):
+            fields_of = cast("Mapping[str, Any]", defaults)
+            missing = {
+                name: fields_of[name].default
+                for name in ("font_size", "text_color", "color")
+                if name in fields_of and name not in data
+            }
+            data = {**data, **missing}
     else:
         footprint: object = getattr(type(op), "footprint", None)
         fields: object = getattr(op, "__dataclass_fields__", None)
@@ -961,7 +1005,7 @@ def op_requests(op: object, equation: Callable[[str, str], object] | None = None
         data = {**data, "op": getattr(type(op), "kind", None)}
     out: list[Request] = []
     box_size = _number(data.get("font_size"))
-    box_color = _text(data.get("color"))
+    box_color = _text(data.get("text_color")) or _text(data.get("color"))
     for source, run in _math_runs(data):
         out.append((source, REQUIRE_SIZE, None, False))
         size = _number(run.get("font_size")) or box_size
@@ -1018,7 +1062,7 @@ def require_op(op: object) -> None:
         return
     for name in fields:
         value = getattr(op, name, None)
-        if isinstance(value, (Mapping, list, tuple)):
+        if name != "points" and isinstance(value, (Mapping, list, tuple)):
             for source in run_sources(cast(object, value)):
                 require(source)
 

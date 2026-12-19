@@ -173,12 +173,12 @@
         "color": { "$ref": "#/$defs/color" },
         "math": {
           "type": "boolean",
-          "description": "Inline math (spec 11): text is a Typst math source (what goes between the dollars of $...$), laid out as one unbreakable part the size of its render. Refused as UNAVAILABLE without the [math] extra; a source that is not math only (#, a bare $, std, comments) or does not compile is refused with the reason."
+          "description": "Inline math (spec 11): text is a Typst math source (what goes between the dollars of $...$), laid out as one unbreakable part the size of its render. Refused as UNAVAILABLE without the [math] extra; a source that is not math only (#, a bare $, comments, a name that is not a Typst math function, operator or symbol) or does not compile is refused with the reason."
         }
       }
     },
     "math_source": {
-      "description": "Typst math, without the dollars: no code (#), no bare $ (write \\$), no std, no comments or backticks; at most 2000 characters. Escape with a backslash; strings (\"...\") are text.",
+      "description": "Typst math, without the dollars: no code (#), no bare $ (write \\$), no comments or backticks; every name of two or more letters is a Typst math function, operator or symbol (words go in quotes); at most 2000 characters. Escape with a backslash; strings (\"...\") are text.",
       "type": "string",
       "minLength": 1,
       "maxLength": 2000

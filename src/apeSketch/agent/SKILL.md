@@ -220,10 +220,14 @@ Syntax in brief: `_` and `^` for sub/superscripts (`f'_c`, `A_(s,min)`),
 `frac(a, b)` or `a / b`, `sqrt(x)`, Greek by name (`phi`, `rho`, `Delta`),
 `<=`/`>=`, `sum_(i=1)^n`, `mat(a, b; c, d)` (`;` ends a row),
 `"text"` for words. Sources are math only: no `#` code, no `$`, no
-comments, no `std`; a dollar sign is `\$`. A source that does not compile
-is refused (`INVALID_ARGUMENT`, with Typst's message); without the `[math]`
-extra every math op is refused `UNAVAILABLE` and existing math draws as its
-source text.
+comments; a dollar sign is `\$`. Every name of two or more letters must be
+a Typst math function, operator or symbol (`frac`, `sin`, `alpha`,
+`arrow.r`); anything else is refused, so write words in quotes
+(`"total"`, not `total`) and a product of letters with spaces (`E A`, not
+`EA`). At most 256 distinct math sources and 100000 characters of math per
+op or batch. A source that does not compile is refused (`INVALID_ARGUMENT`,
+with Typst's message); without the `[math]` extra every math op is refused
+`UNAVAILABLE` and existing math draws as its source text.
 
 Moving a frame or group touches its members, so a batch that edits a member
 read before the move comes back `STALE`, and moving another actor's members

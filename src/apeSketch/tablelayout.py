@@ -27,6 +27,7 @@ import math
 from collections.abc import Mapping
 from dataclasses import dataclass, field
 
+from apeSketch import mathrender
 from apeSketch.kinds.table import TableCell, TableObject
 from apeSketch.textlayout import (
     DEFAULT_COLOR,
@@ -113,7 +114,12 @@ def layout_table(table: TableObject, reuse: TableLayout | None = None) -> TableL
     full table, one cell is measured, not ten thousand. The result is the
     same either way.
     """
-    style: tuple[object, ...] = (table.font_size, table.text_color or DEFAULT_COLOR)
+    # A passing math failure (mathrender.generation) lays every cell out again.
+    style: tuple[object, ...] = (
+        table.font_size,
+        table.text_color or DEFAULT_COLOR,
+        mathrender.generation(),
+    )
     old = reuse.sources if reuse is not None and reuse.style == style else None
     col_x = [0.0]
     for column in table.columns:
@@ -156,6 +162,7 @@ def _layout_key(table: TableObject) -> tuple[object, ...]:
     the table out again. The cells' text is what ``touch`` alone covers.
     """
     return (
+        mathrender.generation(),  # a cell laid out during a passing math failure
         table.font_size,
         table.cell_padding,
         table.text_color,
