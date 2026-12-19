@@ -25,6 +25,12 @@ What is drawn, and where (spec 0.4):
   ``embed_fonts=True`` carries the faces it uses as ``@font-face`` data URIs.
   PNG loads the shipped font files into the rasteriser; PDF embeds them.
 - **PNG** is the SVG rasterised by ``resvg`` (``resvg-py``, MIT/Apache-2.0).
+  A page holding SVG pictures is rasterised in a child process stopped after
+  ``svgpdf.RASTER_TIMEOUT`` seconds (resvg holds the GIL: no thread can stop
+  it); past that, each picture that cannot be drawn in time alone becomes a
+  placeholder box. A page without SVG pictures is drawn in this process. PDF
+  draws an SVG picture it cannot draw as paths as pixels, under the same
+  timeout and a page budget of ``svgpdf.RASTER_BUDGET`` seconds, else as a box.
   **PDF** is *vector*: ``reportlab`` (BSD) draws the same shapes, text and
   images, with the shipped fonts embedded (subset). Both come from the
   ``[render]`` extra and raise ``RenderUnavailableError`` naming it when missing.
@@ -41,17 +47,20 @@ import io
 import json
 import math
 import re
+import time
 from collections.abc import Sequence
 from importlib import resources
 from pathlib import Path
 from typing import TYPE_CHECKING, Any
 
+from apeSketch import svgpdf
 from apeSketch.errors import DocumentError, RenderUnavailableError
 from apeSketch.geometry import BBox, drawn_union_bbox
 from apeSketch.kinds import kind_specs, spec_of
 from apeSketch.kinds._render import PdfOut, SvgOut, num, pdf_font_name, rgb, xml_escape
 from apeSketch.ops import SCHEMA_ID, UNITS
 from apeSketch.structure import drawn_objects
+from apeSketch.svgsafe import SVG_MIME
 from apeSketch.textlayout import (
     FONT_STACK,
     all_font_file_names,
@@ -290,18 +299,83 @@ def page_to_png(
             "lower the scale or crop with a region"
         )
     # Whole-pixel width and height in the SVG itself: the PNG is exactly that size.
-    svg = _build_svg(page, view, (width, height), assets=assets, embed_fonts=False, stretch=True)
+    size = (width, height)
+    svg = _build_svg(page, view, size, assets=assets, embed_fonts=False, stretch=True)
+    pictures = _svg_pictures(page, assets)
     with contextlib.ExitStack() as stack:
         files = [
             str(stack.enter_context(resources.as_file(_font_resource(name))))
             for name in all_font_file_names()
         ]
-        data = resvg.svg_to_bytes(
-            svg_string=svg,
-            font_files=files,
-            skip_system_fonts=True,
-        )
-    return bytes(data)
+        args: dict[str, Any] = {"font_files": files, "skip_system_fonts": True}
+        if not pictures:  # only what apeSketch draws itself: no guard needed
+            return bytes(resvg.svg_to_bytes(svg_string=svg, **args))
+        try:
+            return svgpdf.run_resvg(resvg, svgpdf.RASTER_TIMEOUT, svg_string=svg, **args)
+        except svgpdf.RasterTimeout:
+            pass
+        except svgpdf.RasterFailed as exc:
+            raise DocumentError(f"PNG render failed: {exc}") from None
+        # Too slow: find the pictures too slow on their own and draw boxes for them
+        # (within RASTER_BUDGET; those it leaves untried get boxes too).
+        deadline = time.monotonic() + svgpdf.RASTER_BUDGET
+        slow: set[str] = set()
+        for asset_id, (data, w, h) in pictures.items():
+            timeout = min(svgpdf.RASTER_TIMEOUT, deadline - time.monotonic())
+            if svgpdf.rasterise_svg(data, w * factor, h * factor, timeout=timeout) is None:
+                slow.add(asset_id)
+        slow = slow or set(pictures)
+        boxed = _Placeholders(assets, slow)
+        svg = _build_svg(page, view, size, assets=boxed, embed_fonts=False, stretch=True)
+        try:
+            return svgpdf.run_resvg(resvg, svgpdf.RASTER_TIMEOUT, svg_string=svg, **args)
+        except (svgpdf.RasterTimeout, svgpdf.RasterFailed) as exc:
+            raise DocumentError(f"PNG render failed: {exc}") from None
+
+
+PLACEHOLDER_SVG_URI = "data:image/svg+xml;base64," + base64.b64encode(
+    b'<svg xmlns="http://www.w3.org/2000/svg" width="100" height="100" viewBox="0 0 100 100" '
+    b'preserveAspectRatio="none"><rect width="100" height="100" fill="#eeeeee" '
+    b'stroke="#999999" stroke-width="2"/><path d="M0 0L100 100M100 0L0 100" '
+    b'stroke="#999999" stroke-width="1"/></svg>'
+).decode("ascii")
+"""What a picture that cannot be rasterised in time is drawn as (a grey box with a cross)."""
+
+
+def _svg_pictures(page: Page, assets: Any | None) -> dict[str, tuple[bytes, float, float]]:
+    """``asset_id -> (svg bytes, largest drawn width, height)`` of the page's SVG pictures."""
+    get = getattr(assets, "get", None)
+    found: dict[str, tuple[bytes, float, float]] = {}
+    if get is None:
+        return found
+    for obj in drawn_objects(page):
+        asset_id = getattr(obj, "asset_id", None)
+        if not isinstance(asset_id, str):
+            continue
+        item = get(asset_id)
+        if item is None or getattr(item, "mime", None) != SVG_MIME:
+            continue
+        _, w, h = found.get(asset_id, (b"", 0.0, 0.0))
+        width, height = float(getattr(obj, "width", 0.0)), float(getattr(obj, "height", 0.0))
+        found[asset_id] = (item.data, max(w, width), max(h, height))
+    return found
+
+
+class _Placeholders:
+    """``assets`` with the pictures in ``boxed`` drawn as ``PLACEHOLDER_SVG_URI``."""
+
+    def __init__(self, assets: Any, boxed: set[str]) -> None:
+        self.assets = assets
+        self.boxed = boxed
+
+    def data_uri(self, asset_id: str) -> str | None:
+        if asset_id in self.boxed:
+            return PLACEHOLDER_SVG_URI
+        data_uri = getattr(self.assets, "data_uri", None)
+        return None if data_uri is None else data_uri(asset_id)
+
+    def get(self, asset_id: str) -> Any:
+        return self.assets.get(asset_id)
 
 
 def _font_resource(name: str) -> Any:
@@ -351,7 +425,8 @@ def page_to_pdf(
     pdf.translate(-view.min_x, -view.min_y)
     pdf.setFillColorRGB(*rgb(page.background))
     pdf.rect(view.min_x, view.min_y, view.width, view.height, stroke=0, fill=1)
-    out = PdfOut(pdf=pdf, utils=utils, assets=assets, scale=factor)
+    deadline = time.monotonic() + svgpdf.RASTER_BUDGET
+    out = PdfOut(pdf=pdf, utils=utils, assets=assets, scale=factor, raster_deadline=deadline)
     for obj in drawn_objects(page):
         render = spec_of(obj).pdf
         if render is not None:
