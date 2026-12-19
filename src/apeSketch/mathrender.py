@@ -26,52 +26,78 @@ Inline math (``TextRun.math``) is drawn in text style (``math.inline``), a
 display equation (the ``equation`` kind) in display style (``math.display``):
 big operators with limits above and below, full-size fractions.
 
-**Sources are math only.** :func:`check_source` refuses, before Typst sees
-it, anything that could leave math mode or reach outside it:
+**Sources are math only.** :func:`check_source` reads a source the way Typst's
+math lexer does and refuses, before Typst sees it, anything that could leave
+math or reach past it. In math an identifier is two or more letters or digits
+(``_`` and ``^`` are the sub- and superscript operators, so ``x_std`` is ``x``,
+``_``, ``std``); a single letter is text; a number is text. Every identifier
+must be on an **allowlist** (:data:`ALLOWED_NAMES`): the math functions
+(``frac``, ``sqrt``, ``mat``, ``cases``, ``lr``, ``bold``...), the operators
+and spacings (``sin``, ``lim``, ``quad``...) and the symbols (``alpha``,
+``sum``, ``RR``, ``arrow``...), Typst 0.15's math scope less what reaches
+outside it. Refused anywhere, even as a field: :data:`DENIED_NAMES` (``std``,
+``sys``, ``eval``, ``read``, ``import``, ``include``, ``plugin``, the data
+loaders, ``image``, ``query``, ``state``, ``counter``, ``context``, ``text``,
+``equation``...). A field (``arrow.r.long``) is a symbol's variant: the base
+must be a symbol and each field plain ASCII letters. A named argument
+(``mat(delim: "[", ...)``: the name directly before ``:``) must be one of the
+math functions' parameter names (:data:`NAMED_ARGUMENTS`). Words go in quotes
+(``"kN"``): a string is text and may hold anything. Also refused: ``#``
+outside a string (code mode), ``$`` outside a string (it would end the
+equation), comments (``//``, ``/*``), backticks, a malformed ``\\u{...}``,
+control characters other than newline and tab, and more than
+``MAX_SOURCE_CHARS`` characters. A backslash escapes the next character, as in
+Typst. Lookalikes are refused, not read: ``ｓｔｄ`` (fullwidth), ``std`` with a
+combining mark or any other non-ASCII identifier is not on the allowlist. With
+no code there are no loops, no files and no packages; Typst's parser refuses
+nesting past its maximum depth.
 
-- ``#`` outside a string (code mode: ``#read``, ``#import``, ``#image``...);
-- ``$`` outside a string (it would end the equation and open markup);
-- the identifier ``std`` (the one name in math scope that reaches the whole
-  standard library: ``std.read``, ``std.eval``, ``std.image``...);
-- comments (``//``, ``/*``: a comment can hide a quote from this scanner) and
-  backticks (raw text);
-- control characters other than newline and tab, and more than
-  ``MAX_SOURCE_CHARS`` characters.
+**The compile runs in a child process** (:mod:`apeSketch.mathworker`), never
+in the host: killed after ``RENDER_TIMEOUT`` seconds (the renderer is free
+again at once), memory-capped at ``WORKER_MEMORY`` bytes (a Job Object on
+Windows, the child's own watch elsewhere), a deep stack, no network (dead
+proxy) and an empty project and package folder, Typst's bundled fonts only. A
+compile that times out is refused, and the same source is refused without
+trying for ``TIMEOUT_MEMORY`` seconds; one that crashes the child is refused
+for good. A picture wider or taller than ``MAX_SIDE`` px, or an SVG over
+``MAX_SVG_BYTES``, is refused. Messages never carry a host path.
 
-A backslash escapes the next character (``\\$`` is a dollar sign, ``\\#`` a hash
-sign), as in Typst; strings (``"..."``) are text and may hold anything.
-Typst's own limits bound the rest: its parser refuses nesting past its maximum
-depth, and with no code there are no loops. Defence in depth: the compiler's
-project root and package folders are an empty temporary folder, so a file or
-package path names nothing, and only Typst's bundled fonts are loaded (no
-system fonts: every machine renders alike). A compile runs in a worker thread
-(Typst releases the GIL) and is abandoned after ``RENDER_TIMEOUT`` seconds; a
-picture wider or taller than ``MAX_SIDE`` px, or an SVG over
-``MAX_SVG_BYTES``, is refused.
+**Never under the Document lock.** ``Document`` renders the math an op or a
+batch carries *before* it takes its lock (:func:`prepare`: at most
+``MAX_OP_MATH_SOURCES`` distinct sources, ``MAX_OP_MATH_CHARS`` characters and
+``MATH_OP_BUDGET`` seconds of compiling), and the answers, renders or refusals,
+are pinned to the thread until the op is applied, so the op reads them back
+under the lock without compiling. What the op asks for that was not pinned (a
+layout at a size no one predicted) compiles under the lock with the short
+``LOCKED_RENDER_TIMEOUT`` (:func:`locked`): only sources that already
+compiled reach that point, so it is bounded and rare.
 
 Without the ``[math]`` extra (``typst``, Apache-2.0) :func:`available` is
 false, :func:`render` raises :class:`MathUnavailableError` and
 :func:`metrics` returns ``None``: math ops are refused (``UNAVAILABLE``) and
 existing math draws as its source text.
 
-Renders are cached by ``(source, font_size, color, display)``: the compiler
-stays warm (Typst memoises layout across compiles) and a repeated render is a
-dict lookup.
+Renders are cached by ``(source, font_size, color, display)``: the child's
+compiler stays warm (Typst memoises layout across compiles) and a repeated
+render is a dict lookup.
 """
 
 from __future__ import annotations
 
-import importlib
+import contextlib
+import functools
+import importlib.util
+import os
 import re
-import tempfile
 import threading
+import time
+import unicodedata
 from collections import OrderedDict
-from collections.abc import Mapping
-from concurrent.futures import ThreadPoolExecutor
-from concurrent.futures import TimeoutError as FutureTimeout
+from collections.abc import Callable, Iterable, Iterator, Mapping
 from dataclasses import dataclass
 from typing import Any, Final, cast
 
+from apeSketch import mathworker
 from apeSketch.assets import asset_id_for
 from apeSketch.errors import DocumentError, RenderUnavailableError
 from apeSketch.svgsafe import SVG_MIME, sanitize_svg
@@ -90,7 +116,31 @@ MAX_SVG_BYTES: Final = 2 * 1024 * 1024
 """Largest SVG a render may produce."""
 
 RENDER_TIMEOUT: Final = 5.0
-"""Seconds a compile may take before the render is refused."""
+"""Seconds a compile may take before it is killed and the render refused."""
+
+LOCKED_RENDER_TIMEOUT: Final = 1.0
+"""Seconds a compile may take while the caller holds the Document lock."""
+
+TIMEOUT_MEMORY: Final = 300.0
+"""Seconds a source that timed out is refused without trying again."""
+
+WORKER_MEMORY: Final = 512 * 1024 * 1024
+"""Memory the compiling child may commit, in bytes (it starts near 140 MiB)."""
+
+WORKER_START_TIMEOUT: Final = 30.0
+"""Seconds the child may take to start and warm its compiler."""
+
+MAX_OP_MATH_SOURCES: Final = 256
+"""Distinct math sources one op or batch may carry."""
+
+MAX_OP_MATH_CHARS: Final = 100_000
+"""Characters of distinct math source one op or batch may carry."""
+
+MATH_OP_BUDGET: Final = 30.0
+"""Seconds of compiling one op or batch may cost before it is refused."""
+
+REQUIRE_SIZE: Final = 20.0
+"""The size :func:`require` renders at to check that a source compiles."""
 
 STRUT: Final = 100_000.0
 """Height in pt of the zero-width box the baseline page measures against."""
@@ -107,18 +157,116 @@ class MathUnavailableError(RenderUnavailableError):
     """Math was asked for and the ``[math]`` extra (``typst``) is not installed."""
 
 
-class _TransientError(Exception):
-    """The renderer was busy or ran out of time: not the source's fault, not cached."""
-
-
 class MathSourceError(DocumentError):
     """A math source was refused: not math only, or Typst could not compile it."""
 
 
+class _TransientError(Exception):
+    """The renderer was busy or could not start: not the source's fault, not remembered."""
+
+
+class _TimedOut(Exception):
+    """The compile overran its time: remembered for a while when the limit was the full one."""
+
+
 # --------------------------------------------------------------------- the source
 
-_IDENT_RE = re.compile(r"[A-Za-z_][A-Za-z0-9_]*")
-_FORBIDDEN_IDENTS: Final = frozenset({"std"})
+# Typst 0.15's math scope (``dictionary(math)``, checked against the 0.15.1
+# compiler typst-py 0.15.2 embeds), less what is refused below. Symbols are
+# inert values; ``control`` and ``gender`` (symbol modules), ``equation`` and
+# ``text`` (elements with non-math settings) and the ``image`` symbol are left
+# out on purpose. A newer Typst's new names stay refused until added here.
+_SYMBOLS: Final = frozenset(
+    """
+    AA Alpha BB Beta CC Chi DD Delta Digamma EE Epsilon Eta FF GG Gamma HH II Im Iota JJ
+    KK Kappa LL Lambda MM Mu NN Nu OO Omega Omicron PP Phi Pi Psi QQ RR Re Rho SS Sha
+    Sigma TT Tau Theta UU Upsilon VV WW XX Xi YY ZZ Zeta acute afghani aleph alpha amp
+    and angle angstrom angzarr approx arrow arrowhead arrows ast asymp at backslash bag
+    baht ballot bar because beta beth bitcoin bot bowtie brace bracket breve bullet
+    caret caron cc cedi ceil cent checkmark chevron chi circle co colon comma complement
+    compose convolve copyleft copyright corner crossmark currency dagger daleth dash
+    degree delta diaer diameter diamond die digamma div divides dollar dong dorome dot
+    dotless dots dram earth ell ellipse emptyset epsilon eq equiv errorbar eta euro excl
+    exists fence flat floor floral forall forces frown gamma gimel gradient grave gt
+    guarani harpoon harpoons hash hat hexa hourglass hryvnia hyph in infinity
+    integral inter interleave interrobang iota join jupiter kappa kip lambda laplace
+    lari lat lira lozenge lrm lt macron maltese manat mapsfrom mapsto mars mercury minus
+    miny models mu multimap mustache nabla naira natural neptune not note nothing nu
+    numero omega omicron oo or original parallel parallelogram paren partial pataca pee
+    penta percent permille permyriad perp peso phi pi pilcrow planck plus pound power
+    prec prime product prop psi qed quest quote ratio rect refmark rest rho riel riyal
+    rlm ruble rupee saturn section semi sha sharp shekel shell sigma slash smash smile
+    smt som space spacebar square star subset succ suit sum sun supset tack taka taman
+    tau tenge therefore theta tilde times tiny togrog top trademark triangle underscore
+    union upsilon uranus venus without wj won wreath xi xor yen yuan zero zeta zwj zwnj
+    zws
+    """.split()
+)
+
+_FUNCTIONS: Final = frozenset(
+    """
+    lr mid attach stretch scripts limits accent underline overline underbrace overbrace
+    underbracket overbracket underparen overparen undershell overshell cancel frac binom
+    vec mat cases root class op primes abs norm round sqrt upright bold italic serif sans
+    scr cal frak mono bb display inline script sscript
+    """.split()
+)
+
+_OPERATORS: Final = frozenset(
+    """
+    arccos arcsin arctan arg cos cosh cot coth csc csch ctg deg det dif Dif dim exp gcd
+    hom id im inf ker lcm lg lim liminf limsup ln log max min mod Pr sec sech sin sinc
+    sinh sup tan tanh tg tr thin med thick quad wide
+    """.split()
+)
+
+ALLOWED_NAMES: Final = _SYMBOLS | _FUNCTIONS | _OPERATORS
+"""Every identifier a source may use: Typst's math functions, operators and symbols."""
+
+NAMED_ARGUMENTS: Final = frozenset(
+    """
+    accent align angle annotation augment b base bl body br count cramped cross delim
+    denom dotless gap index inline inverted length limits lower num radicand reverse
+    size stroke style t tl tr upper
+    """.split()
+)
+"""Parameter names of the math functions: a name directly before ``:`` may be one."""
+
+DENIED_NAMES: Final = frozenset(
+    """
+    std sys eval read import include plugin json csv yaml toml xml cbor image query state
+    counter context here locate metadata math sym calc emoji text equation link page
+    document figure footnote cite bibliography set show let module selector target repr
+    panic assert html pdf datetime
+    """.split()
+)
+"""Names refused wherever they appear (identifier, field or argument name)."""
+
+assert ALLOWED_NAMES.isdisjoint(DENIED_NAMES) and NAMED_ARGUMENTS.isdisjoint(DENIED_NAMES)
+
+
+def _is_word(ch: str) -> bool:
+    """Whether ``ch`` can be part of a math identifier (a superset of Typst's, less ``_``).
+
+    Wider than Typst on purpose: a word the scanner reads as longer than Typst
+    would is not on the allowlist and is refused, never let through.
+    """
+    if ch == "_":
+        return False
+    if ch.isalnum():
+        return True
+    category = unicodedata.category(ch)
+    return category[0] in "LMN" or category == "Pc" or ("a" + ch).isidentifier()
+
+
+def _is_numeric(ch: str) -> bool:
+    """Whether ``ch`` is part of a number for Typst's math lexer (Rust ``char::is_numeric``)."""
+    return ch.isdigit() or unicodedata.category(ch) in ("Nd", "Nl", "No")
+
+
+def _check_char(ch: str) -> None:
+    if ord(ch) < 32 and ch not in "\n\t":
+        raise MathSourceError(f"math source has a control character (U+{ord(ch):04X})")
 
 
 def check_source(source: object) -> str:
@@ -133,23 +281,32 @@ def check_source(source: object) -> str:
         raise MathSourceError("math source is empty")
     if len(source) > MAX_SOURCE_CHARS:
         raise MathSourceError(f"math source exceeds {MAX_SOURCE_CHARS} characters")
+    problem = _scan(source)
+    if problem is not None:
+        raise MathSourceError(problem)
+    return source
+
+
+@functools.lru_cache(maxsize=4096)
+def _scan(source: str) -> str | None:
+    """Why ``source`` is refused, or ``None``; remembered (layout checks the same sources often)."""
+    try:
+        _scan_tokens(source)
+    except MathSourceError as exc:
+        return str(exc)
+    return None
+
+
+def _scan_tokens(source: str) -> None:
     i = 0
     n = len(source)
-    in_string = False
     while i < n:
         ch = source[i]
-        if ord(ch) < 32 and ch not in "\n\t":
-            raise MathSourceError(f"math source has a control character (U+{ord(ch):04X})")
+        _check_char(ch)
         if ch == "\\":
-            i += 2  # an escape: the next character is literal
-            continue
-        if in_string:
-            if ch == '"':
-                in_string = False
-            i += 1
-            continue
-        if ch == '"':
-            in_string = True
+            i = _skip_escape(source, i)
+        elif ch == '"':
+            i = _skip_string(source, i)
         elif ch == "#":
             raise MathSourceError("math source may not use code (#): write math only")
         elif ch == "$":
@@ -158,19 +315,95 @@ def check_source(source: object) -> str:
             raise MathSourceError("math source may not hold raw text (`)")
         elif ch == "/" and i + 1 < n and source[i + 1] in "/*":
             raise MathSourceError("math source may not hold comments (// or /*)")
-        elif ch.isalpha() or ch == "_":
-            match = _IDENT_RE.match(source, i)
-            if match is not None:
-                if match.group(0) in _FORBIDDEN_IDENTS:
-                    raise MathSourceError(
-                        f"math source may not use {match.group(0)!r} (the standard library)"
-                    )
-                i = match.end()
-                continue
-        i += 1
-    if in_string:
-        raise MathSourceError("math source has an unclosed string")
-    return source
+        elif _is_word(ch):
+            i = _check_word(source, i)
+        else:
+            i += 1
+
+
+def _skip_escape(source: str, i: int) -> int:
+    """Past a backslash escape at ``i``: ``\\u{hex}``, or the one character after it."""
+    n = len(source)
+    if source.startswith("u{", i + 1):
+        j = i + 3
+        while j < n and source[j].isascii() and source[j].isalnum():
+            j += 1
+        if j >= n or source[j] != "}":
+            raise MathSourceError("math source has a malformed \\u{...} escape")
+        return j + 1
+    if i + 1 < n:
+        _check_char(source[i + 1])
+    return i + 2
+
+
+def _skip_string(source: str, i: int) -> int:
+    """Past the string opening at ``i`` (a backslash escapes, as in Typst)."""
+    n = len(source)
+    j = i + 1
+    escaped = False
+    while j < n:
+        ch = source[j]
+        _check_char(ch)
+        if ch == '"' and not escaped:
+            return j + 1
+        escaped = ch == "\\" and not escaped
+        j += 1
+    raise MathSourceError("math source has an unclosed string")
+
+
+def _check_word(source: str, i: int) -> int:
+    """Check the word at ``i`` (and its fields); the index after it."""
+    n = len(source)
+    j = i
+    while j < n and _is_word(source[j]):
+        j += 1
+    word = source[i:j]
+    k = 0
+    while k < len(word) and _is_numeric(word[k]):
+        k += 1  # Typst reads a number first; letters after it start a new token
+    name = word[k:]
+    if len(name) < 2:
+        return j  # a number, a letter, or both: text
+    segments = [name]
+    while (
+        j + 1 < n
+        and source[j] == "."
+        and _is_word(source[j + 1])
+        and not _is_numeric(source[j + 1])
+    ):
+        end = j + 1
+        while end < n and _is_word(source[end]):
+            end += 1
+        segments.append(source[j + 1 : end])
+        j = end
+    _check_name(segments, named=j < n and source[j] == ":")
+    return j
+
+
+def _check_name(segments: list[str], *, named: bool) -> None:
+    for segment in segments:
+        if segment in DENIED_NAMES:
+            raise MathSourceError(f"math source may not use {segment!r}: it reaches outside math")
+    base = segments[0]
+    if len(segments) > 1:
+        if base not in _SYMBOLS:
+            raise MathSourceError(
+                f"math source may not take a field of {base!r} "
+                "(only a symbol's variants, as in arrow.r)"
+            )
+        for segment in segments[1:]:
+            if not (segment.isascii() and segment.isalpha()):
+                raise MathSourceError(
+                    f"math source has an unknown symbol variant {'.'.join(segments)!r}"
+                )
+        return
+    if named and base in NAMED_ARGUMENTS:
+        return
+    if base not in ALLOWED_NAMES:
+        raise MathSourceError(
+            f"math source uses {base!r}, which is not a Typst math function or symbol "
+            f'(put words in quotes: "{base}")'
+        )
 
 
 # ---------------------------------------------------------------------- colours
@@ -283,117 +516,261 @@ _VIEWBOX_RE = re.compile(
 )
 _ROOT_SIZE_RE = re.compile(rb'\s(width|height)="[^"]*"')
 
+_Key = tuple[str, float, str, bool]
+"""A render's cache key: ``(source, font_size, #hex colour, display)``."""
+
+Request = tuple[str, float, "str | None", bool]
+"""A render to make ahead: ``(source, font_size, colour or None, display)``."""
+
+
+class _Local(threading.local):
+    """Per thread: the answers :func:`prepare` pinned, and how deep in :func:`locked`."""
+
+    def __init__(self) -> None:
+        self.pins: dict[_Key, MathRender | str] = {}
+        self.locked = 0
+
+
+_LOCAL = _Local()
+
+
+class Pins:
+    """The renders one :func:`prepare` pinned to this thread; ``with`` releases them."""
+
+    def __init__(self, keys: list[_Key]) -> None:
+        self._keys = keys
+
+    def __enter__(self) -> Pins:
+        return self
+
+    def __exit__(self, *_exc: object) -> None:
+        for key in self._keys:
+            _LOCAL.pins.pop(key, None)
+        self._keys = []
+
 
 class _Renderer:
-    """The warm Typst compiler, its worker thread and the render cache."""
+    """The render cache and the child process that compiles (``mathworker.Worker``)."""
 
     def __init__(self) -> None:
         self._lock = threading.Lock()
         self._compile_lock = threading.Lock()
-        self._cache: OrderedDict[tuple[str, float, str, bool], MathRender] = OrderedDict()
-        self._errors: OrderedDict[tuple[str, float, bool], str] = OrderedDict()
-        self._compiler: Any = None
-        self._typst: Any = None
+        self._cache: OrderedDict[_Key, MathRender] = OrderedDict()
+        # (source, size, display) -> (message, refused until; None: for good)
+        self._errors: OrderedDict[tuple[str, float, bool], tuple[str, float | None]] = (
+            OrderedDict()
+        )
         self._missing = False
-        self._pool: ThreadPoolExecutor | None = None
-        self._root: tempfile.TemporaryDirectory[str] | None = None
+        self._typst_dir: str | None = None
+        self._worker: mathworker.Worker | None = None
 
     def available(self) -> bool:
-        return self._load() is not None
-
-    def _load(self) -> Any:
-        if self._compiler is not None:
-            return self._compiler
         if self._missing:
-            return None
-        with self._lock:
-            if self._compiler is not None or self._missing:
-                return self._compiler
-            try:
-                typst: Any = importlib.import_module("typst")  # the [math] extra
-            except ImportError:
-                self._missing = True
-                return None
-            # An empty folder is the project root and the package folders: a
-            # path in a source names nothing (sources cannot reach them anyway).
-            self._root = tempfile.TemporaryDirectory(prefix="apesketch-math-")
-            fonts: Any = typst.Fonts(include_system_fonts=False, include_embedded_fonts=True)
-            self._typst = typst
-            self._compiler = typst.Compiler(
-                root=self._root.name,
-                font_paths=fonts,
-                ignore_system_fonts=True,
-                package_path=self._root.name,
-                package_cache_path=self._root.name,
-            )
-            self._pool = ThreadPoolExecutor(max_workers=1, thread_name_prefix="apesketch-math")
-            return self._compiler
+            return False
+        if self._typst_dir is None:
+            with self._lock:
+                if self._typst_dir is None and not self._missing:
+                    found = _typst_dir()
+                    if found is None:
+                        self._missing = True
+                    else:
+                        self._typst_dir = found
+        return not self._missing
 
     def render(self, source: str, font_size: float, color: str, display: bool) -> MathRender:
         check_source(source)
         size = check_font_size(font_size)
         hex_color = typst_color(color)
         key = (source, size, hex_color, display)
+        pinned = _LOCAL.pins.get(key)
+        if isinstance(pinned, MathRender):
+            return pinned
+        if isinstance(pinned, str):
+            raise MathSourceError(pinned)
         with self._lock:
             hit = self._cache.get(key)
             if hit is not None:
                 self._cache.move_to_end(key)
                 return hit
-            failed = self._errors.get((source, size, display))
+            failed = self._failure((source, size, display))
         if failed is not None:
             raise MathSourceError(failed)
-        compiler = self._load()
-        if compiler is None:
+        if not self.available():
             raise MathUnavailableError(EXTRA_HINT)
+        under_lock = _LOCAL.locked > 0
+        timeout = LOCKED_RENDER_TIMEOUT if under_lock else RENDER_TIMEOUT
         try:
-            pages = self._compile(compiler, _document(source, size, hex_color, display))
+            pages = self._compile(_document(source, size, hex_color, display), timeout)
+            out = _measured(source, size, hex_color, display, pages)
         except _TransientError as exc:
             raise MathSourceError(str(exc)) from None
+        except _TimedOut as exc:
+            if not under_lock:  # the short limit is the caller's, not the source's fault
+                self._remember((source, size, display), str(exc), TIMEOUT_MEMORY)
+            raise MathSourceError(str(exc)) from None
         except MathSourceError as exc:
-            with self._lock:
-                self._errors[(source, size, display)] = str(exc)
-                while len(self._errors) > CACHE_SIZE:
-                    self._errors.popitem(last=False)
+            self._remember((source, size, display), str(exc), None)
             raise
-        out = _measured(source, size, hex_color, display, pages)
         with self._lock:
             self._cache[key] = out
             while len(self._cache) > CACHE_SIZE:
                 self._cache.popitem(last=False)
         return out
 
-    def _compile(self, compiler: Any, document: bytes) -> list[bytes]:
-        pool = self._pool
-        assert pool is not None
-        if not self._compile_lock.acquire(timeout=RENDER_TIMEOUT):
-            raise _TransientError("the math renderer is busy; try again")
-        released = False
-        try:
-            future = pool.submit(compiler.compile, input=document, format="svg")
+    def prepare(self, requests: list[Request]) -> Pins:
+        """Render ``requests`` now and pin each answer to this thread (see :func:`prepare`)."""
+        distinct: dict[_Key, None] = {}
+        for source, size, color, display in requests:
+            if not isinstance(source, str):
+                continue
             try:
-                result = future.result(timeout=RENDER_TIMEOUT)
-            except FutureTimeout:
-                # Typst cannot be stopped from here: the lock stays held until
-                # the abandoned compile ends, so the next render waits for it.
-                future.add_done_callback(lambda _f: self._compile_lock.release())
-                released = True
-                raise _TransientError(
-                    f"math source took longer than {RENDER_TIMEOUT:g} s to render"
+                checked = check_font_size(size)
+            except MathSourceError:
+                continue  # the op refuses its own size
+            distinct[(source, checked, typst_color(color or DEFAULT_COLOR), bool(display))] = None
+        sources = {key[0] for key in distinct}
+        if len(sources) > MAX_OP_MATH_SOURCES:
+            raise MathSourceError(
+                f"an op or batch may carry at most {MAX_OP_MATH_SOURCES} distinct math "
+                f"sources ({len(sources)} here); send it in parts"
+            )
+        chars = sum(len(source) for source in sources)
+        if chars > MAX_OP_MATH_CHARS:
+            raise MathSourceError(
+                f"an op or batch may carry at most {MAX_OP_MATH_CHARS} characters of math "
+                f"({chars} here); send it in parts"
+            )
+        if not distinct or _LOCAL.locked > 0 or not self.available():
+            return Pins([])  # nothing to make, too late to make it, or refused UNAVAILABLE
+        added: list[_Key] = []
+        started = time.monotonic()
+        try:
+            for key in distinct:
+                if key in _LOCAL.pins:
+                    continue
+                if time.monotonic() - started > MATH_OP_BUDGET:
+                    raise MathSourceError(
+                        f"the math in this op or batch took more than {MATH_OP_BUDGET:g} s "
+                        "to render; send it in parts"
+                    )
+                try:
+                    answer: MathRender | str = self.render(*key)
+                except MathSourceError as exc:
+                    answer = str(exc)
+                _LOCAL.pins[key] = answer
+                added.append(key)
+        except BaseException:
+            Pins(added).__exit__(None, None, None)
+            raise
+        return Pins(added)
+
+    def close(self) -> None:
+        """Stop the child process (tests; the host's ends with it)."""
+        with self._compile_lock:
+            worker, self._worker = self._worker, None
+            if worker is not None:
+                worker.close()
+
+    def _failure(self, key: tuple[str, float, bool]) -> str | None:
+        """The remembered refusal of ``key``, if it still stands. Call under ``_lock``."""
+        found = self._errors.get(key)
+        if found is None:
+            return None
+        message, until = found
+        if until is not None and time.monotonic() >= until:
+            del self._errors[key]
+            return None
+        return message
+
+    def _remember(self, key: tuple[str, float, bool], message: str, ttl: float | None) -> None:
+        with self._lock:
+            self._errors[key] = (message, None if ttl is None else time.monotonic() + ttl)
+            self._errors.move_to_end(key)
+            while len(self._errors) > CACHE_SIZE:
+                self._errors.popitem(last=False)
+
+    def _compile(self, document: bytes, timeout: float) -> list[bytes]:
+        under_lock = _LOCAL.locked > 0
+        # A compile in progress ends (or is killed) within RENDER_TIMEOUT.
+        wait = LOCKED_RENDER_TIMEOUT if under_lock else RENDER_TIMEOUT + 1.0
+        if not self._compile_lock.acquire(timeout=wait):
+            raise _TransientError("the math renderer is busy; try again")
+        try:
+            worker = self._worker
+            if worker is None:
+                assert self._typst_dir is not None
+                worker = mathworker.Worker(
+                    self._typst_dir,
+                    memory=WORKER_MEMORY,
+                    max_page_bytes=MAX_SVG_BYTES,
+                    start_timeout=WORKER_START_TIMEOUT,
+                )
+                self._worker = worker
+            try:
+                result = worker.compile(
+                    document,
+                    timeout,
+                    start_timeout=min(WORKER_START_TIMEOUT, 5.0) if under_lock else None,
+                )
+            except mathworker.CompileError as exc:
+                raise MathSourceError(_compiler_message(exc, worker.root)) from None
+            except mathworker.WorkerTimeout:
+                raise _TimedOut(f"math source took longer than {timeout:g} s to render") from None
+            except mathworker.WorkerTooBig:
+                raise MathSourceError(
+                    f"math renders to more than {MAX_SVG_BYTES} bytes of SVG"
                 ) from None
-            except self._typst.TypstError as exc:
-                raise MathSourceError(_compiler_message(exc)) from None
+            except mathworker.WorkerCrashed as exc:
+                limit = "memory" if exc.memory else "memory or stack"
+                raise MathSourceError(
+                    f"math source stopped the renderer (it ran past the {limit} limit)"
+                ) from None
+            except mathworker.WorkerError as exc:
+                raise _TransientError(f"{exc}; try again") from None
         finally:
-            if not released:
-                self._compile_lock.release()
-        if not isinstance(result, list) or len(result) != 2:  # pyright: ignore[reportUnknownArgumentType]
+            self._compile_lock.release()
+        if len(result) != 2:
             raise MathSourceError("math source must be one equation")
-        return [bytes(page) for page in result]  # pyright: ignore[reportUnknownVariableType, reportUnknownArgumentType]
+        return result
 
 
-def _compiler_message(exc: Exception) -> str:
-    message = str(getattr(exc, "message", "") or exc).strip()
-    raw_hints: list[Any] = list(getattr(exc, "hints", None) or [])
-    hints = [str(h) for h in raw_hints]
+def _typst_dir() -> str | None:
+    """The folder ``typst`` imports from (the child's only import path), or ``None``."""
+    try:
+        spec = importlib.util.find_spec("typst")
+    except (ImportError, ValueError):
+        return None
+    if spec is None:
+        return None
+    locations = list(spec.submodule_search_locations or [])
+    if locations:
+        return os.path.dirname(os.path.abspath(locations[0]))
+    if spec.origin:
+        return os.path.dirname(os.path.abspath(spec.origin))
+    return None
+
+
+_PATH_RES: Final = (
+    re.compile(r"\\\\\?\\[^\s()\"'`]+"),  # \\?\C:\...
+    re.compile(r"\\\\[^\s()\"'`\\]+\\[^\s()\"'`]*"),  # \\server\share\...
+    re.compile(r"\b[A-Za-z]:[\\/][^\s()\"'`]*"),  # C:\... or C:/...
+    re.compile(r"(?<![\w.])/(?:[^\s/()\"'`]+/)+[^\s()\"'`]*"),  # /a/b/...
+)
+
+
+def scrub_paths(text: str, root: str | None = None) -> str:
+    """``text`` with every host path in it replaced by ``<path>``."""
+    if root:
+        for form in {root, root.replace("\\", "/"), "\\\\?\\" + root}:
+            text = text.replace(form, "<path>")
+    for pattern in _PATH_RES:
+        text = pattern.sub("<path>", text)
+    return text
+
+
+def _compiler_message(exc: mathworker.CompileError, root: str | None) -> str:
+    message = scrub_paths(exc.message.strip() or "Typst refused it", root)
+    hints = [scrub_paths(str(hint), root) for hint in exc.hints]
     text = f"math source does not compile: {message}"
     if hints:
         text += " (hint: " + "; ".join(hints) + ")"
@@ -494,7 +871,51 @@ def require(source: str) -> None:
     check_source(source)
     if not available():
         raise MathUnavailableError(EXTRA_HINT)
-    render(source, 20.0)
+    render(source, REQUIRE_SIZE)
+
+
+def prepare(requests: Iterable[Request]) -> Pins:
+    """Make the renders ``requests`` name now, before the caller takes a lock.
+
+    Each answer, the render or the refusal's message, is pinned to this thread
+    until the returned :class:`Pins` is released (``with``), so the op that
+    asks for it under the lock reads it back without compiling. Refuses
+    (:class:`MathSourceError`) more than ``MAX_OP_MATH_SOURCES`` distinct
+    sources, more than ``MAX_OP_MATH_CHARS`` characters of them, or more than
+    ``MATH_OP_BUDGET`` seconds of compiling. Already under :func:`locked`, or
+    without the extra, it renders nothing.
+    """
+    return _RENDERER.prepare(list(requests))
+
+
+@contextlib.contextmanager
+def locked() -> Iterator[None]:
+    """Mark this thread as holding the Document lock: a render it was not given compiles short."""
+    _LOCAL.locked += 1
+    try:
+        yield
+    finally:
+        _LOCAL.locked -= 1
+
+
+def _math_runs(value: object, depth: int = 0) -> list[tuple[str, Mapping[str, object]]]:
+    """Every inline-math run (``{"text", "math": true}``) in wire data, with the run itself."""
+    found: list[tuple[str, Mapping[str, object]]] = []
+    if depth > 8:
+        return found
+    if isinstance(value, Mapping):
+        entry: Mapping[str, object] = value  # pyright: ignore[reportUnknownVariableType]
+        if entry.get("math") is True and isinstance(entry.get("text"), str):
+            found.append((str(entry["text"]), entry))
+        for item in entry.values():
+            if isinstance(item, (Mapping, list, tuple)):
+                found.extend(_math_runs(cast(object, item), depth + 1))
+    elif isinstance(value, (list, tuple)):
+        items: list[object] = list(value)  # pyright: ignore[reportUnknownArgumentType]
+        if items and isinstance(items[0], (Mapping, list, tuple)):
+            for item in items:
+                found.extend(_math_runs(item, depth + 1))
+    return found
 
 
 def run_sources(value: object, depth: int = 0) -> list[str]:
@@ -503,22 +924,82 @@ def run_sources(value: object, depth: int = 0) -> list[str]:
     Walks dicts and lists of dicts (an op's ``blocks``, a connector's label),
     nothing else: a list of points is skipped at its first element.
     """
-    found: list[str] = []
-    if depth > 8:
-        return found
-    if isinstance(value, Mapping):
-        entry: Mapping[str, object] = value  # pyright: ignore[reportUnknownVariableType]
-        if entry.get("math") is True and isinstance(entry.get("text"), str):
-            found.append(str(entry["text"]))
-        for item in entry.values():
-            if isinstance(item, (Mapping, list, tuple)):
-                found.extend(run_sources(cast(object, item), depth + 1))
-    elif isinstance(value, (list, tuple)):
-        items: list[object] = list(value)  # pyright: ignore[reportUnknownArgumentType]
-        if items and isinstance(items[0], (Mapping, list, tuple)):
-            for item in items:
-                found.extend(run_sources(item, depth + 1))
-    return found
+    return [source for source, _run in _math_runs(value, depth)]
+
+
+def _number(value: object) -> float | None:
+    if isinstance(value, bool) or not isinstance(value, (int, float)):
+        return None
+    return float(value)
+
+
+def _text(value: object) -> str | None:
+    return value if isinstance(value, str) and value.strip() else None
+
+
+def op_requests(op: object, equation: Callable[[str, str], object] | None = None) -> list[Request]:
+    """The renders applying ``op`` (an op, or its wire dict) will ask for, to :func:`prepare`.
+
+    Every inline-math run at :data:`REQUIRE_SIZE` (what :func:`require_op`
+    checks) and at the size and colour its layout will most likely use; an
+    equation op's check and its display render. ``equation(page_id,
+    equation_id)`` looks up the equation a ``set_equation_source`` changes
+    (read without a lock: a guess is only a cache warm). Pen ops ask nothing.
+    """
+    if isinstance(op, Mapping):
+        data: Mapping[str, object] = op  # pyright: ignore[reportUnknownVariableType]
+    else:
+        footprint: object = getattr(type(op), "footprint", None)
+        fields: object = getattr(op, "__dataclass_fields__", None)
+        if getattr(footprint, "pen", False) or not isinstance(fields, Mapping):
+            return []
+        names = [str(name) for name in cast("Mapping[object, object]", fields)]
+        data = {name: getattr(op, name, None) for name in names}
+        data = {**data, "op": getattr(type(op), "kind", None)}
+    out: list[Request] = []
+    box_size = _number(data.get("font_size"))
+    box_color = _text(data.get("color"))
+    for source, run in _math_runs(data):
+        out.append((source, REQUIRE_SIZE, None, False))
+        size = _number(run.get("font_size")) or box_size
+        if size is not None:
+            out.append((source, size, _text(run.get("color")) or box_color, False))
+    kind = data.get("op")
+    if kind in ("add_equation", "set_equation_source"):
+        out.extend(_equation_requests(data, kind == "add_equation", equation))
+    return out
+
+
+def _equation_requests(
+    data: Mapping[str, object], adding: bool, equation: Callable[[str, str], object] | None
+) -> list[Request]:
+    from apeSketch.kinds import equation as equation_kind  # kinds import mathrender lazily too
+
+    source = _text(data.get("source"))
+    size = _number(data.get("font_size"))
+    color = _text(data.get("color"))
+    if adding:
+        if source is None:
+            return []
+        return [
+            (source, REQUIRE_SIZE, None, False),
+            (source, size or equation_kind.DEFAULT_FONT_SIZE, color or DEFAULT_COLOR, True),
+        ]
+    current: object = None
+    if equation is not None and (source is None or size is None or color is None):
+        page_id = _text(data.get("page_id")) or "p0"
+        equation_id = _text(data.get("equation_id"))
+        current = equation(page_id, equation_id) if equation_id else None
+    source = source or _text(getattr(current, "source", None))
+    if source is None:
+        return []
+    out: list[Request] = [(source, REQUIRE_SIZE, None, False)]
+    if size is not None:  # a new size without a box: read (default colour) or applied
+        out.append((source, size, color or DEFAULT_COLOR, True))
+    applied = size or _number(getattr(current, "font_size", None))
+    if applied is not None:
+        out.append((source, applied, color or _text(getattr(current, "color", None)), True))
+    return out
 
 
 def require_op(op: object) -> None:
@@ -526,7 +1007,8 @@ def require_op(op: object) -> None:
 
     ``Document`` calls this for every op it applies: a run marked ``math``
     must be math only and compile, and the ``[math]`` extra must be there
-    (else ``UNAVAILABLE``). Ops with no math runs pass untouched.
+    (else ``UNAVAILABLE``). Ops with no math runs pass untouched. Under the
+    Document lock the answers come from :func:`prepare`.
     """
     fields = getattr(op, "__dataclass_fields__", None)
     if not fields:

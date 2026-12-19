@@ -17,6 +17,10 @@ does not edit this file; ``AProjects/guides/adding-an-object-kind.md``).
 ops as one revision, all or none (ADR 0016 §3, §9). A handler reaches its
 page only through ``_ensure_page``: inside a batch that is a private copy
 of the page, swapped in when every op has succeeded.
+
+Math is never compiled under the lock: both render the math their ops carry
+first (``prepare_math``, ``mathrender.prepare``) and take the lock after, so
+a slow equation holds up its own writer only.
 """
 
 from __future__ import annotations
@@ -24,7 +28,7 @@ from __future__ import annotations
 import json
 import os
 import threading
-from collections.abc import Collection, Mapping, Sequence
+from collections.abc import Collection, Iterable, Mapping, Sequence
 from dataclasses import dataclass, replace
 from pathlib import Path
 from typing import Any, cast
@@ -242,9 +246,30 @@ class Document:
         page = self.page(page_id)
         return [page.strokes[sid] for sid in page.stroke_order if sid in page.strokes]
 
+    def prepare_math(self, ops: Iterable[object]) -> mathrender.Pins:
+        """Render the math ``ops`` (ops or wire dicts) carry, now: call before taking the lock.
+
+        The answers stay pinned to this thread until the returned
+        ``mathrender.Pins`` is released (``with``), so applying the ops under
+        the lock reads them back without compiling. Refuses
+        (``mathrender.MathSourceError``) an op or batch carrying more math
+        than ``mathrender.MAX_OP_MATH_SOURCES`` / ``MAX_OP_MATH_CHARS``.
+        """
+        requests = [
+            request
+            for op in ops
+            for request in mathrender.op_requests(op, self._peek_equation)
+        ]
+        return mathrender.prepare(requests)
+
+    def _peek_equation(self, page_id: str, equation_id: str) -> object:
+        """The object ``equation_id`` on ``page_id``, read without the lock (a render guess)."""
+        page = self._pages.get(page_id)
+        return None if page is None else page.get(equation_id)
+
     def apply(self, op: Op) -> None:
         """Apply one op as one revision. Never refused as stale."""
-        with self._lock:
+        with self.prepare_math((op,)), self._lock, mathrender.locked():
             ids = op_ids(op, self._peek_page(getattr(op, "page_id", None)))
             self._dispatch(op)
             self._revision += 1
@@ -323,8 +348,15 @@ class Document:
         page never sees half a batch, a failed batch has nothing to undo, and a
         new op needs no inverse. The cost is one page copy per batch
         (``Page.copy``: every object once, the points themselves shared).
+
+        The batch's math is rendered before the lock is taken
+        (``prepare_math``); too much of it is a :class:`BatchError` too.
         """
-        with self._lock:
+        try:
+            pins = self.prepare_math(ops)
+        except mathrender.MathSourceError as exc:
+            raise BatchError(str(exc)) from exc
+        with pins, self._lock, mathrender.locked():
             if self._staged is not None:
                 raise DocumentError("a batch is already being applied")
             if isinstance(base_revision, bool) or (

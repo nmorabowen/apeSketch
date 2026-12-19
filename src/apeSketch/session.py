@@ -5,6 +5,8 @@ One writer at a time (ADR 0016 §9): ``apply``, ``apply_dict``,
 the Document change, the revision bump and the broadcast, whatever transport
 called them. Listeners therefore see revisions in order. Only in-memory work
 happens under the lock; change listeners (autosave) run after it is released.
+The math an op carries is rendered before the lock is taken
+(``Document.prepare_math``), so a slow equation never holds up other writers.
 
 Agents read two more things here (spec 0.7): ``wait_for_change`` blocks until
 the revision moves (a condition of its own, never the write lock), and the
@@ -34,6 +36,7 @@ from apeSketch.errors import (
     RenderUnavailableError,
     StaleError,
 )
+from apeSketch.mathrender import Pins
 from apeSketch.ops import Op, op_from_dict, op_to_dict
 from apeSketch.textlayout import pages_layout
 
@@ -220,7 +223,7 @@ class SketchSession:
                 continue
 
     def apply(self, op: Op, *, exclude: Listener | None = None) -> dict[str, Any]:
-        with self._lock:
+        with self.document.prepare_math((op,)), self._lock:
             self.document.apply(op)
             message = {
                 "type": "op",
@@ -247,7 +250,7 @@ class SketchSession:
         """
         if not items:
             return {"type": "ops", "rev": self.document.revision, "ops": []}
-        with self._lock:
+        with self._prepare_batch_math(items), self._lock:
             message = self._commit_batch(items, exclude=exclude)[0]
         self._notify_change()
         return {"type": "ops", "rev": message["rev"], "ops": message["ops"]}
@@ -287,7 +290,7 @@ class SketchSession:
                     "allow_foreign": sorted(allow_foreign),
                 }
             )
-        with self._lock:
+        with self._prepare_batch_math(wire), self._lock:
             if idempotency_key is not None:
                 seen = self._idempotent.get(idempotency_key)
                 if seen is not None:
@@ -359,6 +362,13 @@ class SketchSession:
             allow_foreign=allow_foreign,
             exclude=exclude,
         )
+
+    def _prepare_batch_math(self, ops: Sequence[Op | Mapping[str, Any]]) -> Pins:
+        """``Document.prepare_math`` for a batch: too much math is a :class:`BatchError`."""
+        try:
+            return self.document.prepare_math(ops)
+        except DocumentError as exc:
+            raise BatchError(str(exc)) from exc
 
     def _commit_batch(
         self,
