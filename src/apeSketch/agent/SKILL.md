@@ -4,7 +4,7 @@ description: >
   How to work on an apeSketch board as an agent, beside a person drawing on a
   tablet and other agents: through the MCP server `python -m apeSketch.agent`
   (tools session_list/open/new/save/rename, page_get, render, apply, revert,
-  find, changes_since, wait_for_change, measure, claim, release, reattach). Use
+  history, restore, find, changes_since, wait_for_change, measure, claim, release, reattach). Use
   it to read a board, place text, ink and pictures without overlap, answer the
   person, wait for their ink, undo a batch, and handle STALE, REFUSED and
   DETACHED. Not for
@@ -96,6 +96,35 @@ erase by hand what a `revert` puts back exactly.
   edited or erased makes every board reload the page, which cuts a stroke the
   person is drawing at that moment: say so first, or wait until they pause.
 - Add a `note` saying why; history shows `revert r<rev>: <note>`.
+
+## Reading the history, restoring a page
+
+`history(page?, limit?, before?)` lists the recorded revisions, newest first:
+`rev`, `author`, `note`, `time` (epoch seconds, `null` for a revision the host
+did not see made: the time is not saved), `touched` ids per page,
+`revertible` (records kept, not already rolled back) and `restorable`.
+`page` keeps the revisions that touched that page; `before` (a `rev`, the
+answer's `next_before`) pages back. A stroke drawn live is one entry.
+
+`restore(rev, page?, note?, allow_foreign?)` makes **one page** look as it did
+right after revision `rev`, as ONE new revision, by undoing every recorded
+revision after `rev` that changed that page, newest first. History is not
+rewritten, and `revert` of the restore brings it all back. `page` defaults to
+the active page; the whole board is never restored at once (the records do
+not cover adding or removing pages).
+
+- It undoes **everyone's** work on the page since `rev`, the person's ink
+  included, so it needs every object it would change that you did not create
+  in `allow_foreign` (the refusal's `error.foreign` lists them). Do it only
+  when the person asked, and tell them which `rev` and why.
+- `REFUSED` `no_records`: a revision that changed the page has lost its
+  records; `error.message` names it and the oldest `rev` the page can still be
+  restored to. `empty`: nothing changed since `rev`. `INVALID_ARGUMENT`: `rev`
+  is not in the log (live ink is one entry, the revision that ended it).
+- Like an undo that edits, a restore that is not only removal makes every board
+  reload the page and cuts a stroke in progress: say so first.
+- Prefer `revert(rev)` for "undo my last batch"; use `restore` for "put the
+  page back as it was after r12".
 
 ## Working beside people and agents
 

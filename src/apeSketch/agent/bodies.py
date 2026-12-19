@@ -166,6 +166,12 @@ class Backend(Protocol):
 
     def revert(self, body: dict[str, Any]) -> dict[str, Any]: ...
 
+    def history(
+        self, page_id: str | None, limit: int | None, before: int | None
+    ) -> dict[str, Any]: ...
+
+    def restore(self, body: dict[str, Any]) -> dict[str, Any]: ...
+
     def changes_since(self, rev: int) -> dict[str, Any]: ...
 
     def wait_for_change(self, rev: int, timeout: float) -> dict[str, Any]: ...
@@ -644,6 +650,30 @@ def _revert(backend: Backend, args: _Args) -> Envelope:
     return _ok({**result, "revision": result.get("rev")})
 
 
+def _history(backend: Backend, args: _Args) -> Envelope:
+    result = backend.history(
+        args.str_or_none("page"), args.int_("limit"), args.int_("before")
+    )
+    return _ok({**result, "revision": result.get("revision")})
+
+
+def _restore(backend: Backend, args: _Args) -> Envelope:
+    rev = args.int_("rev", required=True)
+    note = args.text("note")
+    if "\n" in note or "\r" in note:
+        raise ToolError("INVALID_ARGUMENT", "restore: note must be one line")
+    body: dict[str, Any] = {
+        "rev": rev,
+        "note": note,
+        "allow_foreign": args.str_list("allow_foreign") or [],
+    }
+    page = args.str_or_none("page")
+    if page is not None:
+        body["page"] = page
+    result = backend.restore(body)
+    return _ok({**result, "revision": result.get("rev")})
+
+
 def _changes_since(backend: Backend, args: _Args) -> Envelope:
     rev = args.int_("rev", required=True)
     assert rev is not None
@@ -818,6 +848,42 @@ TOOLS: Final[tuple[ToolSpec, ...]] = (
             ["rev"],
         ),
         _revert,
+    ),
+    ToolSpec(
+        "history",
+        "The board's revision log, newest first: rev, author, note, time (null when the "
+        "host did not see it made), the ids each touched per page, and whether it can be "
+        "reverted (revertible) or a page restored to it (restorable). page keeps the "
+        "revisions that touched that page; before (a rev, the answer's next_before) pages "
+        "back. Use it to find the rev for revert or restore.",
+        _schema(
+            {
+                "page": _PAGE,
+                "limit": {"type": "integer", "minimum": 1, "maximum": 200},
+                "before": {"type": "integer", "minimum": 1},
+            }
+        ),
+        _history,
+    ),
+    ToolSpec(
+        "restore",
+        "Make one page look as it did right after revision rev, as ONE new revision "
+        "(history is not rewritten; revert it to undo the restore). Every recorded "
+        "revision after rev that changed the page is undone, newest first: ink and edits "
+        "of the person's and other agents' included, so every object whose state changes "
+        "that you did not create must be in allow_foreign (the refusal lists them). "
+        "page defaults to the active page. REFUSED reason no_records names the revision "
+        "whose records are gone; empty: nothing to restore.",
+        _schema(
+            {
+                "rev": {"type": "integer", "minimum": 1},
+                "page": _PAGE,
+                "note": {"type": "string", "maxLength": 180},
+                "allow_foreign": {"type": "array", "items": {"type": "string"}},
+            },
+            ["rev"],
+        ),
+        _restore,
     ),
     ToolSpec(
         "find",

@@ -56,6 +56,7 @@ from apeSketch.history import (
     record_copy,
     save_records,
 )
+from apeSketch.historylog import history_page, restore_steps
 from apeSketch.ops import (
     SCHEMA_ID,
     SCHEMA_V0,
@@ -382,6 +383,23 @@ class RevertResult:
     @property
     def rev(self) -> int:
         return self.revision.rev
+
+
+def _changed_objects(live: Page, restored: Page) -> dict[str, str]:
+    """``{id: author}`` of every object whose state differs between two copies of a page.
+
+    The author is the one the object has on ``live``, else the restored one's:
+    whose work a restore changes (``z`` aside, as a rollback judges it).
+    """
+    out: dict[str, str] = {}
+    for obj in live.objects():
+        other = restored.get(obj.id)
+        if other is None or not same_state(obj, other):
+            out[obj.id] = obj.author
+    for obj in restored.objects():
+        if obj.id not in out and live.get(obj.id) is None:
+            out[obj.id] = obj.author
+    return out
 
 
 class Document:
@@ -957,6 +975,150 @@ class Document:
             )
             self._history.record(made, own_records)
             return RevertResult(revision=made, reverted=rev, ops=ops, wire=wire)
+
+    # ---- the log and restoring a page (ADR 0016 A2, spec item 16)
+
+    def history_page(
+        self, *, page_id: str | None = None, limit: int = 50, before: int | None = None
+    ) -> dict[str, Any]:
+        """The recorded revisions newest first, for ``GET /api/history`` (``history_page``)."""
+        with self._lock:
+            return history_page(
+                self._history, self._revision, page_id=page_id, limit=limit, before=before
+            )
+
+    def restore_batch(
+        self,
+        rev: int,
+        *,
+        page_id: str | None = None,
+        author: str = "",
+        note: str = "",
+        allow_foreign: Collection[str] = (),
+    ) -> RevertResult:
+        """Make a page look as it did right after revision ``rev``, as one new revision.
+
+        ``page_id`` defaults to the active page: the scope is one page, never
+        the whole board (``apeSketch.historylog`` says why). Every recorded
+        revision after ``rev`` that changed the page is undone, newest first,
+        from its records, and all of it commits as one revision with note
+        ``restore to r<rev>`` (then ``note``) and the page in ``pages``.
+        Revisions on other pages, and the log, are untouched: history is never
+        rewritten, and the restore can itself be rolled back.
+
+        Refused with :class:`RevertError`, nothing changed, when ``rev`` is not
+        in the log (``unknown``), a revision that changed the page has lost its
+        records (``no_records``, naming it), the page already looks as it did
+        (``empty``), or a record no longer fits the page (``conflict``: only a
+        change no revision recorded can cause it). An agent must name in
+        ``allow_foreign`` every object whose state changes that it did not
+        create (a :class:`BatchError`, ``foreign``); a person may restore any
+        page.
+        """
+        with self._lock:
+            if self._staged is not None:
+                raise DocumentError("a batch is already being applied")
+            pid = page_id or self._active_page_id
+            live = self._pages.get(pid)
+            if live is None:
+                raise DocumentError(f"unknown page {pid!r}")
+            note = note.strip()
+            label = f"restore to r{rev}" if not note else f"restore to r{rev}: {note}"
+            if "\n" in label or "\r" in label or len(label) > NOTE_MAX:
+                raise BatchError(f"note must be one line of at most {NOTE_MAX} characters")
+            steps = restore_steps(self._history, rev, pid, current=self._revision)
+            all_ops = tuple(op for _, ops in steps for op in ops)
+            if not all_ops:
+                raise RevertError(
+                    f"page {pid!r} has not changed since revision {rev}: nothing to restore",
+                    reason="empty",
+                    rev=rev,
+                    revision=self._revision,
+                )
+            staged: dict[str, Page] = {}
+            self._staged = staged
+            watched: list[str] = []
+            try:
+                page = self._ensure_page(pid)
+                for revision, ops in steps:
+                    unfit, _ = state_conflicts(ops, {pid: page})
+                    if unfit:
+                        raise RevertError(
+                            f"page {pid!r} cannot be restored to revision {rev}: "
+                            f"{', '.join(unfit)} no longer matches what revision "
+                            f"{revision.rev} left",
+                            reason="conflict",
+                            rev=rev,
+                            revision=self._revision,
+                            changed=unfit,
+                        )
+                    gone = [op.object_id for op in ops if isinstance(op, RemoveObject)]
+                    own = [op.object_id for op in ops if not isinstance(op, RestoreBackground)]
+                    # As a rollback: connectors bound to what goes are freed where they
+                    # were, and frames let it go.
+                    carried = [
+                        oid
+                        for oid in (*bound_to(page, gone), *structure.holders_of(page, gone))
+                        if oid not in own
+                    ]
+                    pins = structure.pin_bindings(page, only=carried)
+                    for op in ops:
+                        try:
+                            op.apply(page)
+                        except DocumentError as exc:
+                            named = () if isinstance(op, RestoreBackground) else (op.object_id,)
+                            raise RevertError(
+                                f"page {pid!r} cannot be restored to revision {rev}: {exc}",
+                                reason="conflict",
+                                rev=rev,
+                                revision=self._revision,
+                                changed=named,
+                            ) from exc
+                    structure.release_bindings(page, pins)
+                    watched.extend((*own, *carried))
+            finally:
+                self._staged = None
+
+            changed = _changed_objects(live, staged[pid])
+            if not changed and live.background == staged[pid].background:
+                raise RevertError(
+                    f"page {pid!r} already looks as it did after revision {rev}: "
+                    "the revisions since cancel out",
+                    reason="empty",
+                    rev=rev,
+                    revision=self._revision,
+                )
+            if is_agent(author):
+                allowed = frozenset(allow_foreign)
+                foreign = {
+                    oid: None
+                    for oid, owner in changed.items()
+                    if owner != author and oid not in allowed
+                }
+                if foreign:
+                    raise BatchError(
+                        f"restoring page {pid!r} to revision {rev} changes "
+                        f"{', '.join(foreign)}, which {author} did not create; "
+                        "name them in allow_foreign to restore",
+                        foreign=foreign,
+                    )
+
+            names = list(dict.fromkeys(watched))
+            own_records = _revision_records([(_before(pid, live, names), staged[pid])])
+            wire = self._wire_equivalent(all_ops, staged)
+            self._pages.update(staged)
+            self._revision += 1
+            made = Revision(
+                rev=self._revision,
+                kind="batch",
+                author=author,
+                note=label,
+                ops=len(all_ops),
+                touched=MappingProxyType({pid: tuple(names)}),
+                pages=(pid,),
+            )
+            self._history.record(made, own_records)
+            return RevertResult(revision=made, reverted=rev, ops=all_ops, wire=wire)
 
     def _wire_equivalent(
         self, ops: tuple[InverseOp, ...], staged: Mapping[str, Page]

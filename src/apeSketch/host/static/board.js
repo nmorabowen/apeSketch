@@ -30,6 +30,7 @@ import { flattenBlocksPlain } from "./kinds/text.js";
 import { blocksToFragment } from "./editordom.js";
 import { createResync } from "./resync.js";
 import { createShapeDock } from "./shapedock.js";
+import { createHistoryPanel } from "./historypanel.js";
 import { createConnectorDock } from "./connectordock.js";
 import { createConnectorTool } from "./connectortool.js";
 import {
@@ -155,6 +156,9 @@ import { createViewSuggestions } from "./viewsuggestions.js";
   let activeSessionTitle = "Untitled";
   let sessionCatalog = [];
   let sessionsDockOpen = false;
+  // Page-space boxes the history panel highlights (the objects of the revision it shows).
+  let historyBoxes = [];
+  let historyPanel = null;
 
   const view = { x: 0, y: 0, scale: 1 };
   const MIN_SCALE = 0.1;
@@ -1456,6 +1460,7 @@ import { createViewSuggestions } from "./viewsuggestions.js";
     }
     touchZ();
     undoHistory.clear();
+    if (historyPanel) historyPanel.pageChanged();
     if (msg.session) {
       activeSessionId = msg.session.id || null;
       activeSessionTitle = msg.session.title || "Untitled";
@@ -1858,6 +1863,21 @@ import { createViewSuggestions } from "./viewsuggestions.js";
       octx.fillRect(r.x, r.y - h, w, h);
       octx.fillStyle = "#ffffff";
       octx.fillText(label, r.x + 4 * px, r.y - 2 * px);
+    }
+    octx.restore();
+  }
+
+  /** The objects a revision touched, as the history panel shows it: a terracotta box each. */
+  function drawHistoryBoxes(boxes) {
+    const px = 1 / view.scale;
+    octx.save();
+    octx.lineWidth = 2 * px;
+    octx.strokeStyle = "rgba(198, 74, 26, 0.95)";
+    octx.fillStyle = "rgba(198, 74, 26, 0.10)";
+    const pad = 3 * px;
+    for (const b of boxes) {
+      octx.fillRect(b.minX - pad, b.minY - pad, b.maxX - b.minX + 2 * pad, b.maxY - b.minY + 2 * pad);
+      octx.strokeRect(b.minX - pad, b.minY - pad, b.maxX - b.minX + 2 * pad, b.maxY - b.minY + 2 * pad);
     }
     octx.restore();
   }
@@ -4931,6 +4951,7 @@ import { createViewSuggestions } from "./viewsuggestions.js";
       !shapeCreateDrag &&
       !rule &&
       !shownClaims.length &&
+      !historyBoxes.length &&
       !(connectorTool && connectorTool.showing()) &&
       !(tableTool && tableTool.showing())
     ) {
@@ -4941,6 +4962,7 @@ import { createViewSuggestions } from "./viewsuggestions.js";
     octx.scale(view.scale, view.scale);
 
     if (shownClaims.length) drawClaims(shownClaims);
+    if (historyBoxes.length) drawHistoryBoxes(historyBoxes);
 
     if (textCreateDrag) {
       const rect = normalizeCreateRect(
@@ -7296,6 +7318,40 @@ import { createViewSuggestions } from "./viewsuggestions.js";
     }
     location.href = "/pair";
   };
+
+  // The history panel (historypanel.js): lazy, nothing runs until it is opened.
+  const dockHistory = document.getElementById("dock-history");
+  const btnHistory = document.getElementById("btn-history");
+  historyPanel =
+    dockHistory && btnHistory
+      ? createHistoryPanel({
+          root: dockHistory,
+          me: author,
+          getPageId: () => (documentState && documentState.active_page_id) || "p0",
+          request: async (method, path, body) => {
+            const res = await fetch(path, {
+              method,
+              headers: authHeaders(body ? { "Content-Type": "application/json" } : {}),
+              body: body ? JSON.stringify(body) : undefined,
+            });
+            return { status: res.status, body: await res.json().catch(() => null) };
+          },
+          boundsOf: (id) => {
+            const page = getPage();
+            const kind = page ? Kinds.kindOf(page, id) : null;
+            const obj = kind ? Kinds.objectsOf(page, kind)[id] : null;
+            return obj ? kind.bounds(obj) : null;
+          },
+          onHighlight: (boxes) => {
+            historyBoxes = boxes;
+            scheduleOverlay();
+          },
+          onOpenChange: (open) => btnHistory.classList.toggle("active", open),
+        })
+      : null;
+  if (historyPanel) {
+    btnHistory.onclick = () => historyPanel.toggle();
+  }
 
   document.getElementById("btn-image").onclick = () => {
     if (fileImageInput) fileImageInput.click();

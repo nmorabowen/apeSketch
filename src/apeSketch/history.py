@@ -35,6 +35,7 @@ from __future__ import annotations
 
 import json
 import logging
+import time
 from collections import deque
 from collections.abc import Iterable, Mapping, Sequence
 from dataclasses import dataclass, field
@@ -535,6 +536,9 @@ class History:
         # records of the newest of them. Both keyed by revision, in order.
         self._recorded: dict[int, Revision] = {}
         self._records: dict[int, RevisionRecords] = {}
+        # When each recorded revision of this run was made (epoch seconds). Memory
+        # only: a save does not keep it, so a loaded revision has no time.
+        self._times: dict[int, float] = {}
         self._records_limit = max(0, records_limit)
 
     @property
@@ -551,6 +555,7 @@ class History:
             oldest = next(iter(self._recorded))
             del self._recorded[oldest]
             self._records.pop(oldest, None)
+            self._times.pop(oldest, None)
         while len(self._records) > self._records_limit:
             del self._records[next(iter(self._records))]
 
@@ -573,6 +578,14 @@ class History:
     def records_of(self, rev: int) -> RevisionRecords | None:
         """The before and after records of revision ``rev``; ``None`` when there are none."""
         return self._records.get(rev)
+
+    def time_of(self, rev: int) -> float | None:
+        """When recorded revision ``rev`` was made, in epoch seconds, if this run made it."""
+        return self._times.get(rev)
+
+    def undone(self) -> set[int]:
+        """The revisions rolled back and not brought back since (``Document.revert_batch``)."""
+        return self._undone()
 
     def reverted_by(self, rev: int) -> int | None:
         """The newest revision that rolled ``rev`` back, if any."""
@@ -682,6 +695,7 @@ class History:
         if records is not None:
             self._recorded[revision.rev] = revision
             self._records[revision.rev] = records
+            self._times[revision.rev] = time.time()
             self._trim_records()
         for page_id, ids in revision.touched.items():
             index = self._object_rev.setdefault(page_id, {})
