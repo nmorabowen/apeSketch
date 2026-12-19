@@ -56,7 +56,9 @@
         "insert_column",
         "delete_column",
         "set_column",
-        "set_table_style"
+        "set_table_style",
+        "add_view_suggestion",
+        "dismiss_view_suggestion"
       ]
     }
   },
@@ -109,7 +111,9 @@
     { "$ref": "#/$defs/insert_column" },
     { "$ref": "#/$defs/delete_column" },
     { "$ref": "#/$defs/set_column" },
-    { "$ref": "#/$defs/set_table_style" }
+    { "$ref": "#/$defs/set_table_style" },
+    { "$ref": "#/$defs/add_view_suggestion" },
+    { "$ref": "#/$defs/dismiss_view_suggestion" }
   ],
   "$defs": {
     "object_id": {
@@ -1058,6 +1062,41 @@
         { "op": "set_equation_source", "equation_id": "eq-flex", "source": "V_u <= phi V_n", "page_id": "p0" },
         { "op": "set_equation_source", "equation_id": "eq-flex", "x": 100, "y": 60, "width": 280, "height": 52, "page_id": "p0" }
       ]
+    },
+    "add_view_suggestion": {
+      "description": "Suggest a region of the page to look at (x, y, width, height in page units) with a short label saying why. The board shows a small chip; nothing moves anyone's camera: the person clicks it, or an entry in the suggestion list, and their own view goes there. created (epoch seconds) is stamped by the host when absent.",
+      "type": "object",
+      "properties": {
+        "op": { "const": "add_view_suggestion" },
+        "suggestion_id": { "$ref": "#/$defs/object_id" },
+        "x": { "type": "number" },
+        "y": { "type": "number" },
+        "width": { "$ref": "#/$defs/positive" },
+        "height": { "$ref": "#/$defs/positive" },
+        "label": { "type": "string", "maxLength": 200 },
+        "created": { "type": "number" },
+        "author": { "$ref": "#/$defs/author" },
+        "layer": { "$ref": "#/$defs/layer" },
+        "page_id": { "$ref": "#/$defs/page_id" }
+      },
+      "required": ["op", "suggestion_id", "x", "y", "width", "height"],
+      "additionalProperties": false,
+      "examples": [
+        { "op": "add_view_suggestion", "suggestion_id": "vs-1", "x": 400, "y": 120, "width": 600, "height": 380, "label": "Check the joint detail here", "author": "agent:mcp#1", "page_id": "p0" }
+      ]
+    },
+    "dismiss_view_suggestion": {
+      "description": "Hide a view suggestion for everyone. dismissed false shows it again (the undo). Refused on a locked suggestion.",
+      "type": "object",
+      "properties": {
+        "op": { "const": "dismiss_view_suggestion" },
+        "suggestion_id": { "$ref": "#/$defs/object_id" },
+        "dismissed": { "type": "boolean", "default": true },
+        "page_id": { "$ref": "#/$defs/page_id" }
+      },
+      "required": ["op", "suggestion_id"],
+      "additionalProperties": false,
+      "examples": [{ "op": "dismiss_view_suggestion", "suggestion_id": "vs-1", "page_id": "p0" }]
     },
     "add_connector": {
       "description": "Place a connector on top of the z-order: a line between start and end, each bound to an object (it follows the object's box) or free. route straight or elbow; heads none, arrow, triangle, dot or bar; dash as strokes. An optional label (label, or rich label_blocks that win over it) wraps at label_width and sits centred on the route's midpoint on a knock-out of the page background. The routed points and the label box are in the snapshot layout, never stored.",

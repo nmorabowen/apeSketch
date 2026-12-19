@@ -15,11 +15,13 @@ from apeSketch.ops import (
     AddStroke,
     AddTable,
     AddText,
+    AddViewSuggestion,
     AppendPoints,
     BeginStroke,
     ClearPage,
     DeleteColumn,
     DeleteRow,
+    DismissViewSuggestion,
     EndStroke,
     Erase,
     EraseConnector,
@@ -166,6 +168,10 @@ SAMPLES: list[Op] = [
     SetTableStyle(table_id="tb1", border_color="#123456", border_width=2.0, cell_padding=6.0,
                   font_size=18.0, text_color="#222", header_fill=None, header_rows=2),
     SetTableStyle(table_id="tb1", header_rows=0),
+    AddViewSuggestion(suggestion_id="vs1", x=1.0, y=2.0, width=300.0, height=200.0,
+                      label="here", created=5.0),
+    DismissViewSuggestion(suggestion_id="vs1"),
+    DismissViewSuggestion(suggestion_id="vs1", dismissed=False),
 ]
 
 

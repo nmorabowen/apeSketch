@@ -37,6 +37,7 @@ from apeSketch.kinds._render import SvgOut
 from apeSketch.kinds.equation import EquationObject
 from apeSketch.kinds.frame import FrameObject
 from apeSketch.kinds.table import TableColumn, TableObject, TableRow, parse_cell
+from apeSketch.kinds.viewsuggestion import ViewSuggestionObject
 from apeSketch.ops._base import REGISTRY, Footprint
 from apeSketch.schema import DOCUMENT_SCHEMA, load_schema
 from apeSketch.textlayout import page_layout
@@ -122,6 +123,17 @@ SAMPLES: dict[str, PageObject] = {
         valign="top",
         auto_grow=False,
         author="agent:test#1",
+    ),
+    "view_suggestion": ViewSuggestionObject(
+        suggestion_id="vs-1",
+        x=100.0,
+        y=50.0,
+        width=400.0,
+        height=250.0,
+        label="check the joint",
+        author="agent:test#1",
+        created=1700000000.0,
+        dismissed=True,
     ),
     "equation": EquationObject(
         equation_id="eq-1",
@@ -249,6 +261,10 @@ def test_boxes_and_svg_come_from_the_kind(name: str) -> None:
     if spec.svg is not None:
         spec.svg(obj, out)
     svg = page_to_svg(page)
+    if spec.svg is None:  # working chrome, not drawing: never in an export (spec 19)
+        assert spec.pdf is None and drawn_bbox(obj) is None
+        assert obj.id not in svg
+        return
     assert "".join(out.parts) and all(part in svg for part in out.parts)
 
 

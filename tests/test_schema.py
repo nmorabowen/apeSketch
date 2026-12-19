@@ -237,7 +237,8 @@ def _legacy_v1_ops(doc: Document) -> list[dict[str, Any]]:
     return [
         example
         for example in _adding_examples()
-        if example["op"] != "add_equation"  # no 0.1/0.2 log holds one (spec 11)
+        # no 0.1/0.2 log holds an equation (spec 11) or a view suggestion (spec 19, stamped)
+        if example["op"] not in ("add_equation", "add_view_suggestion")
     ]
 
 

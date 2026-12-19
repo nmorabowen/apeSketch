@@ -59,6 +59,7 @@ from apeSketch.ops.text import (
     SetTextStyle,
     TransformText,
 )
+from apeSketch.ops.viewsuggestion import AddViewSuggestion, DismissViewSuggestion
 
 SCHEMA_ID = "apeSketch.document.v1"
 """Schema ``Document.to_dict`` writes. ``Document.from_dict`` also reads v0."""
@@ -119,9 +120,13 @@ Op = (
     | DeleteColumn
     | SetColumn
     | SetTableStyle
+    | AddViewSuggestion
+    | DismissViewSuggestion
 )
 
 __all__ = [
+    "AddViewSuggestion",
+    "DismissViewSuggestion",
     "AddEquation",
     "SetEquationSource",
     "OP_NAMES",

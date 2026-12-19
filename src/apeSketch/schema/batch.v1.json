@@ -162,6 +162,13 @@
         },
         {
           "properties": {
+            "op": { "const": "add_view_suggestion" },
+            "suggestion_id": { "const": "" }
+          },
+          "required": ["suggestion_id"]
+        },
+        {
+          "properties": {
             "op": { "const": "add_table" },
             "table_id": { "const": "" }
           },

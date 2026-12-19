@@ -227,6 +227,21 @@ On objects of any kind (`ids`):
   unless `children: true`). An object is in one frame at most; to move a
   frame with its contents use `move`. A collapsed frame hides its children.
 
+### Suggesting a view
+
+To point a person at part of the page, send `add_view_suggestion`
+(`suggestion_id`, `x`, `y`, `width`, `height` = the region in page units,
+`label` = a short reason, at most 200 characters; the host stamps `created`)
+in a normal `apply` batch. It is an object: `page_get` and `find` list it
+(`kind: "view_suggestion"`, with `region`, `label`, `dismissed`), so you can see
+what you or another agent already suggested before adding one. **It never moves
+anyone's view**: the board shows a small chip at the region and an entry in a
+"Suggested views" list, and a person's own view goes there only when they click
+it. Do not suggest the same region twice; keep labels to the reason ("check the
+joint detail"), not instructions. `dismiss_view_suggestion` (`suggestion_id`)
+hides it for everyone (`dismissed: false` shows it again); `erase` removes it.
+A suggestion is working chrome: it is not in SVG, PNG or PDF exports.
+
 ### Math (Typst)
 
 Math is **Typst math**, the text between the dollars of `$ ... $` (not LaTeX),

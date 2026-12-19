@@ -18,6 +18,7 @@ from apeSketch.history import History, make_revision
 from apeSketch.kinds.equation import EquationObject
 from apeSketch.kinds.frame import FrameObject
 from apeSketch.kinds.table import TableObject
+from apeSketch.kinds.viewsuggestion import ViewSuggestionObject
 from apeSketch.ops import (
     AddImage,
     AddStroke,
@@ -87,6 +88,11 @@ def _board() -> Document:
             "header_rows": 1, "author": "human",
         })
     )
+    # And a view suggestion (spec 19), the same way.
+    doc.page().add(
+        ViewSuggestionObject(suggestion_id="vs-a", x=50, y=60, width=300, height=200,
+                             label="look here", author=A, created=1.0)
+    )
     return doc
 
 
@@ -153,6 +159,9 @@ EVERY_OP: list[dict[str, Any]] = [
                                                                 "side": "left"}},
     {"op": "set_connector_style", "connector_id": "c-a", "route": "elbow", "head_start": "dot"},
     {"op": "erase_connector", "connector_id": "c-a"},
+    {"op": "add_view_suggestion", "suggestion_id": "n-vs", "x": 5, "y": 6, "width": 100,
+     "height": 80, "label": "see this", "created": 5.0},
+    {"op": "dismiss_view_suggestion", "suggestion_id": "vs-a"},
     {"op": "add_table", "table_id": "n-tb", "columns": 2, "rows": [["a", "b"], ["c"]]},
     {"op": "set_cell", "table_id": "tb-a", "row_id": "r2", "col_id": "c1", "content": "changed"},
     {"op": "insert_row", "table_id": "tb-a", "row_id": "n-r", "before": "r2",
@@ -206,6 +215,7 @@ def test_every_op_declares_what_it_touches() -> None:
         "add_equation": "equation_id",
         "add_connector": "connector_id",
         "add_table": "table_id",
+        "add_view_suggestion": "suggestion_id",
     }
     # A new row or column gets its id the same way but is no page object (Footprint.assigns).
     assert {kind: fp.assigns for kind, fp in by_kind.items() if fp.assigns} == {
@@ -445,7 +455,8 @@ def test_page_copy_is_independent_for_every_kind() -> None:
     twin.background = "#000000"
     assert json.dumps(page.to_dict()) == before
     assert {obj.kind for obj in page.objects()} == {
-        "stroke", "image", "text", "shape", "frame", "equation", "connector", "table"
+        "stroke", "image", "text", "shape", "frame", "equation", "connector", "table",
+        "view_suggestion",
     }
 
 

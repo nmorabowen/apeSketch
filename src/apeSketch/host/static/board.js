@@ -42,6 +42,7 @@ import {
 import { midpoint as routeMidpoint } from "./kinds/routing.js";
 import { cellAt as tableCellAt, resetLayouts as resetTableLayouts } from "./kinds/table.js";
 import { createTableTool, tidyBlocks as tidyCellBlocks } from "./tabletool.js";
+import { createViewSuggestions } from "./viewsuggestions.js";
 
 (() => {
   const canvas = document.getElementById("board");
@@ -162,6 +163,7 @@ import { createTableTool, tidyBlocks as tidyCellBlocks } from "./tabletool.js";
 
   /** @type {"pen"|"erase-stroke"|"erase-partial"|"text"|"select"|"rule"} */
   let tool = "pen";
+  let viewSuggestions = null; // view suggestions: the list and the person's own camera move
   let toolBeforeEraserTip = "pen";
   let eraserTipActive = false;
 
@@ -5442,6 +5444,7 @@ import { createTableTool, tidyBlocks as tidyCellBlocks } from "./tabletool.js";
     }
 
     updateZoomLabel();
+    if (viewSuggestions) viewSuggestions.refresh();
     Perf.counters.redraws += 1;
     Perf.mark("redraw_ms", performance.now() - t0);
     if (!Perf.hud) {
@@ -5563,7 +5566,27 @@ import { createTableTool, tidyBlocks as tidyCellBlocks } from "./tabletool.js";
     get textFontsReady() {
       return textFontsReady;
     },
+    /** The camera's zoom: a kind that keeps one screen size at any zoom (view suggestions). */
+    get viewScale() {
+      return view.scale;
+    },
   };
+
+  viewSuggestions = createViewSuggestions({
+    view,
+    canvas,
+    getPage: () => currentPage(),
+    getPageId: () => (documentState && documentState.active_page_id) || "p0",
+    getTool: () => tool,
+    clampScale: (s) => clampScale(s),
+    sendOp: (op) => sendOp(op),
+    invalidate() {
+      invalidateInk();
+      invalidateGrid();
+    },
+    scheduleRedraw: () => scheduleRedraw(),
+    setStatus: (msg) => setStatus(msg),
+  });
 
   /**
    * The local mirror of the Document's ops (schema v1: one z_order per page).

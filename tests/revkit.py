@@ -106,6 +106,16 @@ def board() -> Document:
                 "end": {"object_id": "sh2", "side": "left", "anchor": 0.5},
             },
             table(),
+            {
+                "op": "add_view_suggestion",
+                "suggestion_id": "vs1",
+                "x": 10,
+                "y": 500,
+                "width": 300,
+                "height": 200,
+                "label": "look here",
+                "created": 1.0,
+            },
             {"op": "group", "group_id": "g1", "ids": ["s2", "s3"]},
         ],
         author=HUMAN,
@@ -248,6 +258,20 @@ SCENARIOS: dict[str, list[dict[str, Any]]] = {
         {"op": "set_cell", "table_id": "tb", "row_id": "r1", "col_id": "c1", "content": "L"},
         {"op": "set_column", "table_id": "tb", "col_id": "c1", "width": 77},
     ],
+    "add_view_suggestion": [
+        {
+            "op": "add_view_suggestion",
+            "suggestion_id": "n-vs",
+            "x": 20,
+            "y": 30,
+            "width": 400,
+            "height": 300,
+            "label": "check the joint",
+            "created": 100.0,
+        }
+    ],
+    "dismiss_view_suggestion": [{"op": "dismiss_view_suggestion", "suggestion_id": "vs1"}],
+    "erase_view_suggestion": [{"op": "erase", "ids": ["vs1"]}],
     "set_background": [{"op": "set_background", "color": "#1f2a24"}],
     "clear_page": [{"op": "clear_page"}],
     "a_mixed_batch": [

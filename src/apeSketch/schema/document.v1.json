@@ -57,7 +57,8 @@
         "frames": { "type": "object", "additionalProperties": { "$ref": "#/$defs/frame" } },
         "equations": { "type": "object", "additionalProperties": { "$ref": "#/$defs/equation" } },
         "connectors": { "type": "object", "additionalProperties": { "$ref": "#/$defs/connector" } },
-        "tables": { "type": "object", "additionalProperties": { "$ref": "#/$defs/table" } }
+        "tables": { "type": "object", "additionalProperties": { "$ref": "#/$defs/table" } },
+        "view_suggestions": { "type": "object", "additionalProperties": { "$ref": "#/$defs/view_suggestion" } }
       },
       "required": ["page_id", "width", "height", "background", "z_order", "strokes", "images", "texts"],
       "additionalProperties": false
@@ -68,7 +69,7 @@
       "type": "object",
       "properties": {
         "id": { "$ref": "#/$defs/object_id" },
-        "kind": { "enum": ["stroke", "image", "text", "shape", "frame", "equation", "connector", "table"] },
+        "kind": { "enum": ["stroke", "image", "text", "shape", "frame", "equation", "connector", "table", "view_suggestion"] },
         "author": { "type": "string" },
         "layer": { "type": "string" },
         "locked": { "type": "boolean" },
@@ -272,6 +273,23 @@
       "required": ["equation_id", "source", "x", "y", "width", "height", "font_size", "color"],
       "unevaluatedProperties": false
     },
+    "view_suggestion": {
+      "description": "A region of the page offered to the person to look at (spec 19). Not drawing: it is never exported. dismissed hides it for everyone. No camera is stored anywhere: the board moves its own view when the person clicks it.",
+      "allOf": [{ "$ref": "#/$defs/envelope" }],
+      "properties": {
+        "kind": { "const": "view_suggestion" },
+        "suggestion_id": { "$ref": "#/$defs/object_id" },
+        "x": { "type": "number" },
+        "y": { "type": "number" },
+        "width": { "$ref": "#/$defs/positive" },
+        "height": { "$ref": "#/$defs/positive" },
+        "label": { "type": "string", "maxLength": 200 },
+        "created": { "type": "number" },
+        "dismissed": { "type": "boolean" }
+      },
+      "required": ["suggestion_id", "x", "y", "width", "height", "label", "created", "dismissed"],
+      "unevaluatedProperties": false
+    },
     "connector_end": {
       "description": "Bound to an object ({object_id, side, anchor}: the end follows the object's box) or free ({x, y}).",
       "oneOf": [
@@ -421,7 +439,8 @@
         { "$ref": "#/$defs/frame" },
         { "$ref": "#/$defs/equation" },
         { "$ref": "#/$defs/connector" },
-        { "$ref": "#/$defs/table" }
+        { "$ref": "#/$defs/table" },
+        { "$ref": "#/$defs/view_suggestion" }
       ]
     },
     "object_record": {

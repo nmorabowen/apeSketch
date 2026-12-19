@@ -56,6 +56,7 @@ from apeSketch.kinds.text import (
     flatten_blocks,
     parse_blocks,
 )
+from apeSketch.kinds.viewsuggestion import ViewSuggestionObject
 
 __all__ = [
     "OBJECT_KINDS",
@@ -222,6 +223,10 @@ class Page:
     @property
     def tables(self) -> dict[str, TableObject]:
         return self.of_kind(TableObject)
+
+    @property
+    def view_suggestions(self) -> dict[str, ViewSuggestionObject]:
+        return self.of_kind(ViewSuggestionObject)
 
     # ---- queries
 
