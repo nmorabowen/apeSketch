@@ -20,7 +20,7 @@ from typing import Any, ClassVar, Protocol, TypeVar, cast
 
 from apeSketch import limits
 from apeSketch.errors import BatchError, DocumentError
-from apeSketch.kinds import kind_specs
+from apeSketch.kinds import kind_specs, spec_of
 from apeSketch.types import InkPoint, Page
 
 
@@ -138,9 +138,10 @@ class OpIds:
     """The ids one op touches: its class's :class:`Footprint` read off the op.
 
     ``dependents`` are objects the op changes as a consequence, not by name: a
-    connector whose bound object it erases (``Footprint.erases``). They are
-    journaled and make a batch stale like targets, but the lock and
-    ``allow_foreign`` judge only the targets.
+    connector whose bound object it erases, the children an erased frame lets
+    go (``Footprint.erases``, :func:`let_go`). They are journaled and make a
+    batch stale like targets, but the lock and ``allow_foreign`` judge only
+    the targets.
     """
 
     page_id: str
@@ -271,6 +272,25 @@ def bound_to(page: Page, ids: Collection[str]) -> list[str]:
     return out
 
 
+def let_go(page: Page, ids: Collection[str]) -> list[str]:
+    """What the objects among ``ids`` hold that is not in ``ids`` (``KindSpec.children``).
+
+    Erasing a frame alone leaves its children on the page and lets them go:
+    their own state is as it was, but they are in no frame any more. They are
+    the op's ``dependents`` too, so the journal says the erase concerned them
+    (a rollback of it is refused once one of them changed, ``History.touched_after``).
+    """
+    gone = set(ids)
+    out: dict[str, None] = {}
+    for obj_id in ids:
+        obj = page.get(obj_id)
+        hook = spec_of(obj).children if obj is not None else None
+        if hook is None:
+            continue
+        out.update(dict.fromkeys(child for child in hook(obj) if child not in gone))
+    return list(out)
+
+
 def op_ids(op: object, page: Page | None = None) -> OpIds:
     """The ids ``op`` (a registered op instance) creates, reads or writes.
 
@@ -295,9 +315,8 @@ def op_ids(op: object, page: Page | None = None) -> OpIds:
             erased = erased_ids(op, page)
         except DocumentError:
             erased = ()  # the op itself will refuse when it applies
-        dependents = tuple(
-            oid for oid in bound_to(page, erased) if oid not in targets and oid != created
-        )
+        found = dict.fromkeys((*bound_to(page, erased), *let_go(page, erased)))
+        dependents = tuple(oid for oid in found if oid not in targets and oid != created)
     return OpIds(
         page_id=page_id,
         created=created,

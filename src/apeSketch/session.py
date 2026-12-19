@@ -659,6 +659,21 @@ class SketchSession:
         out["session_id"] = self.session_id
         return out
 
+    def purge_history(self) -> dict[str, Any]:
+        """Forget the board's history for good (``Document.purge_history``); the board stays.
+
+        For a person only: the host refuses an agent (``POST /api/history/purge``).
+        Boards hear ``history_purged`` and drop their own undo history, which
+        holds the same erased objects. The caller saves at once, so the file
+        loses them too.
+        """
+        with self._lock:
+            gone = self.document.purge_history()
+            revision = self.document.revision
+            self._broadcast({"type": "history_purged", "rev": revision})
+        self._notify_change()
+        return {"purged": gone, "revision": revision, "session_id": self.session_id}
+
     # ---- claims (display only; ADR 0016 §9)
 
     def claim(

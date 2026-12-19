@@ -148,6 +148,29 @@
 .dock-history .hist-status.error {
   color: var(--danger);
 }
+.dock-history .hist-purge {
+  align-self: flex-start;
+  height: 26px;
+  padding: 0 8px;
+  border: 0;
+  border-radius: 6px;
+  background: transparent;
+  color: var(--muted);
+  cursor: pointer;
+  font: inherit;
+  font-size: 11px;
+}
+.dock-history .hist-purge:hover:not(:disabled) {
+  color: var(--danger);
+}
+.dock-history .hist-purge.armed {
+  color: var(--danger);
+  outline: 1px solid var(--danger);
+}
+.dock-history .hist-purge:disabled {
+  opacity: 0.45;
+  cursor: default;
+}
 .dock-history .hist-more {
   width: 100%;
 }

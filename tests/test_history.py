@@ -594,6 +594,19 @@ def test_the_panel_asks_twice_before_it_restores_or_undoes(panel: dict[str, Any]
 
 
 @needs_node
+def test_the_panel_asks_twice_before_it_forgets_the_history(panel: dict[str, Any]) -> None:
+    purge = panel["purge"]
+    assert purge["armed"] == [True, False]
+    assert purge["posts"] == [
+        {"method": "POST", "url": "/api/history/purge", "body": {"confirm": True}}
+    ]
+    assert purge["message"].startswith("history forgotten (2 revisions)") and not purge["error"]
+    assert purge["entries"] == 0 and purge["selected"] is None and purge["stillArmed"] is None
+    refused = panel["purgeRefused"]
+    assert refused["error"] and "only a person" in refused["message"] and refused["entries"] == 1
+
+
+@needs_node
 def test_the_panel_polls_cheaply_and_drops_stale_answers(panel: dict[str, Any]) -> None:
     assert panel["pollClosed"] is False and panel["poll"]["closedCalls"] == 0
     assert panel["poll"] == {

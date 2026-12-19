@@ -176,10 +176,8 @@ def free_actor(client: str, authors: Iterable[str]) -> str:
 
 
 def _authors(document: Document) -> list[str]:
-    names = [record.author for record in document.changes_since(0).revisions]
-    for page in document.pages():
-        names.extend(obj.author for obj in page.objects())
-    return names
+    """Every author the board knows, its recorded log included (``Document.authors``)."""
+    return sorted(document.authors())
 
 
 def document_error(exc: DocumentError) -> ToolError:

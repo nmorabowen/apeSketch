@@ -300,10 +300,17 @@ def _inside(box: BBox, p: Point) -> bool:
 
 
 def image_scales(page: Any) -> dict[str, ScaleObject]:
-    """The scale of each image that has one (the lowest, should one have two)."""
+    """The scale of each image that has one (the lowest, should one have two).
+
+    A scale whose ``image_id`` names no image now (it is gone, or the id is
+    another kind of object's since) measures nothing, as on the board
+    (``scale.js`` ``boundImage``).
+    """
     out: dict[str, ScaleObject] = {}
     for scale in _scales(page).values():
-        if scale.image_id is None or page.get(scale.image_id) is None:
+        if scale.image_id is None:
+            continue
+        if getattr(page.get(scale.image_id), "kind", None) != "image":
             continue
         held = out.get(scale.image_id)
         if held is None or scale.z < held.z:

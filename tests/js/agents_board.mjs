@@ -92,6 +92,21 @@ const rev = (n, author, extra = {}) => ({
     limited: panel.recentAgentBatches(journal, 1).map((r) => r.rev),
     empty: panel.recentAgentBatches([]).length,
   };
+  // A chain of rollbacks on one batch: r5, r6 undoes r5, r7 undoes r6, r8 undoes r7.
+  const r5 = rev(5, "agent:a#1");
+  const back = (n, reverts) => rev(n, "nico", { reverts, note: `revert r${reverts}` });
+  const chain = (...more) => panel.recentAgentBatches([r5, ...more]).map((r) => [r.rev, r.target, r.backBy]);
+  const live = panel.recentAgentBatches([r5, back(6, 5), back(7, 6)])[0];
+  out.chain = {
+    plain: chain(),
+    gone: chain(back(6, 5)),
+    back: chain(back(6, 5), back(7, 6)),
+    gone_again: chain(back(6, 5), back(7, 6), back(8, 7)),
+    back_again: chain(back(6, 5), back(7, 6), back(8, 7), back(9, 8)),
+    title: panel.undoTitle(live),
+    title_plain: panel.undoTitle(rows[0]),
+    done: panel.undoneText(live),
+  };
   out.ago = [panel.agoText(2000), panel.agoText(30000), panel.agoText(5 * 60000), panel.agoText(3 * 3600000), panel.agoText(-1), panel.agoText(NaN)];
 }
 
@@ -192,6 +207,48 @@ globalThis.document = { createElement: fakeElement };
   await new Promise((r) => setTimeout(r, 5));
   out.panel.failed = note.textContent;
   out.panel.still_rows = list.children.length;
+}
+
+// A batch that was undone and brought back: Undo rolls back the rollback that
+// brought it back, which is what the host accepts (it refuses r5 as "reverted").
+{
+  const list = fakeElement("div");
+  const note = fakeElement("div");
+  const statuses = [];
+  const asked = [];
+  let journal = [
+    rev(5, "agent:a#1"),
+    rev(6, "nico", { reverts: 5, note: "revert r5" }),
+    rev(7, "nico", { reverts: 6, note: "revert r6" }),
+  ];
+  let answer = { status: 200, body: { rev: 8 } };
+  const p = panel.createAgentPanel({
+    list,
+    note,
+    fetchRevisions: async () => journal,
+    revert: async (r) => {
+      asked.push(r);
+      if (answer.status === 200) journal = [...journal, rev(journal.length + 5, "nico", { reverts: r })];
+      return answer;
+    },
+    labelOf: (id) => `object ${id}`,
+    selectIds: () => 0,
+    status: (t) => statuses.push(t),
+  });
+  p.setOpen(true);
+  await new Promise((r) => setTimeout(r, 5));
+  const [meta, button] = list.children[0].children;
+  out.chained = { when: meta.children[1].textContent, title: button.title };
+  answer = { status: 409, body: { error: "revert_refused", reason: "conflict", changed: ["o5"], pages: [] } };
+  button.listeners.click();
+  await new Promise((r) => setTimeout(r, 5));
+  out.chained.refused = note.textContent;
+  answer = { status: 200, body: { rev: 8 } };
+  list.children[0].children[1].listeners.click();
+  await new Promise((r) => setTimeout(r, 5));
+  out.chained.asked = asked.slice();
+  out.chained.status = statuses[statuses.length - 1];
+  out.chained.rows_after = p.rows.map((r) => r.rev);
 }
 
 console.log(JSON.stringify(out));

@@ -26,7 +26,7 @@ from __future__ import annotations
 
 import logging
 from collections import Counter
-from collections.abc import Callable, Collection, Mapping
+from collections.abc import Callable, Collection, Mapping, Sequence
 from dataclasses import dataclass, field
 from typing import Any, TypeVar, cast
 
@@ -180,9 +180,11 @@ class Page:
     erased: dict[str, dict[str, object]] = field(
         default_factory=dict[str, dict[str, object]], compare=False, repr=False
     )
-    # How many times the draw order was permuted (``restack`` with another
-    # order). A revision's record reads it to know whether anything changed
-    # place (``Document``); kept in memory only: never saved, not compared.
+    # How many times the draw order may have been permuted: ``restack`` with
+    # another order, ``shift``, and an id this page erased coming back (it may
+    # land at another depth). A revision's record reads it to know whether
+    # anything changed place (``Document``); kept in memory only: never saved,
+    # not compared.
     shuffles: int = field(default=0, compare=False, repr=False)
 
     def __post_init__(self) -> None:
@@ -370,7 +372,10 @@ class Page:
     def _store(self, obj: PageObject) -> None:
         spec = spec_of(obj)
         self.by_kind[spec.name][obj.id] = obj
-        self.erased.pop(obj.id, None)
+        if self.erased.pop(obj.id, None) is not None:
+            # Erased and back, perhaps at another depth (a rollback, or an erase and
+            # an add in one batch): the revision's records must look at the order.
+            self.shuffles += 1
         if spec.attach is not None:
             spec.attach(obj, self)
 
@@ -386,6 +391,30 @@ class Page:
         self._store(obj)
         self.z_order.insert(index, obj.id)
         self._settle_z(index)
+
+    def place_all(self, objs: Sequence[PageObject]) -> None:
+        """Put ``objs`` on top of the stack, in order, as they are but for ``z`` (a restore).
+
+        ``place`` for many at once: the page is read once, not once per object,
+        so bringing back a few thousand erased objects stays quick. Refuses,
+        before changing anything, an id already on the page or used by a group.
+        """
+        names = {obj.id for obj in objs}
+        groups = {
+            obj.group_id for held in self.by_kind.values() for obj in held.values()
+        }
+        for name in names:
+            if self.kind_of(name) is not None or name in groups:
+                self._refuse_known_id(name)
+        if len(names) != len(objs):
+            raise DocumentError(f"the same id twice on page {self.page_id!r}")
+        top = self.top_z()
+        z = -1 if top is None else top
+        for obj in objs:
+            z += 1
+            obj.z = z
+            self._store(obj)
+            self.z_order.append(obj.id)
 
     def swap(self, obj: PageObject) -> None:
         """Replace the object whose id is ``obj.id`` with ``obj``, where it is in the stack."""

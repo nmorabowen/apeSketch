@@ -39,9 +39,31 @@ device's undo history alone.
 
 :func:`inverse_ops` builds the list and :func:`state_conflicts` says which of
 them no longer fit the page; ``Document.revert_batch`` adds the journal's
-answer (``History.touched_after``) and applies them. Restoring an older
-revision as a new one (spec item 16) is the same list, one revision at a time,
-newest first.
+answer (``History.touched_after``, ``History.pages_after``) and applies them.
+Restoring a page to an older revision (spec item 16) is the net of those lists,
+one object at a time (``apeSketch.historylog``).
+
+**References.** An object refers to others: a frame holds its children, a
+connector's or a dimension's end is bound to an object, a dimension names a
+scale, a scale is bound to an image, an object is in a group. An erase lets
+those go as it happens (the frame forgets the child, the end is freed where it
+was). A rollback cannot: the object it brings back was not on the page when
+its child was erased or taken into another frame, or when the shape its end
+was bound to went. So a rollback **never brings back a reference that no
+longer holds**; it refuses, as a conflict, naming what the reference is to
+(:func:`reference_conflicts`). The rule is the same for every kind:
+
+- a frame comes back only while each child it held is on the page, in no
+  other frame, and (the journal's answer) unchanged since the frame let it go;
+- a connector, a dimension or a scale comes back only while what it was
+  bound to is on the page and can still take it (a scale needs an image that
+  has no other scale, a dimension's ``scale_id`` a scale);
+- an object comes back into its group only while the group's id is not an
+  object's.
+
+Rolling the later revision back first (newest first) clears each of them. An
+answer's ``answer_of`` is not such a reference: it may name a question that
+is not on the page (``kinds/question.py``).
 """
 
 from __future__ import annotations
@@ -59,7 +81,11 @@ from apeSketch.history import (
     RevisionRecords,
     record_copy,
 )
-from apeSketch.kinds import PageObject, spec_of
+from apeSketch.kinds import PageObject, kind_specs, spec_of
+from apeSketch.kinds import connector as ck
+from apeSketch.kinds import dimension as dk
+from apeSketch.kinds.image import ImageObject
+from apeSketch.kinds.scale import ScaleObject
 from apeSketch.ops._base import PART_SEP
 from apeSketch.ops.page import SetBackground
 from apeSketch.ops.structure import Erase
@@ -170,6 +196,10 @@ class RestoreParts:
         obj = page.get(self.object_id)
         if obj is None:
             raise DocumentError(f"unknown object {self.object_id!r} on page {page.page_id!r}")
+        self.apply_to(obj)
+
+    def apply_to(self, obj: PageObject) -> None:
+        """Put the parts back in ``obj`` (the object on the page, or a copy to try it on)."""
         hook = spec_of(obj).restore_parts
         if hook is None or type(obj) is not type(self.source):
             raise DocumentError(f"{obj.kind} {self.object_id!r} cannot be rolled back in part")
@@ -520,3 +550,144 @@ def page_conflicts(
             left = going.get(op.page_id, set())
             changed.update(dict.fromkeys(oid for oid in page.z_order if oid not in left))
     return tuple(changed), tuple(whole)
+
+
+# ---------------------------------------------------------------- references
+
+
+class _After:
+    """One page as a rollback would leave it, read without applying anything."""
+
+    def __init__(self, page: Page | None) -> None:
+        self.page = page
+        self.gone: set[str] = set()
+        self.back: dict[str, PageObject] = {}
+
+    def get(self, obj_id: str) -> PageObject | None:
+        found = self.back.get(obj_id)
+        if found is not None:
+            return found
+        if self.page is None or obj_id in self.gone:
+            return None
+        return self.page.get(obj_id)
+
+    def objects(self, hook: str) -> list[PageObject]:
+        """Every object whose kind has the ``KindSpec`` hook ``hook`` (``children``)."""
+        out: list[PageObject] = [
+            obj for obj in self.back.values() if getattr(spec_of(obj), hook) is not None
+        ]
+        if self.page is None:
+            return out
+        for spec in kind_specs():
+            if getattr(spec, hook) is None:
+                continue
+            for obj_id, obj in self.page.by_kind[spec.name].items():
+                if obj_id not in self.gone and obj_id not in self.back:
+                    out.append(obj)
+        return out
+
+
+def _children(obj: PageObject) -> tuple[str, ...]:
+    hook = spec_of(obj).children
+    return hook(obj) if hook is not None else ()
+
+
+def _reaches(after: _After, start: str, target: str) -> bool:
+    """Whether ``start`` holds ``target`` through frames, at any depth."""
+    todo, seen = [start], {start}
+    while todo:
+        obj = after.get(todo.pop())
+        for child in _children(obj) if obj is not None else ():
+            if child == target:
+                return True
+            if child not in seen:
+                seen.add(child)
+                todo.append(child)
+    return False
+
+
+def _cannot_bind(state: PageObject, bound: str, target: PageObject, after: _After) -> str | None:
+    """Why ``state`` cannot be bound to ``target`` (the rules of the ops that bind), or ``None``."""
+    if isinstance(state, ck.ConnectorObject):
+        return ck.bindable(target)
+    if isinstance(state, dk.DimensionObject):
+        if state.scale_id == bound and not isinstance(target, ScaleObject):
+            return "a dimension names a scale"
+        if any(end.object_id == bound for _, end in state.ends()):
+            return dk.bindable(target)
+        return None
+    if isinstance(state, ScaleObject):
+        if not isinstance(target, ImageObject):
+            return "a scale binds to an image"
+        for other in after.objects("binds"):
+            if (
+                isinstance(other, ScaleObject)
+                and other.id != state.id
+                and other.image_id == bound
+            ):
+                return f"scale {other.id!r} is its scale now"
+    return None
+
+
+def reference_conflicts(
+    ops: Sequence[InverseOp], pages: Mapping[str, Page]
+) -> dict[str, str]:
+    """``{id: why}``: what the objects ``ops`` bring back refer to that no longer holds.
+
+    Read from the pages as they are and from the ops alone (nothing is
+    applied): the page each restored object would land on is the page now,
+    less what the ops take away, with the objects they bring back in the
+    state they bring. The id named is the one referred to (the child, the
+    bound object, the group), which is what stands in the way; ``why`` is a
+    clause for the refusal. Empty when every reference holds (the module
+    docstring has the rule).
+    """
+    views: dict[str, _After] = {}
+    for op in ops:
+        if isinstance(op, (RemoveObject, RestoreObject)):
+            after = views.get(op.page_id)
+            if after is None:
+                after = views[op.page_id] = _After(pages.get(op.page_id))
+            if isinstance(op, RemoveObject):
+                after.gone.add(op.object_id)
+            else:
+                after.back[op.object_id] = op.state
+    out: dict[str, str] = {}
+    for after in views.values():
+        holder_of: dict[str, list[str]] | None = None
+        for obj_id, state in after.back.items():
+            label = f"{state.kind} {obj_id!r}"
+            spec = spec_of(state)
+            group = state.group_id
+            if group is not None and after.get(group) is not None:
+                out.setdefault(group, f"{label} was in group {group!r}, which is an object now")
+            for child in _children(state):
+                why = ""
+                if after.get(child) is None:
+                    why = "is no longer on the page"
+                else:
+                    if holder_of is None:
+                        holder_of = {}
+                        for holder in after.objects("children"):
+                            for held in _children(holder):
+                                holder_of.setdefault(held, []).append(holder.id)
+                    others = [name for name in holder_of.get(child, ()) if name != obj_id]
+                    if others:
+                        why = f"is in {others[0]!r} now"
+                    elif child == obj_id or _reaches(after, child, obj_id):
+                        why = "holds it now"
+                if why:
+                    out.setdefault(child, f"{label} held {child!r}, which {why}")
+            if spec.binds is None:
+                continue
+            for bound in spec.binds(state):
+                target = after.get(bound)
+                if target is None:
+                    out.setdefault(
+                        bound, f"{label} was bound to {bound!r}, which is no longer on the page"
+                    )
+                    continue
+                why = _cannot_bind(state, bound, target, after)
+                if why is not None:
+                    out.setdefault(bound, f"{label} was bound to {target.kind} {bound!r}: {why}")
+    return out

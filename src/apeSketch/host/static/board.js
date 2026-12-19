@@ -6379,6 +6379,15 @@ import { createViewSuggestions } from "./viewsuggestions.js";
         setPresence(msg.cursors);
         return;
       }
+      // The host forgot its history (a person asked, here or on another board):
+      // this device's undo steps hold the same erased objects, so they go too.
+      if (msg.type === "history_purged") {
+        undoHistory.clear();
+        if (historyPanel) historyPanel.purged();
+        agentPanel.heard({});
+        setStatus(`room ${pair.room} · live · history forgotten (undo history cleared)`);
+        return;
+      }
       // A rollback that puts objects back (ADR 0016 A2): applied in place, like a
       // batch. No snapshot, so a stroke or edit in progress and this device's undo
       // history stay as they are (rollback.js).

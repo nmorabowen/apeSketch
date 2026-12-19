@@ -959,11 +959,11 @@ def test_history_reads_a_part_through_what_holds_it_and_what_it_holds() -> None:
 # ---------------------------------------------------------------- several writers
 
 
-def _race(first: list[dict[str, Any]], second: list[dict[str, Any]]) -> tuple[
-    Document, StaleError | None
-]:
+def _race(
+    first: list[dict[str, Any]], second: list[dict[str, Any]], *setup: dict[str, Any]
+) -> tuple[Document, StaleError | None]:
     """Two batches read at one revision; the second lands after the first. Its refusal, if any."""
-    doc = _doc()
+    doc = _doc(*setup)
     base = doc.revision
     doc.apply_batch(first, base_revision=base, author=A)
     try:
@@ -1126,11 +1126,14 @@ def test_column_settings_and_table_style_are_parts_of_their_own() -> None:
         {"op": "move", "ids": ["tb"], "dx": 5, "dy": 5},
         {"op": "erase", "ids": ["tb"]},
         {"op": "set_lock", "ids": ["tb"], "locked": True},
-        {"op": "reorder", "ids": ["tb"], "to": "back"},
+        {"op": "reorder", "ids": ["tb"], "to": "front"},
     ],
     ids=lambda op: op["op"],
 )
 def test_an_op_on_the_whole_table_and_an_op_inside_it_one_is_stale(whole: dict[str, Any]) -> None:
+    # Something above the table, so bringing it to the front changes the page.
+    above = {"op": "add_text", "text_id": "above", "content": "x", "x": 0, "y": 300,
+             "width": 200, "height": 40}  # fmt: skip
     for inside in (
         _cell("r2", "c1", "x"),
         INSERT_BEFORE_R2,
@@ -1138,11 +1141,20 @@ def test_an_op_on_the_whole_table_and_an_op_inside_it_one_is_stale(whole: dict[s
         {"op": "set_column", "table_id": "tb", "col_id": "c1", "width": 60},
         {"op": "set_table_style", "table_id": "tb", "font_size": 20},
     ):
-        _doc_a, stale = _race([inside], [whole])
+        _doc_a, stale = _race([inside], [whole], above)
         assert stale is not None and stale.changed == ("tb",), inside["op"]
-        _doc_b, stale = _race([whole], [inside])
+        _doc_b, stale = _race([whole], [inside], above)
         assert stale is not None, inside["op"]
         assert all(obj_id == "tb" or obj_id.startswith("tb/") for obj_id in stale.changed)
+
+
+def test_an_op_that_changes_nothing_makes_nothing_stale() -> None:
+    # The table is alone on the page: sending it to the back leaves the page as it was,
+    # so the revision touched nothing and a batch read before it still stands.
+    nothing = {"op": "reorder", "ids": ["tb"], "to": "back"}
+    _doc_a, stale = _race([nothing], [_cell("r2", "c1", "x")])
+    assert stale is None
+    assert _grid(_doc_a)[1][0] == "x"
 
 
 def test_a_cleared_page_makes_a_cell_edit_stale_and_the_other_way_round() -> None:

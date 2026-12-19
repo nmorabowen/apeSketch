@@ -722,7 +722,8 @@ def test_empty_ids_get_the_actor_tag_and_a_number() -> None:
     doc = _board()
     result = doc.apply_batch(
         [_text(), _stroke("mine"), _stroke(), {"op": "begin_stroke", "stroke_id": ""},
-         {"op": "add_image", "image_id": "", "asset_id": "a", "width": 1, "height": 1}],
+         {"op": "add_image", "image_id": "", "asset_id": "a", "width": 1, "height": 1},
+         {"op": "end_stroke", "stroke_id": "$3"}],  # an agent ends the strokes it begins
         author="agent:bot#2",
     )
     assert result.ids == {0: "agent-bot-2-1", 2: "agent-bot-2-2", 3: "agent-bot-2-3",

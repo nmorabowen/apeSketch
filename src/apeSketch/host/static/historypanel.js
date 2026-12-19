@@ -3,7 +3,10 @@
  * newest first, with who made each revision, its note and when; click one to
  * see (highlighted on the page) which objects it touched; "Restore to here"
  * makes the page look as it did after it, as ONE new revision, and "Undo this
- * one" rolls that revision back (ADR 0016 A2, spec item 16).
+ * one" rolls that revision back (ADR 0016 A2, spec item 16). "Forget history"
+ * purges the log for good (`POST /api/history/purge`): the records keep what
+ * was erased from the board, and the saved file carries them, so a person can
+ * drop them; the host refuses an agent that asks.
  *
  * It owns no document state and sends no ops: restores and rollbacks are
  * requests to the host (`POST /api/history/restore`, `POST /api/revert`), and
@@ -89,7 +92,7 @@ export function createHistoryModel({ request, getPageId, me, onChange = () => {}
     busy: false,
     pageOnly: true,
     selected: null,
-    armed: null, // {kind: "restore" | "undo", rev}
+    armed: null, // {kind: "restore" | "undo" | "purge", rev}
     message: "",
     error: false,
     token: 0, // a stale answer (the page or filter changed since) is dropped
@@ -234,6 +237,14 @@ export function createHistoryModel({ request, getPageId, me, onChange = () => {}
         `rolled r${rev} back (new revision r${a.rev})`
       );
     },
+
+    /** Forget the whole history, here and in the saved file. It cannot be undone. */
+    purge() {
+      state.selected = null;
+      return post("/api/history/purge", { confirm: true }, (a) =>
+        `history forgotten (${a.purged} revision${a.purged === 1 ? "" : "s"}); the board is as it was`
+      );
+    },
   };
   return model;
 }
@@ -283,7 +294,12 @@ export function createHistoryPanel({
   const detail = el("div", "hist-detail");
   const status = el("div", "hist-status");
   status.setAttribute("aria-live", "polite");
-  root.replaceChildren(head, list, more, detail, status);
+  const purge = el("button", "hist-purge", "Forget history…");
+  purge.type = "button";
+  purge.title =
+    "Forget every revision for good, here and in the saved file. The board stays as it is; " +
+    "what was erased from it can no longer be brought back, and nothing before now can be undone.";
+  root.replaceChildren(head, list, more, detail, status, purge);
 
   let lastBoxesKey = "";
 
@@ -315,6 +331,10 @@ export function createHistoryPanel({
     renderDetail();
     status.textContent = s.busy ? "working…" : s.message;
     status.classList.toggle("error", s.error);
+    const purging = model.isArmed("purge", 0);
+    purge.textContent = purging ? "Confirm: forget it all, for good" : "Forget history…";
+    purge.classList.toggle("armed", purging);
+    purge.disabled = s.busy || (!s.entries.length && !purging);
     const boxes = [];
     for (const id of model.highlightIds()) {
       const box = boundsOf(id);
@@ -370,7 +390,9 @@ export function createHistoryPanel({
       ? `Roll r${entry.rev} back as a new revision`
       : entry.rolled_back
         ? "Already rolled back"
-        : "No records kept for this revision";
+        : entry.records
+          ? "Something it changed was changed again since (or it changed nothing)"
+          : "No records kept for this revision";
     undo.onclick = () => act("undo", entry.rev);
     buttons.append(restore, undo);
     detail.append(buttons);
@@ -385,6 +407,7 @@ export function createHistoryPanel({
     }
     clearTimeout(armTimer);
     if (kind === "restore") model.restore(rev);
+    else if (kind === "purge") model.purge();
     else model.undo(rev);
   }
 
@@ -396,6 +419,7 @@ export function createHistoryPanel({
   refresh.onclick = () => model.load();
   more.onclick = () => model.load({ append: true });
   close.onclick = () => panel.setOpen(false);
+  purge.onclick = () => act("purge", 0);
 
   const panel = {
     model,
@@ -414,6 +438,10 @@ export function createHistoryPanel({
     },
     toggle() {
       return panel.setOpen(!model.state.open);
+    },
+    /** The host forgot its history (this board or another asked): read the empty log. */
+    purged() {
+      if (model.state.open) model.load();
     },
     /** The page on screen changed: reread, and drop the highlight. */
     pageChanged() {
