@@ -6,6 +6,10 @@
  * before the op. Undo sends those inverses as ordinary ops; redo sends the
  * inverses of the undo ops. Nothing here touches the Document directly, and
  * the history never leaves this device.
+ *
+ * The inverses of each kind's ops live with the kind (kinds/<kind>.js,
+ * `undo`); this file keeps the page ops (clear_page, set_background) and the
+ * stacks.
  */
 (function (global) {
   "use strict";
@@ -13,81 +17,43 @@
   const LIMIT = 200;
   const DEFAULT_BACKGROUND = "#f4f0e6";
 
-  function clone(value) {
-    return value == null ? value : JSON.parse(JSON.stringify(value));
+  // The kind registry (static/kinds/index.js). This classic script loads
+  // before the modules, so board.js hands it over with useKinds(); the global
+  // the registry sets is the fallback.
+  let kindRegistry = null;
+
+  function useKinds(registry) {
+    kindRegistry = registry;
   }
 
-  function pointList(p) {
-    if (Array.isArray(p)) return [p[0], p[1], p[2] ?? 0, p[3] ?? 0.5];
-    return [p.x, p.y, p.t ?? 0, p.pressure ?? 0.5];
+  function kinds() {
+    const registry = kindRegistry || global.ApeSketchKinds;
+    if (!registry) throw new Error("history.js: no kind registry (load kinds/index.js first)");
+    return registry;
   }
 
-  // ---------------------------------------------------------------- snapshots
+  // ---------------------------------------------------------------- page ops
 
-  function strokeSnapshot(stroke, pageId) {
-    const style = stroke.style || {};
-    const op = {
-      op: "add_stroke",
-      stroke_id: stroke.stroke_id,
-      page_id: pageId,
-      points: (stroke.points || []).map(pointList),
-      author: stroke.author || "",
-      style: {
-        color: style.color || "#111111",
-        width: style.width != null ? style.width : 2,
-        kind: style.kind || "pen",
-        tip: style.tip || "round",
-      },
-    };
-    if (stroke.layer) op.layer = stroke.layer;
-    return op;
-  }
-
-  function imageSnapshot(image, pageId) {
-    const ops = [
-      {
-        op: "add_image",
-        image_id: image.image_id,
-        asset_id: image.asset_id,
-        page_id: pageId,
-        x: image.x,
-        y: image.y,
-        width: image.width,
-        height: image.height,
-        author: image.author || "",
-        layer: image.layer || "images",
-      },
-    ];
-    if (image.locked) {
-      ops.push({ op: "set_image_lock", image_id: image.image_id, locked: true, page_id: pageId });
+  /** Ops that put back everything on `page`, bottom first. */
+  function pageSnapshot(page, pageId) {
+    const registry = kinds();
+    const out = [];
+    if (Array.isArray(page.z_order)) {
+      // v1 pages keep one stacking order for every kind (ADR 0016 decision 2):
+      // re-adding in that order restores it, since each add lands on top.
+      for (const id of page.z_order) {
+        const kind = registry.kindOf(page, id);
+        if (kind) out.push(...kind.undo.snapshot(page[kind.collection][id], pageId));
+      }
+      return out;
     }
-    return ops;
-  }
-
-  function textSnapshot(text, pageId) {
-    const ops = [
-      {
-        op: "add_text",
-        text_id: text.text_id,
-        page_id: pageId,
-        content: text.content || "",
-        blocks: clone(text.blocks),
-        x: text.x,
-        y: text.y,
-        width: text.width,
-        height: text.height,
-        font_size: text.font_size,
-        color: text.color,
-        bold: !!text.bold,
-        italic: !!text.italic,
-        author: text.author || "",
-        layer: text.layer || "text",
-      },
-    ];
-    if (text.locked) {
-      ops.push({ op: "set_text_lock", text_id: text.text_id, locked: true, page_id: pageId });
+    for (const kind of registry.KINDS) {
+      const objs = page[kind.collection] || {};
+      for (const id of page[kind.legacyOrderKey] || Object.keys(objs)) {
+        if (objs[id]) out.push(...kind.undo.snapshot(objs[id], pageId));
+      }
     }
-    return ops;
+    return out;
   }
 
   // ---------------------------------------------------------------- inverses
@@ -95,145 +61,17 @@
   /** Ops that undo `op`, built from `page` as it is before `op` applies. */
   function invert(op, page) {
     const pageId = op.page_id || "p0";
-    const strokes = (page && page.strokes) || {};
-    const images = (page && page.images) || {};
-    const texts = (page && page.texts) || {};
+    const before = page || {};
     switch (op.op) {
-      case "begin_stroke":
-      case "add_stroke":
-        return [{ op: "erase_stroke", stroke_id: op.stroke_id, page_id: pageId }];
-      case "append_points":
-      case "end_stroke":
-        return [];
-      case "erase_stroke": {
-        const s = strokes[op.stroke_id];
-        return s ? [strokeSnapshot(s, pageId)] : [];
-      }
-      case "replace_stroke_points": {
-        const s = strokes[op.stroke_id];
-        if (!s) return [];
-        if (!op.points || op.points.length === 0) return [strokeSnapshot(s, pageId)];
-        return [{
-          op: "replace_stroke_points",
-          stroke_id: op.stroke_id,
-          page_id: pageId,
-          points: (s.points || []).map(pointList),
-        }];
-      }
-      case "move_strokes": {
-        const ids = (op.stroke_ids || []).filter((id) => strokes[id]);
-        if (!ids.length) return [];
-        return [{ op: "move_strokes", stroke_ids: ids, dx: -op.dx, dy: -op.dy, page_id: pageId }];
-      }
-      case "set_stroke_style": {
-        const out = [];
-        for (const id of op.stroke_ids || []) {
-          const s = strokes[id];
-          if (!s) continue;
-          const style = s.style || {};
-          const back = { op: "set_stroke_style", stroke_ids: [id], page_id: pageId };
-          if (op.color != null) back.color = style.color || "#111111";
-          if (op.width != null) back.width = style.width != null ? style.width : 2;
-          out.push(back);
-        }
-        return out;
-      }
-      case "clear_page": {
-        const out = [];
-        if (Array.isArray(page.z_order)) {
-          // v1 pages keep one stacking order for every kind (ADR 0016 decision 2):
-          // re-adding in that order restores it, since each add lands on top.
-          for (const id of page.z_order) {
-            if (strokes[id]) out.push(strokeSnapshot(strokes[id], pageId));
-            else if (images[id]) out.push(...imageSnapshot(images[id], pageId));
-            else if (texts[id]) out.push(...textSnapshot(texts[id], pageId));
-          }
-          return out;
-        }
-        for (const id of page.stroke_order || Object.keys(strokes)) {
-          if (strokes[id]) out.push(strokeSnapshot(strokes[id], pageId));
-        }
-        for (const id of page.image_order || Object.keys(images)) {
-          if (images[id]) out.push(...imageSnapshot(images[id], pageId));
-        }
-        for (const id of page.text_order || Object.keys(texts)) {
-          if (texts[id]) out.push(...textSnapshot(texts[id], pageId));
-        }
-        return out;
-      }
+      case "clear_page":
+        return pageSnapshot(before, pageId);
       case "set_background":
-        return [{ op: "set_background", color: page.background || DEFAULT_BACKGROUND, page_id: pageId }];
-      case "add_image":
-        return [{ op: "erase_image", image_id: op.image_id, page_id: pageId }];
-      case "erase_image": {
-        const im = images[op.image_id];
-        return im ? imageSnapshot(im, pageId) : [];
+        return [{ op: "set_background", color: before.background || DEFAULT_BACKGROUND, page_id: pageId }];
+      default: {
+        // Each kind builds the inverses of its own ops (kinds/<kind>.js, undo.invert).
+        const entry = kinds().UNDO_BY_OP[op.op];
+        return entry && entry.invert ? entry.invert(op, before, pageId) : [];
       }
-      case "transform_image": {
-        const im = images[op.image_id];
-        if (!im || im.locked) return [];
-        return [{
-          op: "transform_image",
-          image_id: op.image_id,
-          page_id: pageId,
-          x: im.x,
-          y: im.y,
-          width: im.width,
-          height: im.height,
-        }];
-      }
-      case "set_image_lock": {
-        const im = images[op.image_id];
-        return im ? [{ op: "set_image_lock", image_id: op.image_id, locked: !!im.locked, page_id: pageId }] : [];
-      }
-      case "add_text":
-        return [{ op: "erase_text", text_id: op.text_id, page_id: pageId }];
-      case "erase_text": {
-        const t = texts[op.text_id];
-        return t ? textSnapshot(t, pageId) : [];
-      }
-      case "set_text_content": {
-        const t = texts[op.text_id];
-        if (!t || t.locked) return [];
-        return [{
-          op: "set_text_content",
-          text_id: op.text_id,
-          page_id: pageId,
-          content: t.content || "",
-          blocks: clone(t.blocks),
-        }];
-      }
-      case "set_text_style": {
-        const t = texts[op.text_id];
-        if (!t || t.locked) return [];
-        const back = { op: "set_text_style", text_id: op.text_id, page_id: pageId };
-        if (op.font_size != null) back.font_size = t.font_size;
-        if (op.color != null) back.color = t.color;
-        if (op.bold != null) back.bold = !!t.bold;
-        if (op.italic != null) back.italic = !!t.italic;
-        return [back];
-      }
-      case "transform_text": {
-        const t = texts[op.text_id];
-        if (!t || t.locked) return [];
-        const back = {
-          op: "transform_text",
-          text_id: op.text_id,
-          page_id: pageId,
-          x: t.x,
-          y: t.y,
-          width: t.width,
-          height: t.height,
-        };
-        if (op.font_size) back.font_size = t.font_size;
-        return [back];
-      }
-      case "set_text_lock": {
-        const t = texts[op.text_id];
-        return t ? [{ op: "set_text_lock", text_id: op.text_id, locked: !!t.locked, page_id: pageId }] : [];
-      }
-      default:
-        return [];
     }
   }
 
@@ -242,43 +80,8 @@
    * checks so a batch never stops at a failing op (ADR 0015, decision 5).
    */
   function applicable(op, page) {
-    const strokes = (page && page.strokes) || {};
-    const images = (page && page.images) || {};
-    const texts = (page && page.texts) || {};
-    switch (op.op) {
-      case "add_stroke":
-        return strokes[op.stroke_id] || !(op.points && op.points.length) ? null : op;
-      case "erase_stroke":
-      case "replace_stroke_points":
-        return strokes[op.stroke_id] ? op : null;
-      case "move_strokes":
-      case "set_stroke_style": {
-        const ids = (op.stroke_ids || []).filter((id) => strokes[id]);
-        return ids.length ? { ...op, stroke_ids: ids } : null;
-      }
-      case "add_image":
-        return images[op.image_id] ? null : op;
-      case "erase_image":
-      case "set_image_lock":
-        return images[op.image_id] ? op : null;
-      case "transform_image": {
-        const im = images[op.image_id];
-        return im && !im.locked ? op : null;
-      }
-      case "add_text":
-        return texts[op.text_id] ? null : op;
-      case "erase_text":
-      case "set_text_lock":
-        return texts[op.text_id] ? op : null;
-      case "set_text_content":
-      case "set_text_style":
-      case "transform_text": {
-        const t = texts[op.text_id];
-        return t && !t.locked ? op : null;
-      }
-      default:
-        return op;
-    }
+    const entry = kinds().UNDO_BY_OP[op.op];
+    return entry && entry.applicable ? entry.applicable(op, page || {}) : op;
   }
 
   // ---------------------------------------------------------------- history
@@ -423,5 +226,5 @@
     };
   }
 
-  global.ApeSketchHistory = { create, invert, applicable };
+  global.ApeSketchHistory = { create, invert, applicable, useKinds };
 })(typeof window !== "undefined" ? window : globalThis);

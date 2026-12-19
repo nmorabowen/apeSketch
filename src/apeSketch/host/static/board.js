@@ -4,11 +4,19 @@ import {
   ensureTextBlocks,
   loadTextFonts,
   measureContentHeight,
-  prepareTextContext,
   resolveRunStyle,
   textFontCss,
-  wrapBlockRuns,
 } from "./textwrap.js";
+import { pointInBox as pointInImage, setBox } from "./kinds/box.js";
+import Kinds from "./kinds/index.js";
+import {
+  bboxHitsCircle,
+  dist2,
+  distPointSeg2,
+  pointAsList,
+  strokeBBox,
+} from "./kinds/stroke.js";
+import { flattenBlocksPlain } from "./kinds/text.js";
 
 (() => {
   const canvas = document.getElementById("board");
@@ -54,6 +62,8 @@ import {
   const btnPickLasso = document.getElementById("btn-pick-lasso");
   const Sel = window.ApeSketchSelection;
   const History = window.ApeSketchHistory;
+  // Undo builds each kind's inverses through the kind registry (kinds/index.js).
+  History.useKinds(Kinds);
 
   let pair = null;
   let ws = null;
@@ -1360,10 +1370,13 @@ import {
     if (page && page.background) {
       applyPageBackground(page.background);
     }
-    if (page && page.images) {
-      for (const iid of imageIdsOf(page)) {
-        const image = page.images[iid];
-        if (image && image.asset_id) ensureImageAsset(image.asset_id);
+    if (page) {
+      for (const kind of Kinds.KINDS) {
+        if (!kind.onLoad) continue;
+        const objs = Kinds.objectsOf(page, kind);
+        for (const id of idsOfKind(page, kind.name)) {
+          if (objs[id]) kind.onLoad(objs[id], kindServices);
+        }
       }
     }
     scheduleRedraw();
@@ -1800,74 +1813,12 @@ import {
     return img;
   }
 
-  function drawImageObject(image) {
-    if (!image) return;
-    const el = ensureImageAsset(image.asset_id);
-    if (!el || !el.complete || !el.naturalWidth) return;
-    ctx.drawImage(el, image.x, image.y, image.width, image.height);
-  }
-
-  function flattenBlocksPlain(blocks) {
-    return (blocks || []).map((b) => (b.runs || []).map((r) => r.text || "").join("")).join("\n");
-  }
-
   // Text waits for its fonts: no frame is painted in a fallback font.
   let textFontsReady = false;
   loadTextFonts().then(() => {
     textFontsReady = true;
     scheduleRedraw();
   });
-
-  function drawTextObject(text) {
-    if (!text || text.text_id === editingTextId || !textFontsReady) return;
-    ctx.save();
-    prepareTextContext(ctx);
-    ctx.beginPath();
-    ctx.rect(text.x, text.y, text.width, text.height);
-    ctx.clip();
-
-    const blocks = ensureTextBlocks(text);
-    let y = text.y + 4;
-    const olCounters = {};
-    for (const block of blocks) {
-      const indentPx = 18 * (block.indent || 0);
-      let marker = "";
-      if (block.kind === "ul") marker = "•";
-      else if (block.kind === "ol") {
-        olCounters[block.indent || 0] = (olCounters[block.indent || 0] || 0) + 1;
-        for (const k of Object.keys(olCounters)) {
-          if (Number(k) > (block.indent || 0)) delete olCounters[k];
-        }
-        marker = `${olCounters[block.indent || 0]}.`;
-      }
-      const markerW = marker ? 18 : 0;
-      const maxW = Math.max(8, text.width - 8 - indentPx - markerW);
-      const lines = wrapBlockRuns(ctx, block, text, maxW);
-      for (const line of lines) {
-        if (y > text.y + text.height) break;
-        let x = text.x + 4 + indentPx;
-        if (marker) {
-          const fs = text.font_size || DEFAULT_TEXT_FONT;
-          ctx.font = textFontCss(fs * 0.9, false, false);
-          ctx.fillStyle = text.color || "#111111";
-          ctx.textBaseline = "top";
-          ctx.fillText(marker, x, y);
-          x += markerW;
-          marker = ""; // only first line of block
-        }
-        for (const run of line.runs) {
-          ctx.font = textFontCss(run.font_size, run.bold, run.italic);
-          ctx.fillStyle = run.color;
-          ctx.textBaseline = "top";
-          ctx.fillText(run.text, x, y);
-          x += ctx.measureText(run.text).width;
-        }
-        y += line.height;
-      }
-      y += 2;
-    }
-    ctx.restore();
-  }
 
   function escapeHtml(s) {
     return String(s)
@@ -2300,18 +2251,6 @@ import {
     scheduleOverlay();
   }
 
-  function hitTopTextAt(x, y) {
-    const page = getPage();
-    if (!page) return null;
-    const tids = textIdsOf(page);
-    for (let i = tids.length - 1; i >= 0; i--) {
-      const tid = tids[i];
-      const text = page.texts && page.texts[tid];
-      if (text && pointInImage(text, x, y)) return tid;
-    }
-    return null;
-  }
-
   function placeTextAt(worldX, worldY, width, height) {
     const textId = `t-${Date.now().toString(36)}-${Math.random().toString(36).slice(2, 6)}`;
     const fontSize = textFontSize || DEFAULT_TEXT_FONT;
@@ -2493,40 +2432,15 @@ import {
   }
 
   function applyTextBoxLocal(textId, box) {
-    const text = getText(textId);
-    if (!text || text.locked) return;
-    text.x = box.x;
-    text.y = box.y;
-    text.width = box.width;
-    text.height = box.height;
+    setBox(getText(textId), box);
   }
 
   function commitTextTransform(textId, orig = null) {
-    const text = getText(textId);
-    if (!text || text.locked) return;
-    const op = {
-      op: "transform_text",
-      text_id: textId,
-      x: text.x,
-      y: text.y,
-      width: text.width,
-      height: text.height,
-      page_id: "p0",
-    };
-    const undo = orig ? inversesAgainst([op], pageWith({ texts: { [textId]: orig } })) : null;
-    sendOp(op, { undo });
+    commitBoxTransform(Kinds.KIND_BY_NAME.get("text"), textId, orig);
   }
 
   function toggleTextLock(textId) {
-    const text = getText(textId);
-    if (!text) return;
-    sendOp({
-      op: "set_text_lock",
-      text_id: textId,
-      locked: !text.locked,
-      page_id: "p0",
-    });
-    setStatus(text.locked ? "text unlocked" : "text locked");
+    toggleBoxLock(Kinds.KIND_BY_NAME.get("text"), textId);
   }
 
   function getPage() {
@@ -2540,18 +2454,20 @@ import {
     return page && page.images ? page.images[imageId] : null;
   }
 
-  function getStroke(strokeId) {
+  /** The object `id` of the kind called `kindName` on the active page, or null. */
+  function getObject(kindName, id) {
+    const kind = Kinds.KIND_BY_NAME.get(kindName);
     const page = getPage();
-    return page && page.strokes ? page.strokes[strokeId] : null;
+    return kind && page ? Kinds.objectsOf(page, kind)[id] || null : null;
   }
 
   // ---- page z_order (schema v1): one list of every object id, bottom first.
-  // The per-kind maps (strokes / images / texts) hold the objects; z_order is
-  // the only draw order. Every change to a z_order goes through these helpers,
-  // which bump zVersion so the per-kind id lists below are recomputed.
+  // The per-kind maps (page[kind.collection], kinds/index.js) hold the objects;
+  // z_order is the only draw order. Every change to a z_order goes through these
+  // helpers, which bump zVersion so the per-kind id lists below are recomputed.
 
   let zVersion = 0;
-  /** @type {{page: any, version: number, strokes: string[], images: string[], texts: string[]} | null} */
+  /** @type {{page: any, version: number, lists: Record<string, string[]>} | null} */
   let zKindCache = null;
 
   function touchZ() {
@@ -2561,21 +2477,16 @@ import {
   /** Give a page its z_order; a v0-shaped page maps to images, then text, then strokes. */
   function ensureZOrder(page) {
     if (!page) return page;
-    if (!page.strokes) page.strokes = {};
-    if (!page.images) page.images = {};
-    if (!page.texts) page.texts = {};
+    Kinds.ensureCollections(page);
     if (!Array.isArray(page.z_order)) {
-      page.z_order = [
-        ...(page.image_order || Object.keys(page.images)),
-        ...(page.text_order || Object.keys(page.texts)),
-        ...(page.stroke_order || Object.keys(page.strokes)),
-      ];
+      page.z_order = [];
+      for (const kind of Kinds.V0_KINDS) {
+        page.z_order.push(...(page[kind.legacyOrderKey] || Object.keys(page[kind.collection])));
+      }
       touchZ();
     }
-    if ("stroke_order" in page || "image_order" in page || "text_order" in page) {
-      delete page.stroke_order;
-      delete page.image_order;
-      delete page.text_order;
+    for (const kind of Kinds.V0_KINDS) {
+      if (kind.legacyOrderKey in page) delete page[kind.legacyOrderKey];
     }
     return page;
   }
@@ -2586,40 +2497,29 @@ import {
 
   function zKindLists(page) {
     if (zKindCache && zKindCache.page === page && zKindCache.version === zVersion) {
-      return zKindCache;
+      return zKindCache.lists;
     }
-    const strokes = [];
-    const images = [];
-    const texts = [];
+    const lists = {};
+    for (const kind of Kinds.KINDS) lists[kind.name] = [];
     for (const id of zOrderOf(page)) {
-      if (page.strokes && page.strokes[id]) strokes.push(id);
-      else if (page.images && page.images[id]) images.push(id);
-      else if (page.texts && page.texts[id]) texts.push(id);
+      const kind = Kinds.kindOf(page, id);
+      if (kind) lists[kind.name].push(id);
     }
-    zKindCache = { page, version: zVersion, strokes, images, texts };
-    return zKindCache;
+    zKindCache = { page, version: zVersion, lists };
+    return lists;
   }
 
-  /** Stroke ids in draw order (a view of z_order; do not mutate). */
+  /** Ids of one kind in draw order (a view of z_order; do not mutate). */
+  function idsOfKind(page, kindName) {
+    return page ? zKindLists(page)[kindName] || [] : [];
+  }
+
   function strokeIdsOf(page) {
-    return page ? zKindLists(page).strokes : [];
-  }
-
-  function imageIdsOf(page) {
-    return page ? zKindLists(page).images : [];
-  }
-
-  function textIdsOf(page) {
-    return page ? zKindLists(page).texts : [];
+    return idsOfKind(page, "stroke");
   }
 
   function pageObjectOf(page, id) {
-    return (
-      (page.strokes && page.strokes[id]) ||
-      (page.images && page.images[id]) ||
-      (page.texts && page.texts[id]) ||
-      null
-    );
+    return Kinds.objectOf(page, id);
   }
 
   /**
@@ -2627,20 +2527,18 @@ import {
    * Returns false, adding nothing, when the id is already on the page (the
    * host refuses such an add too).
    */
-  function pushZ(page, id, kind, obj) {
+  function pushZ(page, id, kindName, obj) {
     ensureZOrder(page);
     if (pageObjectOf(page, id)) return false;
     const order = page.z_order;
     const top = order.length ? pageObjectOf(page, order[order.length - 1]) : null;
     obj.id = id;
-    obj.kind = kind;
+    obj.kind = kindName;
     obj.z = top && typeof top.z === "number" ? top.z + 1 : order.length;
     if (obj.group_id === undefined) obj.group_id = null;
     if (obj.locked === undefined) obj.locked = false;
     order.push(id);
-    if (kind === "stroke") page.strokes[id] = obj;
-    else if (kind === "image") page.images[id] = obj;
-    else page.texts[id] = obj;
+    page[Kinds.KIND_BY_NAME.get(kindName).collection][id] = obj;
     touchZ();
     return true;
   }
@@ -2650,19 +2548,17 @@ import {
    * renumbering z. Returns false, adding nothing, when the id is taken or refId
    * is not on the page (the host refuses such an add too).
    */
-  function insertZAbove(page, id, kind, obj, refId) {
+  function insertZAbove(page, id, kindName, obj, refId) {
     ensureZOrder(page);
     if (pageObjectOf(page, id)) return false;
     const at = page.z_order.indexOf(refId);
     if (at < 0) return false;
     obj.id = id;
-    obj.kind = kind;
+    obj.kind = kindName;
     if (obj.group_id === undefined) obj.group_id = null;
     if (obj.locked === undefined) obj.locked = false;
     page.z_order.splice(at + 1, 0, id);
-    if (kind === "stroke") page.strokes[id] = obj;
-    else if (kind === "image") page.images[id] = obj;
-    else page.texts[id] = obj;
+    page[Kinds.KIND_BY_NAME.get(kindName).collection][id] = obj;
     page.z_order.forEach((oid, z) => {
       const o = pageObjectOf(page, oid);
       if (o) o.z = z;
@@ -2676,26 +2572,26 @@ import {
     touchZ();
   }
 
-  function boxBounds(obj) {
-    return {
-      minX: obj.x,
-      minY: obj.y,
-      maxX: obj.x + obj.width,
-      maxY: obj.y + obj.height,
-    };
-  }
-
-  function hitTopStrokeAt(x, y, radius) {
+  /** The topmost object of one kind under (x, y), or null. */
+  function hitTopOfKind(kindName, x, y, radius) {
     const page = getPage();
     if (!page) return null;
-    const r = radius != null ? radius : Math.max(4 / view.scale, 3);
-    const sids = strokeIdsOf(page);
-    for (let i = sids.length - 1; i >= 0; i--) {
-      const sid = sids[i];
-      const stroke = page.strokes && page.strokes[sid];
-      if (stroke && strokeHitsPoint(stroke, x, y, r)) return sid;
+    const kind = Kinds.KIND_BY_NAME.get(kindName);
+    const objs = Kinds.objectsOf(page, kind);
+    const ids = idsOfKind(page, kindName);
+    for (let i = ids.length - 1; i >= 0; i--) {
+      const obj = objs[ids[i]];
+      if (obj && kind.hit(obj, x, y, radius)) return ids[i];
     }
     return null;
+  }
+
+  function hitTopTextAt(x, y) {
+    return hitTopOfKind("text", x, y, 0);
+  }
+
+  function hitTopImageAt(x, y) {
+    return hitTopOfKind("image", x, y, 0);
   }
 
   /** The topmost object under (x, y) in the page's z_order, any kind. */
@@ -2706,59 +2602,51 @@ import {
     const order = zOrderOf(page);
     for (let i = order.length - 1; i >= 0; i--) {
       const id = order[i];
-      const text = page.texts && page.texts[id];
-      if (text) {
-        if (pointInImage(text, x, y)) return Sel.refKey("text", id);
-        continue;
-      }
-      const image = page.images && page.images[id];
-      if (image) {
-        if (pointInImage(image, x, y)) return Sel.refKey("image", id);
-        continue;
-      }
-      const stroke = page.strokes && page.strokes[id];
-      if (stroke && strokeHitsPoint(stroke, x, y, r)) return Sel.refKey("stroke", id);
+      const kind = Kinds.kindOf(page, id);
+      if (kind && kind.hit(page[kind.collection][id], x, y, r)) return Sel.refKey(kind.name, id);
     }
     return null;
   }
 
+  // Marquee and lasso report boxes first, then ink (Kinds.PICK_ORDER), so the
+  // order of a selection, and of the ops it sends, is as it was.
   function queryObjectsInRect(x0, y0, x1, y1) {
     const page = getPage();
     const keys = [];
     if (!page) return keys;
     const pickRect = Sel.normalizeRect(x0, y0, x1, y1);
 
-    for (const iid of imageIdsOf(page)) {
-      const image = page.images && page.images[iid];
-      if (image && Sel.rectsIntersect(pickRect, boxBounds(image))) {
-        keys.push(Sel.refKey("image", iid));
+    for (const kind of Kinds.PICK_ORDER) {
+      const objs = Kinds.objectsOf(page, kind);
+      if (kind.ink) {
+        // Ink is found through the spatial index, cell by cell.
+        const cx0 = Math.floor(pickRect.minX / SPATIAL_CELL);
+        const cx1 = Math.floor(pickRect.maxX / SPATIAL_CELL);
+        const cy0 = Math.floor(pickRect.minY / SPATIAL_CELL);
+        const cy1 = Math.floor(pickRect.maxY / SPATIAL_CELL);
+        const index = ensureSpatial(page);
+        const seen = new Set();
+        for (let cx = cx0; cx <= cx1; cx++) {
+          for (let cy = cy0; cy <= cy1; cy++) {
+            const bucket = index.get(`${cx}:${cy}`);
+            if (!bucket) continue;
+            for (const sid of bucket) {
+              if (seen.has(sid)) continue;
+              seen.add(sid);
+              const obj = objs[sid];
+              if (!obj) continue;
+              if (Sel.rectsIntersect(pickRect, kind.pickBounds(obj))) {
+                keys.push(Sel.refKey(kind.name, sid));
+              }
+            }
+          }
+        }
+        continue;
       }
-    }
-    for (const tid of textIdsOf(page)) {
-      const text = page.texts && page.texts[tid];
-      if (text && Sel.rectsIntersect(pickRect, boxBounds(text))) {
-        keys.push(Sel.refKey("text", tid));
-      }
-    }
-
-    const cx0 = Math.floor(pickRect.minX / SPATIAL_CELL);
-    const cx1 = Math.floor(pickRect.maxX / SPATIAL_CELL);
-    const cy0 = Math.floor(pickRect.minY / SPATIAL_CELL);
-    const cy1 = Math.floor(pickRect.maxY / SPATIAL_CELL);
-    const index = ensureSpatial(page);
-    const seen = new Set();
-    for (let cx = cx0; cx <= cx1; cx++) {
-      for (let cy = cy0; cy <= cy1; cy++) {
-        const bucket = index.get(`${cx}:${cy}`);
-        if (!bucket) continue;
-        for (const sid of bucket) {
-          if (seen.has(sid)) continue;
-          seen.add(sid);
-          const stroke = page.strokes[sid];
-          if (!stroke) continue;
-          const pad = ((stroke.style && stroke.style.width) || 2) / 2;
-          const bb = strokeBBox(stroke, pad);
-          if (Sel.rectsIntersect(pickRect, bb)) keys.push(Sel.refKey("stroke", sid));
+      for (const id of idsOfKind(page, kind.name)) {
+        const obj = objs[id];
+        if (obj && Sel.rectsIntersect(pickRect, kind.pickBounds(obj))) {
+          keys.push(Sel.refKey(kind.name, id));
         }
       }
     }
@@ -2770,45 +2658,23 @@ import {
     const keys = [];
     if (!page || !poly || poly.length < 3) return keys;
 
-    for (const iid of imageIdsOf(page)) {
-      const image = page.images && page.images[iid];
-      if (image && Sel.bboxCenterInPolygon(boxBounds(image), poly)) {
-        keys.push(Sel.refKey("image", iid));
+    for (const kind of Kinds.PICK_ORDER) {
+      const objs = Kinds.objectsOf(page, kind);
+      for (const id of idsOfKind(page, kind.name)) {
+        const obj = objs[id];
+        if (obj && Sel.bboxCenterInPolygon(kind.pickBounds(obj), poly)) {
+          keys.push(Sel.refKey(kind.name, id));
+        }
       }
-    }
-    for (const tid of textIdsOf(page)) {
-      const text = page.texts && page.texts[tid];
-      if (text && Sel.bboxCenterInPolygon(boxBounds(text), poly)) {
-        keys.push(Sel.refKey("text", tid));
-      }
-    }
-    for (const sid of strokeIdsOf(page)) {
-      const stroke = page.strokes && page.strokes[sid];
-      if (!stroke) continue;
-      const pad = ((stroke.style && stroke.style.width) || 2) / 2;
-      const bb = strokeBBox(stroke, pad);
-      if (Sel.bboxCenterInPolygon(bb, poly)) keys.push(Sel.refKey("stroke", sid));
     }
     return keys;
   }
 
   function boundsOfSelectionKey(key) {
-    const { kind, id } = Sel.parseRef(key);
-    if (kind === "stroke") {
-      const stroke = getStroke(id);
-      if (!stroke) return null;
-      const pad = ((stroke.style && stroke.style.width) || 2) / 2 + 2;
-      return strokeBBox(stroke, pad);
-    }
-    if (kind === "image") {
-      const image = getImage(id);
-      return image ? boxBounds(image) : null;
-    }
-    if (kind === "text") {
-      const text = getText(id);
-      return text ? boxBounds(text) : null;
-    }
-    return null;
+    const { kind: kindName, id } = Sel.parseRef(key);
+    const kind = Kinds.KIND_BY_NAME.get(kindName);
+    const obj = kind ? getObject(kindName, id) : null;
+    return obj ? kind.bounds(obj) : null;
   }
 
   function getSelectionBounds() {
@@ -2820,71 +2686,43 @@ import {
     return Sel.unionBounds(boxes);
   }
 
+  /** The selected object when exactly one box-kind object is selected. */
   function getSingleBoxSelection() {
     if (selectedIds.size !== 1) return null;
     const key = [...selectedIds][0];
-    const { kind, id } = Sel.parseRef(key);
-    if (kind === "image") return getImage(id);
-    if (kind === "text") return getText(id);
-    return null;
+    const { kind: kindName, id } = Sel.parseRef(key);
+    const kind = Kinds.KIND_BY_NAME.get(kindName);
+    return kind && kind.box ? getObject(kindName, id) : null;
   }
 
+  /**
+   * What a selection drag starts from: per kind name, [id, snapshot] pairs in
+   * selection order (kind.move.capture; a locked box is left out).
+   */
   function captureSelectionSnapshots() {
-    const snaps = { strokes: {}, images: {}, texts: {} };
+    const snaps = {};
+    for (const kind of Kinds.KINDS) snaps[kind.name] = [];
     for (const key of selectedIds) {
-      const { kind, id } = Sel.parseRef(key);
-      if (kind === "stroke") {
-        const stroke = getStroke(id);
-        if (stroke) {
-          snaps.strokes[id] = (stroke.points || []).map((p) => pointAsList(p));
-        }
-      } else if (kind === "image") {
-        const image = getImage(id);
-        if (image && !image.locked) {
-          snaps.images[id] = {
-            x: image.x,
-            y: image.y,
-            width: image.width,
-            height: image.height,
-          };
-        }
-      } else if (kind === "text") {
-        const text = getText(id);
-        if (text && !text.locked) {
-          snaps.texts[id] = {
-            x: text.x,
-            y: text.y,
-            width: text.width,
-            height: text.height,
-          };
-        }
-      }
+      const { kind: kindName, id } = Sel.parseRef(key);
+      const kind = Kinds.KIND_BY_NAME.get(kindName);
+      const obj = kind ? getObject(kindName, id) : null;
+      if (!obj) continue;
+      const snap = kind.move.capture(obj);
+      if (snap) snaps[kindName].push([id, snap]);
     }
     return snaps;
   }
 
+  /** Move the board's copy of the selection to its start plus (dx, dy). */
   function applySelectionSnapshots(orig, dx, dy) {
-    for (const [id, points] of Object.entries(orig.strokes)) {
-      const stroke = getStroke(id);
-      if (!stroke) continue;
-      stroke.points = points.map((pt) => [pt[0] + dx, pt[1] + dy, pt[2], pt[3]]);
-      stroke._bbox = null;
-    }
-    for (const [id, box] of Object.entries(orig.images)) {
-      applyImageBoxLocal(id, {
-        x: box.x + dx,
-        y: box.y + dy,
-        width: box.width,
-        height: box.height,
-      });
-    }
-    for (const [id, box] of Object.entries(orig.texts)) {
-      applyTextBoxLocal(id, {
-        x: box.x + dx,
-        y: box.y + dy,
-        width: box.width,
-        height: box.height,
-      });
+    const page = getPage();
+    if (!page) return;
+    for (const kind of Kinds.KINDS) {
+      const objs = Kinds.objectsOf(page, kind);
+      for (const [id, snap] of orig[kind.name] || []) {
+        const obj = objs[id];
+        if (obj) kind.move.apply(obj, snap, dx, dy);
+      }
     }
   }
 
@@ -2892,100 +2730,36 @@ import {
     const dx = gesture.dx;
     const dy = gesture.dy;
     if (dx === 0 && dy === 0) return;
+    const page = getPage();
+    if (!page) return;
     const ops = [];
-    const strokeIds = Object.keys(gesture.orig.strokes);
-    if (strokeIds.length) {
-      // The drag already moved these strokes' points; move_strokes is relative
-      // and sendOps applies it locally, so put them back first or this tab
-      // moves them twice. (Image/text transforms are absolute: no reset.)
-      applySelectionSnapshots({ strokes: gesture.orig.strokes, images: {}, texts: {} }, 0, 0);
-      ops.push({
-        op: "move_strokes",
-        stroke_ids: strokeIds,
-        dx,
-        dy,
-        page_id: "p0",
-      });
-    }
-    for (const [id, orig] of Object.entries(gesture.orig.images)) {
-      const image = getImage(id);
-      if (!image || image.locked) continue;
-      if (image.x !== orig.x || image.y !== orig.y) {
-        ops.push({
-          op: "transform_image",
-          image_id: id,
-          x: image.x,
-          y: image.y,
-          width: image.width,
-          height: image.height,
-          page_id: "p0",
-        });
-      }
-    }
-    for (const [id, orig] of Object.entries(gesture.orig.texts)) {
-      const text = getText(id);
-      if (!text || text.locked) continue;
-      if (text.x !== orig.x || text.y !== orig.y) {
-        ops.push({
-          op: "transform_text",
-          text_id: id,
-          x: text.x,
-          y: text.y,
-          width: text.width,
-          height: text.height,
-          page_id: "p0",
-        });
-      }
+    const before = {};
+    for (const kind of Kinds.KINDS) {
+      const entries = gesture.orig[kind.name] || [];
+      if (!entries.length) continue;
+      // A relative op (move_strokes) puts the board's copy back first, or this
+      // tab would move it twice; absolute boxes need no reset (ADR 0015).
+      ops.push(...kind.move.commit(entries, Kinds.objectsOf(page, kind), "p0", dx, dy));
+      const states = {};
+      for (const [id, snap] of entries) states[id] = kind.move.before(snap);
+      before[kind.collection] = states;
     }
     if (!ops.length) return;
-    const undo = inversesAgainst(
-      ops,
-      pageWith({ images: gesture.orig.images, texts: gesture.orig.texts })
-    );
-    // The drag already moved everything locally. move_strokes is relative, so
-    // put the strokes back first or applying it moves them a second time.
-    // (Images and texts get absolute boxes, so they need no reset.)
-    applySelectionSnapshots({ strokes: gesture.orig.strokes, images: {}, texts: {} }, 0, 0);
+    const undo = inversesAgainst(ops, pageWith(before));
     sendOps(ops, { paint: true, undo });
   }
 
   function pushSelectionStyle(partial) {
-    const strokeIds = [];
-    const textIds = [];
+    const page = getPage();
+    const ids = {};
+    for (const kind of Kinds.KINDS) ids[kind.name] = [];
     for (const key of selectedIds) {
-      const { kind, id } = Sel.parseRef(key);
-      if (kind === "stroke") strokeIds.push(id);
-      else if (kind === "text") {
-        const text = getText(id);
-        if (text && !text.locked) textIds.push(id);
-      }
+      const { kind: kindName, id } = Sel.parseRef(key);
+      if (ids[kindName]) ids[kindName].push(id);
     }
     const ops = [];
-    if (partial.color != null && strokeIds.length) {
-      ops.push({
-        op: "set_stroke_style",
-        stroke_ids: strokeIds,
-        color: partial.color,
-        page_id: "p0",
-      });
-    }
-    if (partial.width != null && strokeIds.length) {
-      ops.push({
-        op: "set_stroke_style",
-        stroke_ids: strokeIds,
-        width: partial.width,
-        page_id: "p0",
-      });
-    }
-    if (partial.color != null) {
-      for (const tid of textIds) {
-        ops.push({
-          op: "set_text_style",
-          text_id: tid,
-          color: partial.color,
-          page_id: "p0",
-        });
-      }
+    for (const kind of Kinds.KINDS) {
+      ops.push(...kind.styleOps(ids[kind.name], partial, Kinds.objectsOf(page, kind), "p0"));
     }
     if (ops.length) sendOps(ops, { paint: true });
     setStatus(`updated ${selectedIds.size} selected`);
@@ -2995,23 +2769,38 @@ import {
     if (!selectedIds.size) return;
     const ops = [];
     for (const key of selectedIds) {
-      const { kind, id } = Sel.parseRef(key);
-      if (kind === "stroke") ops.push({ op: "erase_stroke", stroke_id: id, page_id: "p0" });
-      else if (kind === "image") ops.push({ op: "erase_image", image_id: id, page_id: "p0" });
-      else if (kind === "text") ops.push({ op: "erase_text", text_id: id, page_id: "p0" });
+      const { kind: kindName, id } = Sel.parseRef(key);
+      const kind = Kinds.KIND_BY_NAME.get(kindName);
+      if (kind) ops.push(kind.eraseOp(id, "p0"));
     }
     sendOps(ops, { paint: true });
     clearSelection();
+  }
+
+  /** Send a box kind's transform from its current box; undo goes back to `orig`. */
+  function commitBoxTransform(kind, id, orig = null) {
+    const obj = getObject(kind.name, id);
+    if (!obj || obj.locked) return;
+    const op = kind.transformOp(id, obj, "p0");
+    const undo = orig
+      ? inversesAgainst([op], pageWith({ [kind.collection]: { [id]: orig } }))
+      : null;
+    sendOp(op, { undo });
+  }
+
+  function toggleBoxLock(kind, id) {
+    const obj = getObject(kind.name, id);
+    if (!obj) return;
+    sendOp(kind.lockOp(id, !obj.locked, "p0"));
+    setStatus(obj.locked ? `${kind.name} unlocked` : `${kind.name} locked`);
   }
 
   function tryBeginSelectionTransform(p) {
     const singleBox = getSingleBoxSelection();
     if (singleBox && !singleBox.locked) {
       if (hitImageLockIcon(singleBox, p.x, p.y)) {
-        const key = [...selectedIds][0];
-        const { kind, id } = Sel.parseRef(key);
-        if (kind === "text") toggleTextLock(id);
-        else if (kind === "image") toggleImageLock(id);
+        const { kind: kindName, id } = Sel.parseRef([...selectedIds][0]);
+        toggleBoxLock(Kinds.KIND_BY_NAME.get(kindName), id);
         return true;
       }
       const handle = hitImageHandle(singleBox, p.x, p.y);
@@ -3048,18 +2837,23 @@ import {
   }
 
   function commitSelectionResize(gesture) {
-    const { kind, id } = Sel.parseRef(gesture.key);
-    if (kind === "image") commitImageTransform(id, gesture.orig);
-    else if (kind === "text") commitTextTransform(id, gesture.orig);
+    const { kind: kindName, id } = Sel.parseRef(gesture.key);
+    const kind = Kinds.KIND_BY_NAME.get(kindName);
+    if (kind && kind.box) commitBoxTransform(kind, id, gesture.orig);
+  }
+
+  /** Put a resized box (or its start, on cancel) into the board's copy. */
+  function applySelectionBoxLocal(key, box) {
+    const { kind: kindName, id } = Sel.parseRef(key);
+    const kind = Kinds.KIND_BY_NAME.get(kindName);
+    if (kind && kind.box) setBox(getObject(kindName, id), box);
   }
 
   function applySelectionResizeLocal(gesture, p) {
     const dx = p.x - gesture.startX;
     const dy = p.y - gesture.startY;
     const box = resizeFromHandle(gesture.orig, gesture.handle, dx, dy, gesture.keepAspect);
-    const { kind, id } = Sel.parseRef(gesture.key);
-    if (kind === "image") applyImageBoxLocal(id, box);
-    else if (kind === "text") applyTextBoxLocal(id, box);
+    applySelectionBoxLocal(gesture.key, box);
   }
 
   function finishSelectDrag() {
@@ -3110,27 +2904,6 @@ import {
     for (const id of IMAGE_HANDLES) {
       const p = points[id];
       if (Math.abs(x - p.x) <= r && Math.abs(y - p.y) <= r) return id;
-    }
-    return null;
-  }
-
-  function pointInImage(image, x, y) {
-    return (
-      x >= image.x &&
-      x <= image.x + image.width &&
-      y >= image.y &&
-      y <= image.y + image.height
-    );
-  }
-
-  function hitTopImageAt(x, y) {
-    const page = getPage();
-    if (!page) return null;
-    const iids = imageIdsOf(page);
-    for (let i = iids.length - 1; i >= 0; i--) {
-      const iid = iids[i];
-      const image = page.images && page.images[iid];
-      if (image && pointInImage(image, x, y)) return iid;
     }
     return null;
   }
@@ -3292,15 +3065,7 @@ import {
   }
 
   function toggleImageLock(imageId) {
-    const image = getImage(imageId);
-    if (!image) return;
-    sendOp({
-      op: "set_image_lock",
-      image_id: imageId,
-      locked: !image.locked,
-      page_id: "p0",
-    });
-    setStatus(image.locked ? "image unlocked" : "image locked");
+    toggleBoxLock(Kinds.KIND_BY_NAME.get("image"), imageId);
   }
 
   function beginStrokeAt(p) {
@@ -3326,28 +3091,11 @@ import {
   }
 
   function applyImageBoxLocal(imageId, box) {
-    const image = getImage(imageId);
-    if (!image || image.locked) return;
-    image.x = box.x;
-    image.y = box.y;
-    image.width = box.width;
-    image.height = box.height;
+    setBox(getImage(imageId), box);
   }
 
   function commitImageTransform(imageId, orig = null) {
-    const image = getImage(imageId);
-    if (!image || image.locked) return;
-    const op = {
-      op: "transform_image",
-      image_id: imageId,
-      x: image.x,
-      y: image.y,
-      width: image.width,
-      height: image.height,
-      page_id: "p0",
-    };
-    const undo = orig ? inversesAgainst([op], pageWith({ images: { [imageId]: orig } })) : null;
-    sendOp(op, { undo });
+    commitBoxTransform(Kinds.KIND_BY_NAME.get("image"), imageId, orig);
   }
 
   function cursorForImageHandle(handle) {
@@ -3695,10 +3443,6 @@ import {
       kind: (stroke.style && stroke.style.kind) || "pen",
       tip: (stroke.style && stroke.style.tip) || "round",
     };
-  }
-
-  function xyOf(p) {
-    return Array.isArray(p) ? { x: p[0], y: p[1] } : { x: p.x, y: p.y };
   }
 
   function strokeLen(points) {
@@ -4150,8 +3894,8 @@ import {
     for (const key of selectedIds) {
       const bb = boundsOfSelectionKey(key);
       if (!bb) continue;
-      const { kind } = Sel.parseRef(key);
-      if (kind === "stroke") {
+      const kind = Kinds.KIND_BY_NAME.get(Sel.parseRef(key).kind);
+      if (kind && !kind.box) {
         octx.fillStyle = "rgba(47, 93, 80, 0.1)";
         octx.strokeStyle = "rgba(47, 93, 80, 0.5)";
         octx.lineWidth = 1 / view.scale;
@@ -4316,7 +4060,8 @@ import {
 
   /**
    * Split the page's z_order into draw segments: runs of consecutive strokes
-   * ({kind: "ink", ids}) and single images / texts ({kind, id}). Strokes in
+   * ({kind: "ink", ids}) and single objects of every other kind
+   * ({kind: <name>, def: <kind module>, id}), which draw themselves. Strokes in
    * skipIds are painted live elsewhere and left out.
    */
   function drawSegments(page, skipIds) {
@@ -4324,18 +4069,17 @@ import {
     if (!page) return segs;
     let run = null;
     for (const id of zOrderOf(page)) {
-      if (page.strokes && page.strokes[id]) {
+      const kind = Kinds.kindOf(page, id);
+      if (!kind) continue;
+      if (kind.ink) {
         if (skipIds && skipIds.has(id)) continue;
         if (!run) {
           run = { kind: "ink", ids: [] };
           segs.push(run);
         }
         run.ids.push(id);
-      } else if (page.images && page.images[id]) {
-        segs.push({ kind: "image", id });
-        run = null;
-      } else if (page.texts && page.texts[id]) {
-        segs.push({ kind: "text", id });
+      } else {
+        segs.push({ kind: kind.name, def: kind, id });
         run = null;
       }
     }
@@ -4344,7 +4088,7 @@ import {
 
   /** Changes whenever a stroke run starts, ends or changes length. */
   function segmentsKey(segs) {
-    return segs.map((seg) => (seg.kind === "ink" ? seg.ids.length : seg.kind[0])).join(",");
+    return segs.map((seg) => (seg.kind === "ink" ? seg.ids.length : seg.kind)).join(",");
   }
 
   let segCache = { page: null, version: -1, skip: "", segs: [] };
@@ -4536,10 +4280,9 @@ import {
     applyViewTransform();
     let inkRun = 0;
     for (const seg of segs) {
-      if (seg.kind === "image") {
-        drawImageObject(page.images[seg.id]);
-      } else if (seg.kind === "text") {
-        drawTextObject(page.texts[seg.id]);
+      if (seg.def) {
+        const obj = page[seg.def.collection][seg.id];
+        if (obj) seg.def.draw(ctx, obj, kindServices);
       } else if (inkRun < inkLayers.length) {
         ctx.setTransform(1, 0, 0, 1, 0, 0);
         ctx.drawImage(inkLayers[inkRun].canvas, idx, idy);
@@ -4619,22 +4362,6 @@ import {
     return false;
   }
 
-  function dist2(ax, ay, bx, by) {
-    const dx = ax - bx;
-    const dy = ay - by;
-    return dx * dx + dy * dy;
-  }
-
-  function distPointSeg2(px, py, ax, ay, bx, by) {
-    const abx = bx - ax;
-    const aby = by - ay;
-    const len2 = abx * abx + aby * aby;
-    if (len2 < 1e-9) return dist2(px, py, ax, ay);
-    let t = ((px - ax) * abx + (py - ay) * aby) / len2;
-    t = Math.max(0, Math.min(1, t));
-    return dist2(px, py, ax + t * abx, ay + t * aby);
-  }
-
   function bboxOfPoints(pts, pad) {
     let minX = Infinity;
     let minY = Infinity;
@@ -4659,62 +4386,52 @@ import {
     };
   }
 
-  function bboxHitsCircle(bb, cx, cy, r) {
-    const qx = Math.max(bb.minX, Math.min(cx, bb.maxX));
-    const qy = Math.max(bb.minY, Math.min(cy, bb.maxY));
-    return dist2(cx, cy, qx, qy) <= r * r;
-  }
-
-  function strokeBBox(stroke, pad) {
-    if (stroke._bbox && stroke._bboxPad === pad) return stroke._bbox;
-    const pts = stroke.points || [];
-    let minX = Infinity;
-    let minY = Infinity;
-    let maxX = -Infinity;
-    let maxY = -Infinity;
-    for (let i = 0; i < pts.length; i++) {
-      const p = pts[i];
-      const x = Array.isArray(p) ? p[0] : p.x;
-      const y = Array.isArray(p) ? p[1] : p.y;
-      if (x < minX) minX = x;
-      if (y < minY) minY = y;
-      if (x > maxX) maxX = x;
-      if (y > maxY) maxY = y;
-    }
-    const bb = Number.isFinite(minX)
-      ? { minX: minX - pad, minY: minY - pad, maxX: maxX + pad, maxY: maxY + pad }
-      : { minX: 0, minY: 0, maxX: 0, maxY: 0 };
-    stroke._bbox = bb;
-    stroke._bboxPad = pad;
-    return bb;
-  }
-
-  function strokeHitsPoint(stroke, x, y, radius) {
-    const pts = stroke.points || [];
-    if (!pts.length) return false;
-    if (!bboxHitsCircle(strokeBBox(stroke, radius), x, y, radius)) return false;
-    const r2 = radius * radius;
-    for (let i = 0; i < pts.length; i++) {
-      const a = xyOf(pts[i]);
-      if (dist2(x, y, a.x, a.y) <= r2) return true;
-      if (i > 0) {
-        const b = xyOf(pts[i - 1]);
-        if (distPointSeg2(x, y, b.x, b.y, a.x, a.y) <= r2) return true;
-      }
-    }
-    return false;
-  }
-
-  function pointAsList(p) {
-    if (Array.isArray(p)) return [p[0], p[1], p[2] ?? 0, p[3] ?? 0.5];
-    return [p.x, p.y, p.t ?? 0, p.pressure ?? 0.5];
-  }
-
   function emptyPage(pageId) {
-    return { page_id: pageId, z_order: [], strokes: {}, images: {}, texts: {} };
+    return Kinds.ensureCollections({ page_id: pageId, z_order: [] });
   }
 
-  /** The local mirror of the Document's ops (schema v1: one z_order per page). */
+  /**
+   * Kind services: what a kind module (kinds/<kind>.js) may ask of the board
+   * when it draws, loads or mirrors an op. Tool UI (the text editor, the image
+   * picker, the pen) stays in this file and is reached only through these.
+   */
+  const kindServices = {
+    pushZ,
+    insertZAbove,
+    dropZ,
+    pageObjectOf,
+    ensureImageAsset: (assetId) => ensureImageAsset(assetId),
+    /** An object left the page: drop it from the selection and the editor. */
+    objectErased(kindName, id) {
+      if (selectedImageId === id) setSelectedImage(null);
+      if (selectedTextId === id) setSelectedText(null);
+      removeSelectionKey(Sel.refKey(kindName, id));
+      if (editingTextId === id) {
+        editingTextId = null;
+        if (textEditor) textEditor.hidden = true;
+      }
+    },
+    /** A text's style changed: keep the editor and the text dock in step. */
+    textStyleChanged(textId, text) {
+      if (editingTextId === textId || selectedTextId === textId) {
+        if (document.activeElement !== textSizeInput) {
+          loadTextStyleFromObject(text);
+        }
+        applyTextStyleToEditor();
+      }
+    },
+    get editingTextId() {
+      return editingTextId;
+    },
+    get textFontsReady() {
+      return textFontsReady;
+    },
+  };
+
+  /**
+   * The local mirror of the Document's ops (schema v1: one z_order per page).
+   * Page ops are handled here; every other op by its kind (Kinds.OP_HANDLERS).
+   */
   function applyLocalOp(op, { paint = true } = {}) {
     if (!documentState) {
       documentState = { active_page_id: "p0", pages: { p0: emptyPage("p0") } };
@@ -4724,32 +4441,11 @@ import {
       documentState.pages[pageId] = emptyPage(pageId);
     }
     const page = ensureZOrder(documentState.pages[pageId]);
-    if (op.op === "begin_stroke") {
-      pushZ(page, op.stroke_id, "stroke", {
-        stroke_id: op.stroke_id,
-        points: [],
-        style: op.style || { color: "#111111", width: 2, kind: "pen" },
-        author: op.author || "",
-        layer: op.layer || "default",
-        open: true,
-      });
-    } else if (op.op === "append_points") {
-      const stroke = page.strokes[op.stroke_id];
-      if (stroke && !stroke.locked) {
-        stroke.points.push(...op.points);
-        stroke._bbox = null;
-      }
-    } else if (op.op === "end_stroke") {
-      const stroke = page.strokes[op.stroke_id];
-      if (stroke) stroke.open = false;
-    } else if (op.op === "erase_stroke") {
-      delete page.strokes[op.stroke_id];
-      dropZ(page, op.stroke_id);
-      removeSelectionKey(Sel.refKey("stroke", op.stroke_id));
+    const handler = Kinds.OP_HANDLERS[op.op];
+    if (handler) {
+      handler(page, op, kindServices);
     } else if (op.op === "clear_page") {
-      page.strokes = {};
-      page.images = {};
-      page.texts = {};
+      for (const kind of Kinds.KINDS) page[kind.collection] = {};
       page.z_order = [];
       touchZ();
       setSelectedImage(null);
@@ -4761,150 +4457,6 @@ import {
       }
     } else if (op.op === "set_background") {
       applyPageBackground(op.color);
-    } else if (op.op === "add_image") {
-      pushZ(page, op.image_id, "image", {
-        image_id: op.image_id,
-        asset_id: op.asset_id,
-        x: op.x,
-        y: op.y,
-        width: op.width,
-        height: op.height,
-        author: op.author || "",
-        layer: op.layer || "images",
-        locked: false,
-      });
-      ensureImageAsset(op.asset_id);
-    } else if (op.op === "erase_image") {
-      if (page.images) delete page.images[op.image_id];
-      dropZ(page, op.image_id);
-      if (selectedImageId === op.image_id) setSelectedImage(null);
-      removeSelectionKey(Sel.refKey("image", op.image_id));
-    } else if (op.op === "transform_image") {
-      if (!page.images) page.images = {};
-      const image = page.images[op.image_id];
-      if (image && !image.locked) {
-        image.x = op.x;
-        image.y = op.y;
-        image.width = op.width;
-        image.height = op.height;
-      }
-    } else if (op.op === "set_image_lock") {
-      if (!page.images) page.images = {};
-      const image = page.images[op.image_id];
-      if (image) image.locked = !!op.locked;
-    } else if (op.op === "add_text") {
-      if (!pageObjectOf(page, op.text_id)) {
-        // Plain content splits into one paragraph per line, as Document does.
-        const blocks =
-          Array.isArray(op.blocks) && op.blocks.length
-            ? op.blocks
-            : ensureTextBlocks({ content: op.content || "" });
-        pushZ(page, op.text_id, "text", {
-          text_id: op.text_id,
-          content: op.content || flattenBlocksPlain(blocks),
-          x: op.x,
-          y: op.y,
-          width: op.width,
-          height: op.height,
-          font_size: op.font_size || DEFAULT_TEXT_FONT,
-          color: op.color || "#111111",
-          bold: !!op.bold,
-          italic: !!op.italic,
-          author: op.author || "",
-          layer: op.layer || "text",
-          locked: false,
-          blocks,
-        });
-      }
-    } else if (op.op === "set_text_content") {
-      const text = page.texts && page.texts[op.text_id];
-      if (text && !text.locked) {
-        text.content = op.content || "";
-        if (Array.isArray(op.blocks) && op.blocks.length) text.blocks = op.blocks;
-        else text.blocks = ensureTextBlocks({ content: text.content });
-      }
-    } else if (op.op === "set_text_style") {
-      const text = page.texts && page.texts[op.text_id];
-      if (text && !text.locked) {
-        if (op.font_size != null) text.font_size = op.font_size;
-        if (op.color != null) text.color = op.color;
-        if (op.bold != null) text.bold = !!op.bold;
-        if (op.italic != null) text.italic = !!op.italic;
-        if (editingTextId === op.text_id || selectedTextId === op.text_id) {
-          if (document.activeElement !== textSizeInput) {
-            loadTextStyleFromObject(text);
-          }
-          applyTextStyleToEditor();
-        }
-      }
-    } else if (op.op === "transform_text") {
-      const text = page.texts && page.texts[op.text_id];
-      if (text && !text.locked) {
-        text.x = op.x;
-        text.y = op.y;
-        text.width = op.width;
-        text.height = op.height;
-        if (op.font_size) text.font_size = op.font_size;
-      }
-    } else if (op.op === "erase_text") {
-      if (page.texts) delete page.texts[op.text_id];
-      dropZ(page, op.text_id);
-      if (selectedTextId === op.text_id) setSelectedText(null);
-      removeSelectionKey(Sel.refKey("text", op.text_id));
-      if (editingTextId === op.text_id) {
-        editingTextId = null;
-        if (textEditor) textEditor.hidden = true;
-      }
-    } else if (op.op === "set_text_lock") {
-      const text = page.texts && page.texts[op.text_id];
-      if (text) text.locked = !!op.locked;
-    } else if (op.op === "add_stroke") {
-      const stroke = {
-        stroke_id: op.stroke_id,
-        points: op.points.slice(),
-        style: op.style || { color: "#111111", width: 2, kind: "pen" },
-        author: op.author || "",
-        layer: op.layer || "default",
-        open: false,
-      };
-      // "above": directly above that object instead of on top (a partial-erase
-      // split piece stays under what was over the original stroke).
-      if (op.above) insertZAbove(page, op.stroke_id, "stroke", stroke, op.above);
-      else pushZ(page, op.stroke_id, "stroke", stroke);
-    } else if (op.op === "replace_stroke_points") {
-      const target = page.strokes[op.stroke_id];
-      if (target && target.locked) {
-        // Locked strokes refuse edits (the host refuses the op too).
-      } else if (!op.points || op.points.length === 0) {
-        delete page.strokes[op.stroke_id];
-        dropZ(page, op.stroke_id);
-      } else if (target) {
-        target.points = op.points.slice();
-        target.open = false;
-        target._bbox = null;
-      }
-    } else if (op.op === "move_strokes") {
-      // The host moves all or none (refused if any is unknown or locked); keeps z.
-      const ids = op.stroke_ids || [];
-      const movable = ids.every((sid) => page.strokes[sid] && !page.strokes[sid].locked);
-      for (const sid of movable ? ids : []) {
-        const stroke = page.strokes[sid];
-        stroke.points = (stroke.points || []).map((p) => {
-          const pt = pointAsList(p);
-          return [pt[0] + op.dx, pt[1] + op.dy, pt[2], pt[3]];
-        });
-        stroke._bbox = null;
-      }
-    } else if (op.op === "set_stroke_style") {
-      // All or none, as the host does; keeps z.
-      const ids = op.stroke_ids || [];
-      const editable = ids.every((sid) => page.strokes[sid] && !page.strokes[sid].locked);
-      for (const sid of editable ? ids : []) {
-        const stroke = page.strokes[sid];
-        if (!stroke.style) stroke.style = { color: "#111111", width: 2, kind: "pen" };
-        if (op.color != null) stroke.style.color = op.color;
-        if (op.width != null) stroke.style.width = op.width;
-      }
     }
     if (paint) scheduleRedraw();
     bumpDoc(op.op, op.stroke_id);
@@ -5021,21 +4573,23 @@ import {
     return out;
   }
 
-  /** The live page with some objects swapped for their state at a gesture's start. */
-  function pageWith({ strokes = null, images = null, texts = null } = {}) {
+  /**
+   * The live page with some objects swapped for their state at a gesture's
+   * start: `before` maps a kind's collection ("images") to {id: fields}.
+   */
+  function pageWith(before = {}) {
     const page = currentPage() || {};
-    const merge = (live, before) => {
-      if (!before) return live || {};
+    const merge = (live, changed) => {
+      if (!changed) return live || {};
       const out = { ...(live || {}) };
-      for (const [id, value] of Object.entries(before)) out[id] = { ...(out[id] || {}), ...value };
+      for (const [id, value] of Object.entries(changed)) out[id] = { ...(out[id] || {}), ...value };
       return out;
     };
-    return {
-      ...page,
-      strokes: merge(page.strokes, strokes),
-      images: merge(page.images, images),
-      texts: merge(page.texts, texts),
-    };
+    const out = { ...page };
+    for (const kind of Kinds.KINDS) {
+      out[kind.collection] = merge(page[kind.collection], before[kind.collection]);
+    }
+    return out;
   }
 
   function currentPage() {
@@ -5190,27 +4744,17 @@ import {
     const order = zOrderOf(page);
     for (let i = order.length - 1; i >= 0; i--) {
       const id = order[i];
-      const text = page.texts && page.texts[id];
-      if (text) {
-        if (!pointInImage(text, x, y)) continue;
-        queueSyncOp({ op: "erase_text", text_id: id, page_id: "p0" });
-        return true;
+      const kind = Kinds.kindOf(page, id);
+      if (!kind) continue;
+      if (kind.ink) {
+        // Ink: only what the spatial index puts near the eraser, each once a drag.
+        if (candidates && !candidates.has(id)) continue;
+        if (erasedStrokeIds.has(id)) continue;
       }
-      const image = page.images && page.images[id];
-      if (image) {
-        if (!pointInImage(image, x, y)) continue;
-        queueSyncOp({ op: "erase_image", image_id: id, page_id: "p0" });
-        return true;
-      }
-      if (candidates && !candidates.has(id)) continue;
-      if (erasedStrokeIds.has(id)) continue;
-      const stroke = page.strokes[id];
-      if (!stroke) continue;
-      if (strokeHitsPoint(stroke, x, y, eraserRadiusWorld)) {
-        erasedStrokeIds.add(id);
-        queueSyncOp({ op: "erase_stroke", stroke_id: id, page_id: "p0" });
-        return true;
-      }
+      if (!kind.hit(page[kind.collection][id], x, y, eraserRadiusWorld)) continue;
+      if (kind.ink) erasedStrokeIds.add(id);
+      queueSyncOp(kind.eraseOp(id, "p0"));
+      return true;
     }
     return false;
   }
@@ -6152,9 +5696,7 @@ import {
       }
       if (selectionResizeGesture) {
         const g = selectionResizeGesture;
-        const { kind, id } = Sel.parseRef(g.key);
-        if (kind === "image") applyImageBoxLocal(id, g.orig);
-        else if (kind === "text") applyTextBoxLocal(id, g.orig);
+        applySelectionBoxLocal(g.key, g.orig);
         selectionResizeGesture = null;
         scheduleRedraw();
       }
