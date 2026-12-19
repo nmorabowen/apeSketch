@@ -83,7 +83,7 @@ where = ["src"]
 "apeSketch" = ["py.typed"]
 "apeSketch.schema" = ["*.json"]
 "apeSketch.agent" = ["SKILL.md"]
-"apeSketch.host" = ["static/*", "static/fonts/*"]
+"apeSketch.host" = ["static/*", "static/fonts/*", "static/kinds/*"]
 
 [tool.pytest.ini_options]
 minversion = "8.0"

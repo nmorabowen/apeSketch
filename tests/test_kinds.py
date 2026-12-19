@@ -7,12 +7,16 @@ a new kind adds its own (``AProjects/guides/adding-an-object-kind.md``).
 from __future__ import annotations
 
 import json
+import re
+import tomllib
 from collections.abc import Iterator, Mapping
 from dataclasses import dataclass, replace
+from pathlib import Path
 from typing import Any, ClassVar
 
 import pytest
 
+import apeSketch.host
 from apeSketch.agent.bodies import object_box, object_summary
 from apeSketch.document import Document
 from apeSketch.errors import DocumentError
@@ -383,3 +387,34 @@ def test_an_op_without_a_document_handler_runs_its_own_apply(retitle_op: None) -
             ]
         )
     assert doc.page().background == "#123456"  # the batch was all or none
+
+
+# ---------------------------------------------------------------- the board side
+
+STATIC = Path(apeSketch.host.__file__).resolve().parent / "static"
+PAGE_OPS = {"clear_page", "set_background"}  # board.js and history.js keep these
+
+
+def test_every_kind_has_a_board_module_in_the_board_registry() -> None:
+    index = (STATIC / "kinds" / "index.js").read_text(encoding="utf-8")
+    for name in kind_names():
+        assert (STATIC / "kinds" / f"{name}.js").is_file(), f"no static/kinds/{name}.js"
+        assert f'from "./{name}.js";' in index, f"kinds/index.js does not import {name}.js"
+
+
+def test_the_board_mirrors_every_kind_op_in_a_kind_module() -> None:
+    from apeSketch.ops import OP_NAMES
+
+    sources = [p.read_text(encoding="utf-8") for p in (STATIC / "kinds").glob("*.js")]
+    for name in OP_NAMES:
+        if name in PAGE_OPS:
+            continue
+        handler = re.compile(rf"^\s+{name}\(page, op\b", re.MULTILINE)
+        found = [src for src in sources if handler.search(src)]
+        assert len(found) == 1, f"op {name}: {len(found)} board handlers in static/kinds/"
+
+
+def test_the_kind_modules_ship_with_the_package() -> None:
+    pyproject = tomllib.loads((STATIC.parents[3] / "pyproject.toml").read_text(encoding="utf-8"))
+    globs = pyproject["tool"]["setuptools"]["package-data"]["apeSketch.host"]
+    assert "static/kinds/*" in globs
