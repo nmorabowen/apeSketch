@@ -120,12 +120,33 @@ export const V0_KINDS = Object.freeze(
   KINDS.filter((k) => k.legacyOrderKey).sort((a, b) => a.v0Rank - b.v0Rank)
 );
 
+/**
+ * `map` as a map keyed by ids that came off the wire: an object without a
+ * prototype, so an id such as "__proto__" or "constructor" is an entry like
+ * any other, never Object.prototype (the host refuses such ids for anything
+ * new, ops/_base.py JS_RESERVED_IDS; a file saved before may hold one).
+ * Returns `map` itself when it is one already, else a copy (null/undefined:
+ * a new empty one).
+ */
+export function safeMap(map) {
+  if (map && Object.getPrototypeOf(map) === null) return map;
+  const out = Object.create(null);
+  if (map) for (const key of Object.keys(map)) out[key] = map[key];
+  return out;
+}
+
+/** `map[key]` when `map` holds it as its own entry, else undefined (any map, safe or not). */
+export function own(map, key) {
+  return map && Object.prototype.hasOwnProperty.call(map, key) ? map[key] : undefined;
+}
+
 /** The kind whose map on `page` holds `id`, or null. */
 export function kindOf(page, id) {
   if (!page) return null;
   for (let i = 0; i < KINDS.length; i++) {
     const objs = page[KINDS[i].collection];
-    if (objs && objs[id]) return KINDS[i];
+    // The own-entry test runs only on a hit: a map without one answers "constructor" too.
+    if (objs && objs[id] && Object.prototype.hasOwnProperty.call(objs, id)) return KINDS[i];
   }
   return null;
 }
@@ -136,20 +157,21 @@ export function objectOf(page, id) {
   for (let i = 0; i < KINDS.length; i++) {
     const objs = page[KINDS[i].collection];
     const obj = objs && objs[id];
-    if (obj) return obj;
+    if (obj && Object.prototype.hasOwnProperty.call(objs, id)) return obj;
   }
   return null;
 }
 
-/** The map of `kind`'s objects on `page` ({} when it has none). */
+/** The map of `kind`'s objects on `page` (an empty one when it has none). */
 export function objectsOf(page, kind) {
-  return (page && page[kind.collection]) || {};
+  return (page && page[kind.collection]) || Object.create(null);
 }
 
-/** Give `page` an (empty) map for every kind it lacks. */
+/** Give `page` an (empty) map for every kind it lacks; each map is a safe one (`safeMap`). */
 export function ensureCollections(page) {
   for (const kind of KINDS) {
-    if (!page[kind.collection]) page[kind.collection] = {};
+    const map = page[kind.collection];
+    if (!map || Object.getPrototypeOf(map) !== null) page[kind.collection] = safeMap(map);
   }
   return page;
 }
@@ -165,6 +187,8 @@ export const Kinds = Object.freeze({
   objectOf,
   objectsOf,
   ensureCollections,
+  safeMap,
+  own,
   // Groups, frames, z (structure.js).
   groupsOf: Structure.groupsOf,
   groupMembers: Structure.groupMembers,

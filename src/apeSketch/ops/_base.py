@@ -519,6 +519,54 @@ def require_id(name: str, value: str) -> str:
     return stripped
 
 
+JS_RESERVED_IDS: frozenset[str] = frozenset(
+    {
+        "__proto__",
+        "__defineGetter__",
+        "__defineSetter__",
+        "__lookupGetter__",
+        "__lookupSetter__",
+        "constructor",
+        "hasOwnProperty",
+        "isPrototypeOf",
+        "propertyIsEnumerable",
+        "toLocaleString",
+        "toString",
+        "valueOf",
+    }
+)
+"""Names every plain JavaScript object already answers to (``Object.prototype``).
+
+A board keeps pages and objects in maps keyed by id; an id such as
+``__proto__`` or ``constructor`` would reach the prototype instead of an
+entry. The host never lets a new page, object, group or table part take one
+(:func:`require_new_id`); the board guards its maps as well, for files saved
+before the rule (``static/kinds/index.js`` ``safeMap``).
+"""
+
+UNSAFE_ID_CHARS = re.compile(r"[\x00-\x1f\x7f-\x9f\u061c\u200e\u200f\u202a-\u202e\u2066-\u2069]")
+"""Control characters and bidirectional overrides: never in a new id, never in a page name."""
+
+
+def require_new_id(name: str, value: str) -> str:
+    """``value``, the id of something new, refused when it could not be a key on the board.
+
+    That is a name of :data:`JS_RESERVED_IDS` or one holding a control
+    character or a bidirectional override (:data:`UNSAFE_ID_CHARS`). Ids
+    already on a page are not judged: a file saved before the rule keeps
+    loading, and its objects can still be edited and erased.
+    """
+    if value in JS_RESERVED_IDS:
+        raise DocumentError(
+            f"{name} {value!r} is a reserved name (a board's maps already use it): pick another"
+        )
+    if UNSAFE_ID_CHARS.search(value) is not None:
+        raise DocumentError(
+            f"{name} {value!r} must not contain control characters or bidirectional overrides"
+        )
+    return value
+
+
 def require_str(data: dict[str, Any], key: str) -> str:
     value = data.get(key)
     if not isinstance(value, str):

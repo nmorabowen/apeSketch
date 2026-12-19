@@ -18,6 +18,44 @@ export const PAGE_OPS = new Set(["add_page", "rename_page", "move_page", "delete
 /** Longest page name (ops/page.py PAGE_NAME_MAX). */
 export const PAGE_NAME_MAX = 80;
 
+// Control characters and bidirectional overrides (ops/_base.py UNSAFE_ID_CHARS).
+const UNSAFE_NAME_CHARS = /[\u0000-\u001f\u007f-\u009f\u061c\u200e\u200f\u202a-\u202e\u2066-\u2069]/g;
+
+/**
+ * A page name as the host keeps it (ops/page.py page_name): control characters
+ * and bidirectional overrides dropped, trimmed. A name with a line break is
+ * refused by the host; the strip never sends one (it turns them into spaces).
+ */
+export function cleanPageName(name) {
+  const text = String(name == null ? "" : name).trim();
+  if (/[\r\n]/.test(text)) return text;
+  return text.replace(UNSAFE_NAME_CHARS, "").trim();
+}
+
+/**
+ * The page `pid` of `doc`, only when it is one of its own pages: a page id such
+ * as "constructor" must never answer with Object.prototype (the host refuses
+ * such ids for a new page; a file saved before may hold one).
+ */
+export function pageOf(doc, pid) {
+  const pages = doc && doc.pages;
+  return pages && Object.prototype.hasOwnProperty.call(pages, pid) ? pages[pid] : undefined;
+}
+
+/** `map` as an object without a prototype (kinds/index.js safeMap; pages.js loads alone). */
+function safeMap(map) {
+  if (map && Object.getPrototypeOf(map) === null) return map;
+  const out = Object.create(null);
+  if (map) for (const key of Object.keys(map)) out[key] = map[key];
+  return out;
+}
+
+/** Make `doc.pages` a map safe for any page id off the wire (call on every snapshot). */
+export function hardenPages(doc) {
+  if (doc) doc.pages = safeMap(doc.pages);
+  return doc;
+}
+
 /**
  * The deep link in a location hash, or null when it names none of page, obj
  * or region. A region is {x, y, width, height} in page px; a malformed one
@@ -56,14 +94,14 @@ export function pageOrder(doc) {
   const listed = doc && Array.isArray(doc.page_order) ? doc.page_order : [];
   const out = [];
   for (const pid of [...listed, ...Object.keys(pages)]) {
-    if (pages[pid] && !out.includes(pid)) out.push(pid);
+    if (pageOf(doc, pid) && !out.includes(pid)) out.push(pid);
   }
   return out;
 }
 
 /** What the strip calls a page: its name, else "Page <n>" by its place. */
 export function pageLabel(doc, pid) {
-  const page = doc && doc.pages && doc.pages[pid];
+  const page = pageOf(doc, pid);
   if (page && page.name) return page.name;
   const at = pageOrder(doc).indexOf(pid);
   return at >= 0 ? `Page ${at + 1}` : pid;
@@ -78,10 +116,9 @@ export function pageAfterDelete(before, deleted, after) {
 
 /** A page id no page has: pg-<6 letters or digits>. */
 export function newPageId(doc, random = Math.random) {
-  const pages = (doc && doc.pages) || {};
   for (;;) {
     const id = `pg-${random().toString(36).slice(2, 8)}`;
-    if (id.length === 9 && !pages[id]) return id;
+    if (id.length === 9 && !pageOf(doc, id)) return id;
   }
 }
 
@@ -93,27 +130,29 @@ export function newPageId(doc, random = Math.random) {
  */
 export function applyPageOp(doc, op, emptyPage) {
   if (!op || !PAGE_OPS.has(op.op)) return null;
-  if (!doc.pages) doc.pages = {};
+  hardenPages(doc);
   const order = pageOrder(doc);
   const pid = op.page_id || "p0";
   const result = { op: op.op, pageId: pid, before: order.slice() };
   if (op.op === "add_page") {
-    if (doc.pages[pid]) return result;
-    const model = doc.pages[doc.active_page_id] || doc.pages[order[0]] || null;
+    if (pageOf(doc, pid)) return result;
+    const model = pageOf(doc, doc.active_page_id) || pageOf(doc, order[0]) || null;
     const page = emptyPage(pid);
     if (model) {
       page.width = model.width;
       page.height = model.height;
       page.background = model.background;
     }
-    if (op.name) page.name = op.name;
+    const name = cleanPageName(op.name);
+    if (name) page.name = name;
     doc.pages[pid] = page;
     const at = op.position == null ? order.length : Math.min(op.position, order.length);
     order.splice(at, 0, pid);
   } else if (op.op === "rename_page") {
-    const page = doc.pages[pid];
+    const page = pageOf(doc, pid);
     if (!page) return result;
-    if (op.name) page.name = op.name;
+    const name = cleanPageName(op.name);
+    if (name) page.name = name;
     else delete page.name;
   } else if (op.op === "move_page") {
     const at = order.indexOf(pid);
@@ -121,7 +160,7 @@ export function applyPageOp(doc, op, emptyPage) {
     order.splice(at, 1);
     order.splice(Math.min(op.position, order.length), 0, pid);
   } else if (op.op === "delete_page") {
-    if (!doc.pages[pid] || order.length <= 1) return result;
+    if (!pageOf(doc, pid) || order.length <= 1) return result;
     delete doc.pages[pid];
     order.splice(order.indexOf(pid), 1);
     if (doc.active_page_id === pid) doc.active_page_id = pageAfterDelete(result.before, pid, order);
@@ -135,31 +174,58 @@ export function applyPageOp(doc, op, emptyPage) {
  * A rollback's `structure` (spec item 17): every page's header in the new
  * order (src/apeSketch/document.py RevertResult.structure). Pages it lacks go,
  * pages it names that `doc` lacks come empty (the rollback's patch fills them),
- * names, sizes, backgrounds and the order follow; the default page moves if it
- * went. Returns the page order before, or null when `headers` names no page.
+ * names, sizes, backgrounds and the order follow; the header marked `default`
+ * is the default page (else the default moves if it went). Returns the page
+ * order before, or null when `headers` names no page.
+ *
+ * `keep(pid)` names a page this device added that the host has not applied
+ * yet (its add_page is still on the way, so it lands after the rollback): it
+ * stays, at its place, as rollback.js keeps an object the host has not heard
+ * of (rollback.js inFlight).
  */
-export function applyPageStructure(doc, headers, emptyPage) {
-  if (!doc.pages) doc.pages = {};
+export function applyPageStructure(doc, headers, emptyPage, keep = () => false) {
+  hardenPages(doc);
   const before = pageOrder(doc);
   const order = [];
+  let marked = null;
   for (const header of headers || []) {
     if (!header || typeof header.page_id !== "string" || order.includes(header.page_id)) continue;
     const pid = header.page_id;
-    const page = doc.pages[pid] || (doc.pages[pid] = emptyPage(pid));
+    const page = pageOf(doc, pid) || (doc.pages[pid] = emptyPage(pid));
     if (header.name) page.name = header.name;
     else delete page.name;
     if (typeof header.width === "number") page.width = header.width;
     if (typeof header.height === "number") page.height = header.height;
     if (typeof header.background === "string") page.background = header.background;
+    if (header.default === true) marked = pid;
     order.push(pid);
   }
   if (!order.length) return null;
+  before.forEach((pid, at) => {
+    if (!order.includes(pid) && keep(pid)) order.splice(Math.min(at, order.length), 0, pid);
+  });
   for (const pid of before) {
     if (!order.includes(pid)) delete doc.pages[pid];
   }
   doc.page_order = order;
-  if (!doc.pages[doc.active_page_id]) doc.active_page_id = pageAfterDelete(before, doc.active_page_id, order);
+  if (marked) doc.active_page_id = marked;
+  else if (!pageOf(doc, doc.active_page_id)) doc.active_page_id = pageAfterDelete(before, doc.active_page_id, order);
   return before;
+}
+
+/**
+ * Whether `op` (sent by this device, or heard from the host) takes away the
+ * page `shown`: board.js ends or drops what is in progress there first.
+ */
+export function takesPage(doc, op, shown) {
+  if (!op || op.op !== "delete_page" || (op.page_id || "p0") !== shown) return false;
+  return !!pageOf(doc, shown) && pageOrder(doc).length > 1;
+}
+
+/** Whether a rollback's `structure` leaves out the page `shown` (it goes). */
+export function structureDrops(headers, shown, keep = () => false) {
+  const listed = (headers || []).some((h) => h && h.page_id === shown);
+  return !!(headers && headers.length) && !listed && !keep(shown);
 }
 
 // ---------------------------------------------------------------- this device's page
@@ -267,11 +333,11 @@ export function createPageStrip(deps) {
 
   function rename(pid) {
     const doc = deps.doc();
-    const page = doc && doc.pages && doc.pages[pid];
+    const page = pageOf(doc, pid);
     if (!page) return;
     const typed = window.prompt("Page name", page.name || pageLabel(doc, pid));
     if (typed == null) return;
-    const name = typed.replace(/[\r\n]+/g, " ").trim().slice(0, PAGE_NAME_MAX);
+    const name = cleanPageName(typed.replace(/[\r\n]+/g, " ")).slice(0, PAGE_NAME_MAX);
     if (name === (page.name || "")) return;
     deps.send({ op: "rename_page", page_id: pid, name });
   }
@@ -286,7 +352,7 @@ export function createPageStrip(deps) {
 
   function remove(pid) {
     const doc = deps.doc();
-    const page = doc && doc.pages && doc.pages[pid];
+    const page = pageOf(doc, pid);
     if (!page) return;
     if (pageOrder(doc).length <= 1) {
       deps.status("a board keeps at least one page");

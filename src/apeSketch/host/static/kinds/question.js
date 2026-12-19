@@ -175,12 +175,12 @@ function questionSnapshot(q, pageId) {
 
 /** The answer candidates `ids` on `page` ({id: obj}), or null if one is missing, locked or no answer. */
 function candidates(page, ids, kinds) {
-  const out = {};
+  const out = Object.create(null); // keyed by wire ids (kinds/index.js safeMap)
   for (const id of ids || []) {
     let obj = null;
     for (const coll of kinds) {
       const map = page && page[coll];
-      if (map && map[id]) obj = map[id];
+      if (map && map[id] && Object.prototype.hasOwnProperty.call(map, id)) obj = map[id];
     }
     if (!obj || obj.locked) return null;
     out[id] = obj;

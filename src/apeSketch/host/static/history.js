@@ -84,7 +84,8 @@
     const listed = doc && Array.isArray(doc.page_order) ? doc.page_order : [];
     const out = [];
     for (const pid of [...listed, ...Object.keys(pages)]) {
-      if (pages[pid] && !out.includes(pid)) out.push(pid);
+      // Own pages only: a page id such as "constructor" is not Object.prototype's.
+      if (Object.prototype.hasOwnProperty.call(pages, pid) && pages[pid] && !out.includes(pid)) out.push(pid);
     }
     return out;
   }

@@ -31,7 +31,7 @@ import { flattenBlocksPlain } from "./kinds/text.js";
 import { blocksToFragment } from "./editordom.js";
 import { createResync } from "./resync.js";
 import { createPresence, drawCursors } from "./presence.js";
-import { applyRollback } from "./rollback.js";
+import { applyRollback, inFlight } from "./rollback.js";
 import { JOURNAL_WINDOW, createAgentPanel, objectLabel } from "./agentpanel.js";
 import { createShapeDock } from "./shapedock.js";
 import { createHistoryPanel } from "./historypanel.js";
@@ -57,12 +57,15 @@ import {
   applyPageStructure,
   createPageStrip,
   formatDeepLink,
+  hardenPages,
   pageAfterDelete,
   pageLabel,
   pageOrder,
   parseDeepLink,
   rememberPage,
   storedPage,
+  structureDrops,
+  takesPage,
 } from "./pages.js";
 import { createViewSuggestions } from "./viewsuggestions.js";
 
@@ -384,6 +387,16 @@ import { createViewSuggestions } from "./viewsuggestions.js";
    * }}
    */
   let partialSession = null;
+
+  // What this board sent and when (rollback.js inFlight): each op with the
+  // newest revision the board had heard of then. A rollback re-applies the
+  // ones still on their way to the host; a snapshot clears it.
+  const SENT_LOG_LIMIT = 256;
+  /** @type {{op: object, seen: number}[]} */
+  const sentLog = [];
+  let seenRev = 0;
+  // True while the board applies what the host sent (not what this device does).
+  let applyingRemote = false;
 
   // Strokes are baked into cached layers, one per run of consecutive strokes
   // in the page's z_order; images and text between runs are drawn directly.
@@ -1504,7 +1517,10 @@ import { createViewSuggestions } from "./viewsuggestions.js";
 
   function applySnapshotMessage(msg) {
     if (!msg || !msg.document) return;
-    documentState = msg.document;
+    // Page ids off the wire key a map without a prototype (pages.js hardenPages).
+    documentState = hardenPages(msg.document);
+    seenRev = typeof msg.rev === "number" ? msg.rev : 0;
+    sentLog.length = 0;
     setClaims(msg.claims);
     if (documentState.pages) {
       for (const pid of Object.keys(documentState.pages)) ensureZOrder(documentState.pages[pid]);
@@ -3835,7 +3851,7 @@ import { createViewSuggestions } from "./viewsuggestions.js";
       // A relative op (move_strokes) puts the board's copy back first, or this
       // tab would move it twice; absolute boxes need no reset (ADR 0015).
       ops.push(...kind.move.commit(entries, Kinds.objectsOf(page, kind), pageId(), dx, dy));
-      const states = {};
+      const states = Object.create(null); // keyed by wire ids (kinds/index.js safeMap)
       for (const [id, snap] of entries) states[id] = kind.move.before(snap);
       before[kind.collection] = states;
     }
@@ -5946,7 +5962,7 @@ import { createViewSuggestions } from "./viewsuggestions.js";
    */
   function applyLocalOp(op, { paint = true } = {}) {
     if (!documentState) {
-      documentState = { active_page_id: "p0", pages: { p0: emptyPage("p0") } };
+      documentState = hardenPages({ active_page_id: "p0", pages: { p0: emptyPage("p0") } });
     }
     if (PAGE_OPS.has(op.op)) {
       applyLocalPageOp(op);
@@ -6024,6 +6040,13 @@ import { createViewSuggestions } from "./viewsuggestions.js";
    */
   function applyLocalPageOp(op) {
     const shown = pageId();
+    if (takesPage(documentState, op, shown)) {
+      // What is in progress on the page goes first: this device's own delete
+      // sends it before the delete_page; another device's delete already took
+      // the page off the host, so it is dropped here, never sent there.
+      if (applyingRemote) dropPageWork();
+      else finishPageWork();
+    }
     const result = applyPageOp(documentState, op, emptyPage);
     if (result && result.deleted && result.deleted === shown) {
       showPage(pageAfterDelete(result.before, shown, pageOrder(documentState)), {
@@ -6034,9 +6057,45 @@ import { createViewSuggestions } from "./viewsuggestions.js";
     renderPageStrip();
   }
 
+  /** The stroke, erase or text edit in progress on this device's page, sent now. */
+  function finishPageWork() {
+    endStrokeIfAny();
+    if (partialSession) commitPartialSession();
+    if (editingTextId) commitTextEditor();
+    flushSyncOps();
+  }
+
+  /**
+   * The stroke, erase or text edit in progress on this device's page, dropped:
+   * the page is gone on the host, so ending them there would only be refused
+   * (and a refusal reloads the board).
+   */
+  function dropPageWork() {
+    const gone = pageId();
+    if (currentStrokeId) {
+      if (flushTimer) clearInterval(flushTimer);
+      flushTimer = null;
+      currentStrokeId = null;
+      openStroke = null;
+      baseFrameValid = false;
+      inkLockedToRule = false;
+    }
+    partialSession = null;
+    if (editingTextId) closeTextEditorDom(editingKind);
+    for (let i = pendingSyncOps.length - 1; i >= 0; i--) {
+      if ((pendingSyncOps[i].page_id || "p0") === gone) pendingSyncOps.splice(i, 1);
+    }
+  }
+
+  /** A page this device added that the host has not applied yet (rollback.js inFlight). */
+  function pagePending(msg) {
+    const later = inFlight(sentLog, msg);
+    return (pid) => later.some(({ op }) => op.op === "add_page" && op.page_id === pid);
+  }
+
   /** A rollback's `structure` (pages.js applyPageStructure); this device's page follows. */
-  function applyRollbackStructure(headers) {
-    const before = applyPageStructure(documentState, headers, emptyPage);
+  function applyRollbackStructure(headers, keep = () => false) {
+    const before = applyPageStructure(documentState, headers, emptyPage, keep);
     // The page this device showed was taken away: the page now in its place.
     if (before && viewPageId && !documentState.pages[viewPageId]) {
       viewPageId = pageAfterDelete(before, viewPageId, pageOrder(documentState));
@@ -6048,25 +6107,34 @@ import { createViewSuggestions } from "./viewsuggestions.js";
   function applyRollbackMessage(msg) {
     if (!documentState) return;
     const shown = pageId();
-    // Pages it added, renamed, moved or took away come first (spec item 17).
-    if (Array.isArray(msg.structure)) applyRollbackStructure(msg.structure);
+    // Pages it added, renamed, moved or took away come first (spec item 17); a
+    // page this device just added and the host has not applied yet stays.
+    if (Array.isArray(msg.structure)) {
+      const keep = pagePending(msg);
+      if (structureDrops(msg.structure, shown, keep)) dropPageWork();
+      applyRollbackStructure(msg.structure, keep);
+    }
     // A patch for a page this board no longer has (taken away since) is dropped;
     // one for a page it does not show changes only the copy (no selection, no paint).
     const here = (patch) => patch.page_id === pageId();
     const known = (msg.pages || []).filter((patch) => documentState.pages[patch.page_id]);
+    // This device's ops still on their way land after the rollback: they apply
+    // again on what it set (rollback.js inFlight).
     const off = applyRollback(
       Kinds,
       documentState,
       { ...msg, pages: known.filter((patch) => !here(patch)) },
       offPageServices,
-      emptyPage
+      emptyPage,
+      sentLog
     );
     const { backgrounds, touched } = applyRollback(
       Kinds,
       documentState,
       { ...msg, pages: known.filter(here) },
       kindServices,
-      emptyPage
+      emptyPage,
+      sentLog
     );
     touched.push(...off.touched);
     if (backgrounds[pageId()]) applyPageBackground(backgrounds[pageId()]);
@@ -6126,6 +6194,11 @@ import { createViewSuggestions } from "./viewsuggestions.js";
     if (!ops.length) return;
     if (resync.hold(ops)) return;
     resync.sent(ops.length);
+    for (const op of ops) {
+      if (PEN_OPS.has(op.op)) continue;
+      sentLog.push({ op, seen: seenRev });
+    }
+    if (sentLog.length > SENT_LOG_LIMIT) sentLog.splice(0, sentLog.length - SENT_LOG_LIMIT);
     const t0 = performance.now();
     if (ws && ws.readyState === WebSocket.OPEN) {
       if (ops.length === 1) {
@@ -6253,8 +6326,9 @@ import { createViewSuggestions } from "./viewsuggestions.js";
   function pageWith(before = {}) {
     const page = currentPage() || {};
     const merge = (live, changed) => {
-      if (!changed) return live || {};
-      const out = { ...(live || {}) };
+      if (!changed) return live || Object.create(null);
+      const out = Kinds.safeMap(null);
+      Object.assign(out, live || {});
       for (const [id, value] of Object.entries(changed)) out[id] = { ...(out[id] || {}), ...value };
       return out;
     };
@@ -6385,23 +6459,36 @@ import { createViewSuggestions } from "./viewsuggestions.js";
       // batch. No snapshot, so a stroke or edit in progress and this device's undo
       // history stay as they are (rollback.js).
       if (msg.type === "rollback") {
-        applyRollbackMessage(msg);
+        heardRemote(msg, () => applyRollbackMessage(msg));
         agentPanel.heard(msg);
         return;
       }
       if (msg.type === "op" && msg.op) {
-        applyLocalOp(msg.op);
+        heardRemote(msg, () => applyLocalOp(msg.op));
         return;
       }
       // A batch is one revision: every op of it through the same local path.
       if ((msg.type === "batch" || msg.type === "ops") && Array.isArray(msg.ops)) {
-        for (const op of msg.ops) {
-          applyLocalOp(op, { paint: false });
-        }
+        heardRemote(msg, () => {
+          for (const op of msg.ops) {
+            applyLocalOp(op, { paint: false });
+          }
+        });
         scheduleRedraw();
         if (msg.type === "batch") agentPanel.heard(msg);
       }
     };
+  }
+
+  /** Apply what the host sent (a revision `msg.rev`), marked as remote. */
+  function heardRemote(msg, apply) {
+    applyingRemote = true;
+    try {
+      apply();
+    } finally {
+      applyingRemote = false;
+    }
+    if (typeof msg.rev === "number" && msg.rev > seenRev) seenRev = msg.rev;
   }
 
   function flushPoints() {
@@ -6659,7 +6746,7 @@ import { createViewSuggestions } from "./viewsuggestions.js";
       if (holder && !Kinds.objectOf(livePage, holder).locked) outOps.push({ op: "set_frame", frame_id: holder, add: pieces, remove: [], page_id: pageId() });
     }
 
-    const before = {};
+    const before = Object.create(null); // keyed by wire ids (kinds/index.js safeMap)
     for (const sid of touched) {
       const orig = originals.get(sid);
       if (orig) before[sid] = { ...orig, stroke_id: sid };

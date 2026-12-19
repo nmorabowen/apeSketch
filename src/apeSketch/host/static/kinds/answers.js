@@ -108,12 +108,34 @@ export function linkAnswer(page, kindName, obj) {
   return q.question_id;
 }
 
+/**
+ * Whether a linked stroke or text box counts as an answer: a text box once it
+ * holds text (kinds/question.py counts_as_answer). The empty box a click in a
+ * zone makes is linked, but answers nothing until the person types.
+ */
+export function countsAsAnswer(kindName, obj) {
+  if (kindName !== "text") return true;
+  return String((obj && obj.content) || "").trim() !== "";
+}
+
+/**
+ * The question a new stroke or text box answers, from the answer_of its op
+ * names, as Document._answer_target keeps it: the link stays while that
+ * question is on the page and is dropped when it is not (the host refuses an
+ * agent's link to a missing or closed question, so none reaches a board).
+ */
+export function namedAnswer(page, answerOf) {
+  if (!answerOf) return null;
+  const questions = questionsOf(page);
+  return Object.prototype.hasOwnProperty.call(questions, answerOf) ? answerOf : null;
+}
+
 /** Ids of the strokes and text boxes on `page` that answer `questionId`, in z order. */
 export function answerIds(page, questionId) {
   const found = new Set();
-  for (const map of [page && page.strokes, page && page.texts]) {
+  for (const [kindName, map] of [["stroke", page && page.strokes], ["text", page && page.texts]]) {
     for (const [id, obj] of Object.entries(map || {})) {
-      if (obj && obj.answer_of === questionId) found.add(id);
+      if (obj && obj.answer_of === questionId && countsAsAnswer(kindName, obj)) found.add(id);
     }
   }
   if (found.size < 2) return [...found];

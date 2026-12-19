@@ -21,8 +21,19 @@ Links change only there and through ``set_answer_of``: moving an answer out of
 the zone does not unlink it, moving one in does not link it, and erasing the
 question leaves its answers' ``answer_of`` in place (no answer is reported for
 a question that is not on the page; bringing the question back brings the
-links back). A locked question still takes answers: the lock keeps the card
+links back). So an agent may not ask a new question under an id such links
+still name (``Document._refuse_question_rules``): it would take the old
+answers. A locked question still takes answers: the lock keeps the card
 from changing, and linking changes the answer, not the card.
+
+A text box counts as an answer only once it holds text (:func:`counts_as_answer`):
+the empty box a click in the zone makes answers nothing yet.
+
+``answer_of`` sent on a new stroke or text box (``Document._answer_target``):
+an agent's must name an open question on the same page, and one the agent
+asked unless ``allow_foreign`` names it (questions are for the person); a
+person's board sends it on undo and on the eraser's pieces of an answer, and
+it is kept while the question is on the page, dropped otherwise.
 
 ``status`` is ``open`` (taking answers) or ``answered`` (the asker, or the
 person, closed it: ink in the zone is no longer linked). The card shows its
@@ -285,14 +296,38 @@ def link_answer(page: Any, obj: Any) -> str | None:
     return question.question_id
 
 
+def counts_as_answer(obj: Any) -> bool:
+    """Whether a linked stroke or text box counts as an answer: a text box once it holds text.
+
+    A person who clicks in a zone gets an empty text box linked to the
+    question; it answers nothing until they type in it (and stops when they
+    empty it again). The link itself stays.
+    """
+    if getattr(obj, "kind", None) == "text":
+        return str(getattr(obj, "content", "")).strip() != ""
+    return True
+
+
+def linked_to(page: Any, question_id: str) -> bool:
+    """Whether any stroke or text box on ``page`` names ``question_id`` in ``answer_of``."""
+    return any(
+        getattr(obj, "answer_of", None) == question_id
+        for kind in ANSWER_KINDS
+        for obj in page.by_kind.get(kind, {}).values()
+    )
+
+
 def answers_of(page: Any, question_id: str) -> list[Any]:
-    """The objects on ``page`` that answer ``question_id``, bottom of the z-order first."""
+    """The objects on ``page`` that answer ``question_id``, bottom of the z-order first.
+
+    An empty text box linked to it is not one yet (:func:`counts_as_answer`).
+    """
     if page is None:
         return []
     found: dict[str, Any] = {}
     for kind in ANSWER_KINDS:
         for oid, obj in page.by_kind.get(kind, {}).items():
-            if getattr(obj, "answer_of", None) == question_id:
+            if getattr(obj, "answer_of", None) == question_id and counts_as_answer(obj):
                 found[oid] = obj
     if len(found) < 2:
         return list(found.values())

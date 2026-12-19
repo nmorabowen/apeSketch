@@ -9,7 +9,7 @@
  * undo inverses).
  */
 
-import { answersChanged, linkAnswer } from "./answers.js";
+import { answersChanged, linkAnswer, namedAnswer } from "./answers.js";
 import { headPad, headSize, isDecorated, styleExtras } from "./linestyle.js";
 import { erasable } from "./structure.js";
 
@@ -339,9 +339,11 @@ export default {
         layer: op.layer || "default",
         open: false,
       };
-      // Never linked by the zone rule: only the answer_of it names (spec item 14).
-      if (op.answer_of) {
-        stroke.answer_of = op.answer_of;
+      // Never linked by the zone rule: only the answer_of it names, while that
+      // question is on the page (spec item 14, answers.js namedAnswer).
+      const answerOf = namedAnswer(page, op.answer_of);
+      if (answerOf) {
+        stroke.answer_of = answerOf;
         answersChanged();
       }
       // "above": directly above that object instead of on top (a partial-erase
