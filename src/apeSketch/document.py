@@ -8,7 +8,10 @@ JSON is replayed (or its pages read) and restacked into one z-order.
 
 Each op kind ``<kind>`` is handled by a ``_<kind>`` method on Document;
 ``_dispatch`` finds it by that naming convention. Adding an op means
-one op class (in ``apeSketch.ops``) plus one handler method here.
+one op class (in ``apeSketch.ops``) plus one handler method here, or an
+``apply(page)`` method on the op class itself, which ``_dispatch`` calls when
+Document has no ``_<kind>`` (the way for a new object kind's ops, so its lane
+does not edit this file; ``AProjects/guides/adding-an-object-kind.md``).
 
 ``apply`` commits one op as one revision. ``apply_batch`` commits several
 ops as one revision, all or none (ADR 0016 §3, §9). A handler reaches its
@@ -326,9 +329,17 @@ class Document:
     def _dispatch(self, op: Op) -> None:
         kind = getattr(op, "kind", None)
         handler = getattr(self, f"_{kind}", None) if isinstance(kind, str) else None
-        if handler is None or not callable(handler):
-            raise DocumentError(f"unknown op type {type(op)!r}")
-        handler(op)
+        if handler is not None and callable(handler):
+            handler(op)
+            return
+        # An op class may carry its own handler instead: ``apply(page)`` changes
+        # the page it names (the copy, inside a batch) or raises DocumentError.
+        apply: object = getattr(op, "apply", None)
+        page_id: object = getattr(op, "page_id", None)
+        if callable(apply) and isinstance(page_id, str):
+            apply(self._ensure_page(page_id))
+            return
+        raise DocumentError(f"unknown op type {type(op)!r}")
 
     def _resolve_batch(
         self, ops: Sequence[Op | Mapping[str, Any]], author: str
