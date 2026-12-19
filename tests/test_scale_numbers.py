@@ -290,9 +290,10 @@ def test_no_sequence_of_scale_dimension_and_image_ops_breaks_a_number() -> None:
             pages = doc.to_dict()["pages"]
             _check_finite(pages, "pages")
             loaded = saved_and_loaded(doc)  # strict JSON, and it loads
-            # The scales load with the same numbers (a generic move may still push a
-            # free position past COORD_MAX, which a load clamps: not a scale's own).
+            # The whole board loads with the same numbers: a move past COORD_MAX is
+            # refused (ops/structure.py), so nothing a load would clamp is left.
             assert _scales(loaded) == _scales(pages), ops
+            assert loaded == doc.to_dict()["pages"], ops
         page = doc.page()
         for obj in [*page.scales.values(), *page.dimensions.values()]:
             summary = object_summary(obj, {})
@@ -301,7 +302,7 @@ def test_no_sequence_of_scale_dimension_and_image_ops_breaks_a_number() -> None:
             text = shown(d)
             assert "e+" not in text and "inf" not in text and "nan" not in text, text
         page_to_svg(page)
-    assert applied > 800  # the sequences did reach the cases (not all refused)
+    assert applied > 700  # the sequences did reach the cases (not all refused)
 
 
 def test_the_schema_and_the_host_agree_on_the_floors() -> None:

@@ -32,6 +32,7 @@ import {
   textFontCss,
   wrapBlockRuns,
 } from "../textwrap.js";
+import { clampCoord } from "./measure.js";
 import { dashArray, drawHeads, endDirection, headParts, headSize } from "./linestyle.js";
 import { midpoint, pointsBox, route, segmentDistance, SIDES } from "./routing.js";
 import { erasable, homeOf, noteHome, objectBounds, usePageSource } from "./structure.js";
@@ -109,8 +110,10 @@ export function pinEnds(conn, page) {
   if (!isBound(conn.start) && !isBound(conn.end)) return null;
   const { points } = routed(conn, page);
   const out = {};
-  if (isBound(conn.start)) out.start = points[0];
-  if (isBound(conn.end)) out.end = points[points.length - 1];
+  // Inside ±COORD_MAX, as the host's ConnectorEnd.free clamps a freed end.
+  const clamp = ([x, y]) => [clampCoord(x), clampCoord(y)];
+  if (isBound(conn.start)) out.start = clamp(points[0]);
+  if (isBound(conn.end)) out.end = clamp(points[points.length - 1]);
   return out;
 }
 

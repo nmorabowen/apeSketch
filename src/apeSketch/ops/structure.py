@@ -23,6 +23,7 @@ from typing import Any, ClassVar, cast
 
 from apeSketch import structure
 from apeSketch.errors import DocumentError
+from apeSketch.limits import COORD_MAX
 from apeSketch.ops._base import Footprint, finite, register, require_id, require_str
 from apeSketch.types import Page, PageObject
 
@@ -85,6 +86,9 @@ class Move:
         moving = structure.carried(page, self.ids)
         structure.refuse_locked(page, moving, "moving it needs it unlocked")
         objs = [page.get(oid) for oid in moving]
+        for obj in objs:
+            assert obj is not None
+            _refuse_out_of_range(obj, self.dx, self.dy)
         for obj in objs:
             assert obj is not None
             structure.translate(obj, self.dx, self.dy)
@@ -350,3 +354,42 @@ class Ungroup:
     @classmethod
     def from_payload(cls, data: dict[str, Any], page_id: str) -> Ungroup:
         return cls(ids=_ids_field(data), page_id=page_id)
+
+
+def _refuse_out_of_range(obj: PageObject, dx: float, dy: float) -> None:
+    """Refuse a move that would put a coordinate of ``obj`` past ``COORD_MAX``.
+
+    Before anything moves, so the op stays all or nothing. A load clamps such a
+    coordinate (``limits.repair_numbers``), so a file saved after it would come
+    back different; refusing keeps the board and its file the same.
+    """
+
+    def walk(value: object, key: str = "") -> None:
+        if isinstance(value, dict):
+            for k, v in cast("dict[str, object]", value).items():
+                walk(v, k)
+        elif isinstance(value, list):
+            items = cast("list[object]", value)
+            if key == "points":
+                for point in items:
+                    if isinstance(point, list) and len(cast("list[object]", point)) >= 2:
+                        pair = cast("list[object]", point)
+                        check(pair[0], dx)
+                        check(pair[1], dy)
+            else:
+                for v in items:
+                    walk(v, key)
+        elif key == "x":
+            check(value, dx)
+        elif key == "y":
+            check(value, dy)
+
+    def check(value: object, delta: float) -> None:
+        if isinstance(value, (int, float)) and not isinstance(value, bool):
+            if abs(float(value) + delta) > COORD_MAX:
+                raise DocumentError(
+                    f"moving {obj.kind} {obj.id!r} by ({dx:g}, {dy:g}) would put it past "
+                    f"the coordinate limit of +/-{COORD_MAX:g}"
+                )
+
+    walk(obj.to_dict())

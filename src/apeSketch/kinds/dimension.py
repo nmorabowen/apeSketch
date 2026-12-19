@@ -85,7 +85,9 @@ class DimEnd:
 
     @classmethod
     def free(cls, x: float, y: float) -> DimEnd:
-        return cls(x=float(x), y=float(y))
+        # Inside ±COORD_MAX: a pinned end (an object's anchor) can lie past it, and a
+        # load would clamp it, so the saved file would come back different.
+        return cls(x=limits.clamp_coord(float(x)), y=limits.clamp_coord(float(y)))
 
 
 def _fraction(name: str, value: object) -> float:

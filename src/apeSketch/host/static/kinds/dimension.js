@@ -488,8 +488,9 @@ export default {
     if (!isBound(dim.start) && !isBound(dim.end) && dim.scale_id == null) return null;
     const [p1, p2] = dimensionPoints(dim, page);
     const out = {};
-    if (isBound(dim.start)) out.start = p1;
-    if (isBound(dim.end)) out.end = p2;
+    // Inside ±COORD_MAX, as the host's DimEnd.free clamps a freed end.
+    if (isBound(dim.start)) out.start = [M.clampCoord(p1[0]), M.clampCoord(p1[1])];
+    if (isBound(dim.end)) out.end = [M.clampCoord(p2[0]), M.clampCoord(p2[1])];
     if (dim.scale_id != null) out.scale_id = dim.scale_id;
     return out;
   },
