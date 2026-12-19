@@ -8,7 +8,7 @@ from typing import Any, ClassVar
 from apeSketch.errors import DocumentError
 from apeSketch.kinds._render import DASHES, HEADS
 from apeSketch.ops._base import Footprint, points_from_raw, register, require_id, require_str
-from apeSketch.types import InkPoint, StrokeStyle
+from apeSketch.types import InkPoint, Page, StrokeStyle
 
 STYLE_FIELDS = ("color", "width", "dash", "head_start", "head_end", "closed", "fill")
 
@@ -131,7 +131,7 @@ class EndStroke:
 @dataclass(frozen=True, slots=True)
 class EraseStroke:
     kind: ClassVar[str] = "erase_stroke"
-    footprint: ClassVar[Footprint] = Footprint(targets=("stroke_id",))
+    footprint: ClassVar[Footprint] = Footprint(targets=("stroke_id",), erases=True)
 
     stroke_id: str
     page_id: str = "p0"
@@ -225,6 +225,11 @@ class ReplaceStrokePoints:
     def __post_init__(self) -> None:
         object.__setattr__(self, "stroke_id", require_id("stroke_id", self.stroke_id))
         object.__setattr__(self, "page_id", require_id("page_id", self.page_id))
+
+    def erased(self, page: Page) -> tuple[str, ...]:
+        """No points erase the stroke (``Footprint.erases``, only sometimes)."""
+        del page
+        return () if self.points else (self.stroke_id,)
 
     def to_dict(self) -> dict[str, Any]:
         return {

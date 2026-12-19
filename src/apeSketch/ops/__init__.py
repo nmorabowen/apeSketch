@@ -12,6 +12,12 @@ from typing import Any
 
 from apeSketch.errors import DocumentError
 from apeSketch.ops._base import REGISTRY
+from apeSketch.ops.connector import (
+    AddConnector,
+    EraseConnector,
+    SetConnectorEnds,
+    SetConnectorStyle,
+)
 from apeSketch.ops.equation import AddEquation, SetEquationSource
 from apeSketch.ops.frame import AddFrame, EraseFrame, SetFrame
 from apeSketch.ops.image import (
@@ -100,6 +106,10 @@ Op = (
     | EraseShape
     | AddEquation
     | SetEquationSource
+    | AddConnector
+    | SetConnectorEnds
+    | SetConnectorStyle
+    | EraseConnector
     | AddTable
     | SetCell
     | InsertRow
@@ -117,6 +127,7 @@ __all__ = [
     "SCHEMA_ID",
     "SCHEMA_V0",
     "UNITS",
+    "AddConnector",
     "AddFrame",
     "AddImage",
     "AddShape",
@@ -127,6 +138,7 @@ __all__ = [
     "ClearPage",
     "EndStroke",
     "Erase",
+    "EraseConnector",
     "EraseFrame",
     "EraseImage",
     "EraseShape",
@@ -140,6 +152,8 @@ __all__ = [
     "ReplaceImageSource",
     "ReplaceStrokePoints",
     "SetBackground",
+    "SetConnectorEnds",
+    "SetConnectorStyle",
     "SetFrame",
     "SetImageLock",
     "SetLock",

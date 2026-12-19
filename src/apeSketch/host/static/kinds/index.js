@@ -28,7 +28,11 @@
  *                                handles for this object (a collapsed frame)
  *   translate(obj, dx, dy)       optional: the `move` op's shift, when
  *                                move.capture/apply cannot do it
- *   undo                         {snapshot(obj, pageId) -> ops,
+ *   binds(obj), bindOps(obj, pageId, recreated), pin(obj, page),
+ *   release(obj, pinned, page)   optional: ids it is bound to (a connector), the
+ *                                ops that bind it again, and the erase-frees-end
+ *                                rule (structure.js pinBindings / releaseBindings)
+ *   undo                         {snapshot(obj, pageId, page) -> ops,
  *                                 invert: {op_name(op, page, pageId) -> ops},
  *                                 applicable: {op_name(op, page) -> op | null}}
  *
@@ -39,6 +43,7 @@
  * and the group / frame / z helpers board.js and history.js use.
  */
 
+import connector from "./connector.js";
 import equation from "./equation.js";
 import frame from "./frame.js";
 import image from "./image.js";
@@ -49,7 +54,9 @@ import table from "./table.js";
 import text from "./text.js";
 
 /** Every kind, in the order of the Python registry (and of saved page maps). */
-export const KINDS = Object.freeze([stroke, image, text, shape, frame, equation, table]);
+export const KINDS = Object.freeze([
+  stroke, image, text, shape, frame, equation, connector, table,
+]);
 
 export const KIND_BY_NAME = new Map();
 /** op name -> (page, op, b) => void: the board's mirror of each kind's ops. */
@@ -162,6 +169,9 @@ export const Kinds = Object.freeze({
   hiddenIds: Structure.hiddenIds,
   lockedAmong: Structure.lockedAmong,
   restoreOps: Structure.restoreOps,
+  pinBindings: Structure.pinBindings,
+  releaseBindings: Structure.releaseBindings,
+  objectBounds: Structure.objectBounds,
   structureOps: Structure.structureOps,
   snapshotsOf: Structure.snapshotsOf,
   // The host's lock rules, for the board's tools and history.js.

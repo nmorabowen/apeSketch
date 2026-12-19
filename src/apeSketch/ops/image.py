@@ -86,7 +86,7 @@ class AddImage:
 @dataclass(frozen=True, slots=True)
 class EraseImage:
     kind: ClassVar[str] = "erase_image"
-    footprint: ClassVar[Footprint] = Footprint(targets=("image_id",))
+    footprint: ClassVar[Footprint] = Footprint(targets=("image_id",), erases=True)
 
     image_id: str
     page_id: str = "p0"

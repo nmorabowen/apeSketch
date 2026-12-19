@@ -150,9 +150,19 @@ def test_schema_and_op_from_dict_agree_on_refusals(ops_validator: Any) -> None:
 # ---- saved documents
 
 
+def _adding_examples() -> list[dict[str, Any]]:
+    """Copies of the examples that add an object, connectors last (they bind to shapes)."""
+    adds = [
+        copy.deepcopy(example)
+        for _, example in OP_EXAMPLES
+        if example["op"].startswith("add_") or example["op"] == "begin_stroke"
+    ]
+    return sorted(adds, key=lambda example: example["op"] == "add_connector")
+
+
 def _every_kind_document() -> Document:
     doc = Document()
-    for _, example in OP_EXAMPLES:
+    for example in _adding_examples():
         if example["op"] == "add_equation" and not mathrender.available():
             # Without the [math] extra the op is refused; the object is still valid.
             doc.page().add(
@@ -167,8 +177,7 @@ def _every_kind_document() -> Document:
                 )
             )
             continue
-        if example["op"].startswith("add_") or example["op"] == "begin_stroke":
-            doc.apply_dict(copy.deepcopy(example))
+        doc.apply_dict(example)
     doc.apply_dict({"op": "append_points", "stroke_id": "s-1", "points": [[1, 1, 0, 0.5]]})
     doc.apply_dict({"op": "end_stroke", "stroke_id": "s-1"})
     doc.apply_dict({"op": "set_image_lock", "image_id": "i-plan", "locked": True})
@@ -226,10 +235,9 @@ def test_document_schema_rejects_broken_pages(doc_validator: Any) -> None:
 def _legacy_v1_ops(doc: Document) -> list[dict[str, Any]]:
     """The ops log a 0.1/0.2 file carried, from the examples the document was built with."""
     return [
-        copy.deepcopy(example)
-        for _, example in OP_EXAMPLES
-        if (example["op"].startswith("add_") or example["op"] == "begin_stroke")
-        and example["op"] != "add_equation"  # no 0.1/0.2 log holds one (spec 11)
+        example
+        for example in _adding_examples()
+        if example["op"] != "add_equation"  # no 0.1/0.2 log holds one (spec 11)
     ]
 
 

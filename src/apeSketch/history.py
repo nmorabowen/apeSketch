@@ -280,12 +280,13 @@ class History:
     ) -> tuple[tuple[str, ...], tuple[str, ...]]:
         """What a batch based on revision ``base`` would read or write that changed since.
 
-        Returns ``(ids, pages)``: the ids its ops target (or read, for parts:
-        ``OpIds.reads``) that were touched after ``base``, and the pages it
-        works on that changed as a whole after ``base``. Both empty means the
-        batch can be rebased. Pen ops and the objects the batch itself creates
-        never count (``made``: those earlier ops of the batch created, when
-        ``footprints`` is a part of it); nor do the parts of such an object.
+        Returns ``(ids, pages)``: the ids its ops target (or change as a
+        consequence: ``OpIds.dependents``; or read, for parts: ``OpIds.reads``)
+        that were touched after ``base``, and the pages it works on that
+        changed as a whole after ``base``. Both empty means the batch can be
+        rebased. Pen ops and the objects the batch itself creates never count
+        (``made``: those earlier ops of the batch created, when ``footprints``
+        is a part of it); nor do the parts of such an object.
 
         An op on every object of a page (``clear_page``) targets all of them:
         any change to the page makes it stale. An op on the page itself only
@@ -309,7 +310,7 @@ class History:
                             if rev > base and (page_id, obj_id) not in made
                         )
                     )
-                for obj_id in ids.targets:
+                for obj_id in (*ids.targets, *ids.dependents):
                     if _made(made, page_id, obj_id):
                         continue
                     if self.last_touched(page_id, obj_id) > base:

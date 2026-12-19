@@ -51,6 +51,7 @@
         "shapes": { "type": "object", "additionalProperties": { "$ref": "#/$defs/shape" } },
         "frames": { "type": "object", "additionalProperties": { "$ref": "#/$defs/frame" } },
         "equations": { "type": "object", "additionalProperties": { "$ref": "#/$defs/equation" } },
+        "connectors": { "type": "object", "additionalProperties": { "$ref": "#/$defs/connector" } },
         "tables": { "type": "object", "additionalProperties": { "$ref": "#/$defs/table" } }
       },
       "required": ["page_id", "width", "height", "background", "z_order", "strokes", "images", "texts"],
@@ -62,7 +63,7 @@
       "type": "object",
       "properties": {
         "id": { "$ref": "#/$defs/object_id" },
-        "kind": { "enum": ["stroke", "image", "text", "shape", "frame", "equation", "table"] },
+        "kind": { "enum": ["stroke", "image", "text", "shape", "frame", "equation", "connector", "table"] },
         "author": { "type": "string" },
         "layer": { "type": "string" },
         "locked": { "type": "boolean" },
@@ -264,6 +265,67 @@
         "color": { "$ref": "#/$defs/color" }
       },
       "required": ["equation_id", "source", "x", "y", "width", "height", "font_size", "color"],
+      "unevaluatedProperties": false
+    },
+    "connector_end": {
+      "description": "Bound to an object ({object_id, side, anchor}: the end follows the object's box) or free ({x, y}).",
+      "oneOf": [
+        {
+          "type": "object",
+          "properties": {
+            "object_id": { "$ref": "#/$defs/object_id" },
+            "side": { "enum": ["top", "right", "bottom", "left", "center", "auto"] },
+            "anchor": { "type": "number", "minimum": 0, "maximum": 1 }
+          },
+          "required": ["object_id", "side", "anchor"],
+          "additionalProperties": false
+        },
+        {
+          "type": "object",
+          "properties": { "x": { "type": "number" }, "y": { "type": "number" } },
+          "required": ["x", "y"],
+          "additionalProperties": false
+        }
+      ]
+    },
+    "connector": {
+      "description": "A line between two ends, each bound to an object on the page or free. Its route and label are derived from the bound objects' boxes when drawn (the snapshot layout reports them), never stored.",
+      "allOf": [{ "$ref": "#/$defs/envelope" }],
+      "properties": {
+        "kind": { "const": "connector" },
+        "connector_id": { "$ref": "#/$defs/object_id" },
+        "start": { "$ref": "#/$defs/connector_end" },
+        "end": { "$ref": "#/$defs/connector_end" },
+        "route": { "enum": ["straight", "elbow"] },
+        "color": { "$ref": "#/$defs/color" },
+        "width": { "$ref": "#/$defs/positive" },
+        "dash": { "enum": ["solid", "dashed", "dotted", "dashdot"] },
+        "head_start": { "enum": ["none", "arrow", "triangle", "dot", "bar"] },
+        "head_end": { "enum": ["none", "arrow", "triangle", "dot", "bar"] },
+        "opacity": { "type": "number", "minimum": 0, "maximum": 1 },
+        "label": { "type": "string" },
+        "label_blocks": { "type": "array", "items": { "$ref": "#/$defs/text_block" } },
+        "label_size": { "$ref": "#/$defs/positive" },
+        "label_color": { "$ref": "#/$defs/color" },
+        "label_width": { "$ref": "#/$defs/positive" }
+      },
+      "required": [
+        "connector_id",
+        "start",
+        "end",
+        "route",
+        "color",
+        "width",
+        "dash",
+        "head_start",
+        "head_end",
+        "opacity",
+        "label",
+        "label_blocks",
+        "label_size",
+        "label_color",
+        "label_width"
+      ],
       "unevaluatedProperties": false
     },
     "table_part_id": {

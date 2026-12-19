@@ -547,7 +547,7 @@ class TransformShape:
 @dataclass(frozen=True, slots=True)
 class EraseShape:
     kind: ClassVar[str] = "erase_shape"
-    footprint: ClassVar[Footprint] = Footprint(targets=("shape_id",))
+    footprint: ClassVar[Footprint] = Footprint(targets=("shape_id",), erases=True)
 
     shape_id: str
     page_id: str = "p0"

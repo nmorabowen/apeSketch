@@ -5,6 +5,8 @@
 import { pathToFileURL } from "node:url";
 import path from "node:path";
 
+const PEN = new Set(["begin_stroke", "append_points", "end_stroke"]);
+
 export async function loadBoard(staticDir) {
   const Kinds = (await import(pathToFileURL(path.join(staticDir, "kinds", "index.js")).href)).default;
   await import(pathToFileURL(path.join(staticDir, "history.js")).href);
@@ -64,9 +66,14 @@ export async function loadBoard(staticDir) {
   function board() {
     const page = Kinds.ensureCollections({ page_id: "p0", z_order: [] });
     const b = services();
-    // clear_page is a page op: board.js applyLocalOp runs Kinds.clearPage for it.
-    const apply = (op) =>
-      op.op === "clear_page" ? Kinds.clearPage(page, b) : Kinds.OP_HANDLERS[op.op](page, op, b);
+    // clear_page is a page op: board.js applyLocalOp runs Kinds.clearPage for it,
+    // and frees connector ends bound to what an op erases (pin / release).
+    const apply = (op) => {
+      const pins = PEN.has(op.op) ? null : Kinds.pinBindings(page);
+      if (op.op === "clear_page") Kinds.clearPage(page, b);
+      else Kinds.OP_HANDLERS[op.op](page, op, b);
+      if (pins) Kinds.releaseBindings(page, pins);
+    };
     const sent = [];
     const history = History.create({
       page: () => page,

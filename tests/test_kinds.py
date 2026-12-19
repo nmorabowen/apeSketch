@@ -41,6 +41,8 @@ from apeSketch.ops._base import REGISTRY, Footprint
 from apeSketch.schema import DOCUMENT_SCHEMA, load_schema
 from apeSketch.textlayout import page_layout
 from apeSketch.types import (
+    ConnectorEnd,
+    ConnectorObject,
     ImageObject,
     InkPoint,
     Page,
@@ -130,6 +132,20 @@ SAMPLES: dict[str, PageObject] = {
         height=26.0,
         font_size=28.0,
         color="#1a4f8a",
+    ),
+    "connector": ConnectorObject(
+        connector_id="c-1",
+        start=ConnectorEnd(object_id="sh-1", side="left", anchor=0.25),
+        end=ConnectorEnd.free(40.0, 300.0),
+        route="elbow",
+        color="#b00020",
+        width=3.0,
+        dash="dashed",
+        head_start="dot",
+        head_end="triangle",
+        opacity=0.8,
+        label="R1",
+        label_blocks=[TextBlock(runs=[TextRun("R1", bold=True)])],
         author="agent:test#1",
     ),
     "table": TableObject(

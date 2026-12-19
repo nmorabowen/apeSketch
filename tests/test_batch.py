@@ -33,7 +33,7 @@ from apeSketch.ops import (
 from apeSketch.ops._base import REGISTRY, Footprint, OpIds, actor_tag, is_agent, op_ids, register
 from apeSketch.schema import BATCH_SCHEMA, DOCUMENT_SCHEMA, all_schemas, load_schema
 from apeSketch.session import SketchSession, error_response
-from apeSketch.types import InkPoint, ShapeObject
+from apeSketch.types import ConnectorEnd, ConnectorObject, InkPoint, ShapeObject
 from livehost import LiveHost
 
 PTS = (InkPoint(1.0, 2.0, 0.0, 0.5), InkPoint(30.0, 40.0, 16.0, 0.5))
@@ -66,6 +66,11 @@ def _board() -> Document:
     doc.page().add(
         ShapeObject(shape_id="sh-a", x=10, y=120, width=120, height=50, content="gamma",
                     author="human")
+    )
+    # And a connector from the shape to a free point, the same way.
+    doc.page().add(
+        ConnectorObject(connector_id="c-a", start=ConnectorEnd(object_id="sh-a"),
+                        end=ConnectorEnd.free(400, 300), author="human")
     )
     # And an equation (spec 11), the same way.
     doc.page().add(
@@ -142,12 +147,18 @@ EVERY_OP: list[dict[str, Any]] = [
     {"op": "erase_shape", "shape_id": "sh-a"},
     {"op": "add_equation", "equation_id": "n-eq", "source": "M_u <= phi M_n", "x": 5, "y": 6},
     {"op": "set_equation_source", "equation_id": "eq-a", "source": "x^3", "font_size": 30},
+    {"op": "add_connector", "connector_id": "n-c", "start": {"object_id": "t-a"},
+     "end": {"x": 5, "y": 6}, "label": "to t-a"},
+    {"op": "set_connector_ends", "connector_id": "c-a", "end": {"object_id": "i-a",
+                                                                "side": "left"}},
+    {"op": "set_connector_style", "connector_id": "c-a", "route": "elbow", "head_start": "dot"},
+    {"op": "erase_connector", "connector_id": "c-a"},
     {"op": "add_table", "table_id": "n-tb", "columns": 2, "rows": [["a", "b"], ["c"]]},
     {"op": "set_cell", "table_id": "tb-a", "row_id": "r2", "col_id": "c1", "content": "changed"},
     {"op": "insert_row", "table_id": "tb-a", "row_id": "n-r", "before": "r2",
      "cells": {"c2": "new"}},
     {"op": "delete_row", "table_id": "tb-a", "row_id": "r2"},
-    {"op": "insert_column", "table_id": "tb-a", "col_id": "n-c", "before": "c2", "width": 70,
+    {"op": "insert_column", "table_id": "tb-a", "col_id": "n-col", "before": "c2", "width": 70,
      "cells": {"r1": "note"}},
     {"op": "delete_column", "table_id": "tb-a", "col_id": "c1"},
     {"op": "set_column", "table_id": "tb-a", "col_id": "c2", "width": 90, "align": "right"},
@@ -193,6 +204,7 @@ def test_every_op_declares_what_it_touches() -> None:
         "group": "group_id",
         "add_shape": "shape_id",
         "add_equation": "equation_id",
+        "add_connector": "connector_id",
         "add_table": "table_id",
     }
     # A new row or column gets its id the same way but is no page object (Footprint.assigns).
@@ -433,7 +445,7 @@ def test_page_copy_is_independent_for_every_kind() -> None:
     twin.background = "#000000"
     assert json.dumps(page.to_dict()) == before
     assert {obj.kind for obj in page.objects()} == {
-        "stroke", "image", "text", "shape", "frame", "equation", "table"
+        "stroke", "image", "text", "shape", "frame", "equation", "connector", "table"
     }
 
 
@@ -822,10 +834,10 @@ def test_an_agent_clearing_the_page_must_name_everything_it_did_not_make() -> No
     doc = _board()
     with pytest.raises(BatchError) as err:
         doc.apply_batch([{"op": "clear_page"}], author=A)
-    assert err.value.foreign == ("t-a", "i-a", "s-a", "s-open", "sh-a", "eq-a", "tb-a")
+    assert err.value.foreign == ("t-a", "i-a", "s-a", "s-open", "sh-a", "c-a", "eq-a", "tb-a")
     doc.apply_batch(
         [{"op": "clear_page"}], author=A,
-        allow_foreign=["t-a", "i-a", "s-a", "s-open", "sh-a", "eq-a", "tb-a", "x"],
+        allow_foreign=["t-a", "i-a", "s-a", "s-open", "sh-a", "c-a", "eq-a", "tb-a", "x"],
     )
     assert doc.page().z_order == []
 

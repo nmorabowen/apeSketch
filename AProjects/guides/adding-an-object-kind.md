@@ -73,6 +73,7 @@ each field):
 | `layout` | the snapshot's `layout` map (`textlayout.page_layout`), for a kind with a text body |
 | `move` | the generic `move` op (`structure.translate`); leave it `None` when shifting `x` and `y` is enough (strokes shift their points) |
 | `children`, `hides`, `forget` | only for a kind that holds others (frames): the ids it carries when it moves, the ids it hides from drawing (collapsed), and dropping an id that left the page (`Page.remove` calls it) |
+| `attach`, `binds`, `pin`, `release` | only for a kind whose geometry comes from other objects (connectors): `attach(obj, page)` gives the object its page when it is stored (`Page.__post_init__`, `Page._store`); `binds(obj)` the ids it is bound to; `pin(obj)` its bound ends' points before an op, `release(obj, pins)` frees the ends whose object left after it (`structure.pin_bindings` / `release_bindings`, run by `Document._dispatch`) |
 
 Layering (ADR 0011): a kind module is imported by `types.py`, so at top
 level it may import only `kinds._base`, `kinds._render` and lower modules.
@@ -124,6 +125,13 @@ frames with no change there. Two things a new op must get right:
   refuses a child of a locked frame, and an op that removes several objects
   checks them all first (`structure.refuse_locked_holders`), since a single
   op runs on the live page with no rollback.
+- **Erases.** An op that removes objects says `erases=True` (and, if it can
+  also remove one without naming it in `targets`, an `erased(page)` method:
+  `replace_stroke_points` with no points). `op_ids` then adds the connectors
+  bound to what goes as `OpIds.dependents`: they are journaled
+  (`touched()`) and staleness-checked like targets, but neither the lock nor
+  `allow_foreign` sees them, since freeing an end is a consequence of the
+  erase, not an edit of the connector (spec item 8).
 - **Saved maps.** A kind registered after `strokes`, `images` and `texts`
   writes its map only when it holds something (`Page.to_dict`), so an old
   file re-saves byte for byte; a missing map loads as empty, and the
@@ -157,7 +165,7 @@ load. In short:
   leaves. `tests/test_kinds.py` checks every registered op except
   `clear_page` and `set_background` has exactly one handler in
   `static/kinds/`.
-- `undo`: `snapshot(obj, pageId)` returns the ops that re-create the object
+- `undo`: `snapshot(obj, pageId, page)` returns the ops that re-create the object
   (used when `clear_page` is undone, in `z_order`); `invert[op](op, page,
   pageId)` returns the ops that undo `op`, read from the page before it
   applies; `applicable[op](op, page)` returns the op trimmed to what still
@@ -166,8 +174,16 @@ load. In short:
   kind's `idKey`), `history.js` appends the ops that put it back at its old
   place in `z_order`, in its group and frame, and locked as it was
   (`kinds/structure.js`, `restoreOps`): the snapshot need not do that.
+  It also binds connector ends to the re-created objects again
+  (`bindingOps`, from the kind's `binds` / `bindOps`), which is why a
+  connector's snapshot writes its bound ends free at their drawn points:
+  the binding returns once every object is back, whatever the z order.
 - Optional, for a kind that holds others: `children(obj)`, `hides(obj)`,
-  `forget(obj, id)` as in Python (`kinds/frame.js`). `translate(obj, dx,
+  `forget(obj, id)` as in Python (`kinds/frame.js`). For a kind bound to
+  others (`kinds/connector.js`): `binds(obj)`, `bindOps(obj, pageId,
+  recreated)`, `pin(obj, page)` / `release(obj, pins, page)`; `board.js`
+  runs `Kinds.pinBindings` / `Kinds.releaseBindings` around every applied
+  op that is not ink. `translate(obj, dx,
   dy)` only when `move.capture` / `move.apply` cannot shift the object.
 - The generic ops and the group / frame / z helpers (`Kinds.carried`,
   `Kinds.groupsOf`, `Kinds.hiddenIds`, ...) live in `kinds/structure.js`,

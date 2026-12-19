@@ -305,7 +305,7 @@ class EraseFrame:
     """
 
     kind: ClassVar[str] = "erase_frame"
-    footprint: ClassVar[Footprint] = Footprint(targets=("frame_id",))
+    footprint: ClassVar[Footprint] = Footprint(targets=("frame_id",), erases=True)
 
     frame_id: str
     children: bool = False

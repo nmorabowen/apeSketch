@@ -30,6 +30,16 @@ import { flattenBlocksPlain } from "./kinds/text.js";
 import { blocksToFragment } from "./editordom.js";
 import { createResync } from "./resync.js";
 import { createShapeDock } from "./shapedock.js";
+import { createConnectorDock } from "./connectordock.js";
+import { createConnectorTool } from "./connectortool.js";
+import {
+  LABEL_SIZE as CONNECTOR_LABEL_SIZE,
+  LABEL_WIDTH as CONNECTOR_LABEL_WIDTH,
+  layoutLabel,
+  routed as routedConnector,
+  usePages as useConnectorPages,
+} from "./kinds/connector.js";
+import { midpoint as routeMidpoint } from "./kinds/routing.js";
 
 (() => {
   const canvas = document.getElementById("board");
@@ -48,6 +58,8 @@ import { createShapeDock } from "./shapedock.js";
   const btnShape = document.getElementById("btn-shape");
   const btnEquation = document.getElementById("btn-equation");
   const dockShape = document.getElementById("dock-shape");
+  const btnConnector = document.getElementById("btn-connector");
+  const dockConnector = document.getElementById("dock-connector");
   const textEditor = document.getElementById("text-editor");
   const dockStyle = document.getElementById("dock-style");
   const dockSelect = document.getElementById("dock-select");
@@ -236,6 +248,21 @@ import { createShapeDock } from "./shapedock.js";
   const DEFAULT_SHAPE_WIDTH = 160;
   const DEFAULT_SHAPE_HEIGHT = 100;
   const SHAPE_CREATE_DRAG_MIN = 12;
+  /** What a new connector looks like (the connector dock changes it). */
+  const connectorDefaults = {
+    route: "straight",
+    color: "#111111",
+    width: 2,
+    dash: "solid",
+    head_start: "none",
+    head_end: "arrow",
+    opacity: 1,
+  };
+  const CONNECTOR_STYLE_KEYS = Object.keys(connectorDefaults);
+  let connectorDock = null;
+  let connectorTool = null;
+  /** Live ink: the ops that never erase, so need no connector pin / release. */
+  const PEN_OPS = new Set(["begin_stroke", "append_points", "end_stroke"]);
   /** Which kind the text editor is on: a text box ("text") or a shape's text ("shape"). */
   let editingKind = "text";
   /** The last press of the select tool, for a double tap on a shape (edit its text). */
@@ -558,6 +585,7 @@ import { createShapeDock } from "./shapedock.js";
       shapeCreateDrag = null;
       scheduleOverlay();
     }
+    if (connectorTool) connectorTool.cancel();
     if (next !== "rule") ruleGesture = null;
     if (selectDrag) {
       selectDrag = null;
@@ -571,6 +599,7 @@ import { createShapeDock } from "./shapedock.js";
     if (btnRule) btnRule.classList.toggle("active", tool === "rule");
     if (btnText) btnText.classList.toggle("active", tool === "text");
     if (btnShape) btnShape.classList.toggle("active", tool === "shape");
+    if (btnConnector) btnConnector.classList.toggle("active", tool === "connector");
     if (btnEquation) btnEquation.classList.toggle("active", tool === "equation");
     if (equationEditor && equationEditor.isOpen) equationEditor.close();
     if (tool === "select") setSelectDockOpen(true);
@@ -586,6 +615,7 @@ import { createShapeDock } from "./shapedock.js";
     }
     updateCursor();
     syncShapeDock();
+    syncConnectorDock();
     scheduleOverlay();
   }
 
@@ -2326,18 +2356,30 @@ import { createShapeDock } from "./shapedock.js";
     };
   }
 
-  /** The text box `id`, or the text view of the shape `id`, or null. */
+  /** The text box `id`, or the text view of the shape or connector label `id`, or null. */
   function textOrShapeView(id) {
-    return getText(id) || shapeTextView(getObject("shape", id));
+    return (
+      getText(id) ||
+      shapeTextView(getObject("shape", id)) ||
+      connectorTextView(getObject("connector", id))
+    );
   }
 
   /** What the text editor is working on, as a text-like record. */
   function editableText(id) {
+    if (editingKind === "connector") return connectorTextView(getObject("connector", id));
     return editingKind === "shape" ? shapeTextView(getObject("shape", id)) : getText(id);
   }
 
   /** The op that styles the text box or shape `id` (a shape's text defaults live on set_shape_text). */
   function textStyleOp(id, partial) {
+    if (getObject("connector", id)) {
+      // A label's defaults: its size and colour (bold and italic are per run).
+      const op = { op: "set_connector_style", connector_id: id, page_id: "p0" };
+      if (partial.font_size != null) op.label_size = partial.font_size;
+      if (partial.color != null) op.label_color = partial.color;
+      return op;
+    }
     if (getObject("shape", id)) {
       const op = { op: "set_shape_text", shape_id: id, page_id: "p0" };
       for (const [key, value] of Object.entries(partial)) {
@@ -2589,6 +2631,108 @@ import { createShapeDock } from "./shapedock.js";
     syncShapeDock();
   }
 
+  // ---- connectors (spec item 8): the tool, the end handles and the dock.
+
+  /** The connectors in the selection, in selection order. */
+  function selectedConnectors() {
+    const out = [];
+    for (const key of selectedIds) {
+      const { kind, id } = Sel.parseRef(key);
+      const conn = kind === "connector" ? getObject("connector", id) : null;
+      if (conn) out.push(conn);
+    }
+    return out;
+  }
+
+  /** The id of the one selected object when it is a connector (its ends get handles), else null. */
+  function soleSelectedConnectorId() {
+    if (selectedIds.size !== 1) return null;
+    const { kind, id } = Sel.parseRef([...selectedIds][0]);
+    return kind === "connector" && getObject("connector", id) ? id : null;
+  }
+
+  connectorDock = dockConnector
+    ? createConnectorDock(dockConnector, { onChange: onConnectorDockChange })
+    : null;
+
+  /** Show the connector dock for the tool (the defaults) or a selected connector (its values). */
+  function syncConnectorDock() {
+    if (!connectorDock) return;
+    const conns = tool === "select" ? selectedConnectors() : [];
+    const show = tool === "connector" || conns.length > 0;
+    connectorDock.sync(
+      show,
+      conns.length ? conns[0] : connectorDefaults,
+      tool === "connector" ? "New connectors" : "Connector"
+    );
+  }
+
+  /** The connector dock changed a field: the tool's defaults, or the selected connectors. */
+  function onConnectorDockChange(partial) {
+    const conns = tool === "connector" ? [] : selectedConnectors().filter((c) => !c.locked);
+    if (!conns.length) {
+      for (const [key, value] of Object.entries(partial)) {
+        if (CONNECTOR_STYLE_KEYS.includes(key)) connectorDefaults[key] = value;
+      }
+      syncConnectorDock();
+      scheduleOverlay();
+      return;
+    }
+    const ops = conns.map((c) => ({
+      op: "set_connector_style",
+      connector_id: c.connector_id,
+      page_id: "p0",
+      ...partial,
+    }));
+    sendOps(ops, { paint: true });
+    syncConnectorDock();
+  }
+
+  connectorTool = createConnectorTool({
+    page: () => getPage(),
+    scale: () => view.scale,
+    hidden: (page) => hiddenOn(page),
+    sendOp: (op) => sendOp(op),
+    author: () => author,
+    defaults: () => ({ ...connectorDefaults }),
+    created(id) {
+      setTool("select");
+      setSelection([Sel.refKey("connector", id)]);
+      scheduleOverlay();
+    },
+    status: (msg) => setStatus(msg),
+    overlay: () => scheduleOverlay(),
+    redraw: () => scheduleRedraw(),
+  });
+
+  // Connectors find the page they are on to read their bound objects' boxes.
+  useConnectorPages(() => (documentState && documentState.pages ? Object.values(documentState.pages) : []));
+
+  /** A connector's label as the text editor sees it: a box label_width wide on the route's midpoint. */
+  function connectorTextView(conn) {
+    if (!conn) return null;
+    const page = getPage();
+    const [mx, my] = routeMidpoint(routedConnector(conn, page).points);
+    const size = conn.label_size || CONNECTOR_LABEL_SIZE;
+    const width = conn.label_width || CONNECTOR_LABEL_WIDTH;
+    const laid = layoutLabel(conn);
+    // Room for the editor's paragraph margins (0.15em each side) as well as the lines.
+    const height = Math.max(laid.height + size * 0.3, size * 1.6 + 10);
+    return {
+      x: mx - width / 2,
+      y: my - height / 2,
+      width,
+      height,
+      font_size: size,
+      bold: false,
+      italic: false,
+      color: conn.label_color || "#111111",
+      locked: conn.locked,
+      blocks: conn.label_blocks,
+      content: conn.label || "",
+    };
+  }
+
   function worldToScreen(x, y) {
     return { sx: x * view.scale + view.x, sy: y * view.scale + view.y };
   }
@@ -2627,10 +2771,11 @@ import { createShapeDock } from "./shapedock.js";
 
   function openTextEditor(textId, selectAll, kind = "text") {
     const shape = kind === "shape" ? getObject("shape", textId) : null;
-    const text = shape ? shapeTextView(shape) : getText(textId);
+    const conn = kind === "connector" ? getObject("connector", textId) : null;
+    const text = shape ? shapeTextView(shape) : conn ? connectorTextView(conn) : getText(textId);
     if (!text || !textEditor) return;
     if (text.locked) {
-      setStatus(shape ? "shape locked" : "text locked");
+      setStatus(shape ? "shape locked" : conn ? "connector locked" : "text locked");
       return;
     }
     if (editingTextId && editingTextId !== textId) {
@@ -2667,6 +2812,15 @@ import { createShapeDock } from "./shapedock.js";
       textEditor.style.width = `${text.width * view.scale + 3}px`;
       textEditor.style.height = `${Math.max(24, text.height * view.scale) + 3}px`;
     }
+    if (conn) {
+      // A label is centred on the route's midpoint, each line centred.
+      textEditor.style.textAlign = "center";
+      textEditor.style.left = `${topLeft.sx}px`;
+      textEditor.style.top = `${topLeft.sy}px`;
+      // Plus the editor's own padding and border, which do not scale with the view.
+      textEditor.style.height = `${Math.max(40, text.height * view.scale + 11)}px`;
+      growLabelEditor();
+    }
     setTextDockOpen(true);
     ignoreTextEditorBlur = true;
     scheduleRedraw();
@@ -2683,14 +2837,24 @@ import { createShapeDock } from "./shapedock.js";
     });
   }
 
+  /** A label editor grows with what is in it: a `$...$` source is longer than its render. */
+  function growLabelEditor() {
+    if (editingKind !== "connector" || !textEditor || textEditor.hidden) return;
+    const need = textEditor.scrollHeight + 3; // plus its 1.5px border (border-box)
+    if (need > textEditor.offsetHeight) textEditor.style.height = `${need}px`;
+  }
+
   function commitTextEditor() {
     if (!editingTextId || !textEditor) return;
     const textId = editingTextId;
     const kind = editingKind;
-    const text = kind === "shape" ? getObject("shape", textId) : getText(textId);
+    const text =
+      kind === "shape" || kind === "connector" ? getObject(kind, textId) : getText(textId);
     const edited = blocksFromEditor(htmlToBlocks(textEditor, text || {}));
     const baseline = editingTextBaseline;
-    const needs = text ? mathRunsOf(edited, kind === "shape" ? shapeTextView(text) : text) : [];
+    const view =
+      kind === "shape" ? shapeTextView(text) : kind === "connector" ? connectorTextView(text) : text;
+    const needs = text ? mathRunsOf(edited, view) : [];
     if (!needs.length) {
       finishTextCommit(textId, kind, text, edited, baseline);
       return;
@@ -2721,16 +2885,24 @@ import { createShapeDock } from "./shapedock.js";
     textEditor.innerHTML = "";
     textEditor.style.textAlign = "";
     textEditor.style.paddingTop = "";
-    if (kind === "shape" && tool === "select") setSelectDockOpen(true);
+    if ((kind === "shape" || kind === "connector") && tool === "select") setSelectDockOpen(true);
   }
 
   function finishTextCommit(textId, kind, text, blocks, baseline, closed = false) {
     const content = flattenBlocksPlain(blocks);
     if (closed) {
       // The object may have changed or gone while the renders came.
-      text = kind === "shape" ? getObject("shape", textId) : getText(textId);
+      text = kind === "shape" || kind === "connector" ? getObject(kind, textId) : getText(textId);
     }
     if (!closed) closeTextEditorDom(kind);
+    if (kind === "connector") {
+      if (text && canonicalJson(blocks) !== baseline) {
+        sendOp({ op: "set_connector_style", connector_id: textId, label: content, label_blocks: blocks, page_id: "p0" });
+      } else {
+        scheduleRedraw();
+      }
+      return;
+    }
     if (kind === "shape") {
       // The host (and this board's mirror) grow the shape to fit; only the text is sent.
       if (text && canonicalJson(blocks) !== baseline) {
@@ -3004,6 +3176,8 @@ import { createShapeDock } from "./shapedock.js";
       const obj = page[kind.collection][id];
       if (kind.name === "shape") {
         if (insideShape(obj, x, y)) return Sel.refKey("shape", id);
+      } else if (kind.name === "connector") {
+        if (kind.hit(obj, x, y, r)) return Sel.refKey("connector", id);
       } else if (kind.hit(obj, x, y, r)) {
         return null;
       }
@@ -4585,6 +4759,7 @@ import { createShapeDock } from "./shapedock.js";
 
   function drawOverlay() {
     syncShapeDock();
+    syncConnectorDock();
     const screenW = overlay.clientWidth;
     const screenH = overlay.clientHeight;
     octx.setTransform(dpr, 0, 0, dpr, 0, 0);
@@ -4600,7 +4775,8 @@ import { createShapeDock } from "./shapedock.js";
       !textCreateDrag &&
       !shapeCreateDrag &&
       !rule &&
-      !shownClaims.length
+      !shownClaims.length &&
+      !(connectorTool && connectorTool.showing())
     ) {
       return;
     }
@@ -4642,6 +4818,9 @@ import { createShapeDock } from "./shapedock.js";
       octx.stroke();
       octx.setLineDash([]);
     }
+
+    // The connector tool's anchors and preview, and a selected connector's end handles.
+    if (connectorTool) connectorTool.draw(octx, tool === "select" ? soleSelectedConnectorId() : null);
 
     if (selectDrag) {
       octx.lineWidth = 1.5 / view.scale;
@@ -5239,6 +5418,9 @@ import { createShapeDock } from "./shapedock.js";
     }
     const page = ensureZOrder(documentState.pages[pageId]);
     const handler = Kinds.OP_HANDLERS[op.op];
+    // A connector end bound to an object this op erases is freed where it was
+    // drawn, as the host does (kinds/connector.js). Live ink erases nothing.
+    const pins = PEN_OPS.has(op.op) ? null : Kinds.pinBindings(page);
     if (handler) {
       handler(page, op, kindServices);
     } else if (op.op === "clear_page") {
@@ -5256,6 +5438,7 @@ import { createShapeDock } from "./shapedock.js";
     } else if (op.op === "set_background") {
       applyPageBackground(op.color);
     }
+    if (pins) Kinds.releaseBindings(page, pins);
     if (paint) scheduleRedraw();
     bumpDoc(op.op, op.stroke_id);
   }
@@ -5950,6 +6133,16 @@ import { createShapeDock } from "./shapedock.js";
       return;
     }
 
+    // Connector tool: drag from an object (or empty paper) to another (or empty paper).
+    if (tool === "connector") {
+      try {
+        canvas.setPointerCapture(ev.pointerId);
+      } catch (_) {}
+      connectorTool.begin(raw, ev.pointerId);
+      ev.preventDefault();
+      return;
+    }
+
     // Equation tool: a click opens the equation editor there (on an equation: edits it).
     if (tool === "equation") {
       const hit = pickTopObjectAt(p.x, p.y);
@@ -6023,10 +6216,19 @@ import { createShapeDock } from "./shapedock.js";
           lastSelectPress = null;
           if (selectDrag) selectDrag = null;
           setSelection([hit]);
-          pendingTextEdit = { textId: ref.id, selectAll: true, kind: "shape" };
+          pendingTextEdit = { textId: ref.id, selectAll: true, kind: ref.kind };
           ev.preventDefault();
           return;
         }
+      }
+      // The end handles of a selected connector: drag one to bind it or free it.
+      const soleConnector = soleSelectedConnectorId();
+      if (soleConnector && connectorTool.beginEnd(raw, ev.pointerId, soleConnector)) {
+        try {
+          canvas.setPointerCapture(ev.pointerId);
+        } catch (_) {}
+        ev.preventDefault();
+        return;
       }
       if (tryBeginSelectionTransform(p)) {
         ev.preventDefault();
@@ -6274,6 +6476,11 @@ import { createShapeDock } from "./shapedock.js";
     const raw = pointerWorldRaw(ev);
     const p = constrainInkPoint(raw);
 
+    if (connectorTool && connectorTool.move(raw, ev.pointerId, tool === "connector")) {
+      ev.preventDefault();
+      return;
+    }
+
     if (ruleGesture && ruleGesture.pointerId === ev.pointerId) {
       applyRuleGesture(raw);
       scheduleOverlay();
@@ -6454,6 +6661,14 @@ import { createShapeDock } from "./shapedock.js";
   function onUp(ev) {
     pointers.delete(ev.pointerId);
     if (pointers.size < 2) pinch = null;
+
+    if (connectorTool && connectorTool.up(ev.pointerId)) {
+      try {
+        canvas.releasePointerCapture(ev.pointerId);
+      } catch (_) {}
+      ev.preventDefault();
+      return;
+    }
 
     if (textCreateDrag && textCreateDrag.pointerId === ev.pointerId) {
       try {
@@ -6653,6 +6868,11 @@ import { createShapeDock } from "./shapedock.js";
         ev.preventDefault();
         return;
       }
+      if (connectorTool && connectorTool.cancel()) {
+        setStatus("connector cancelled");
+        ev.preventDefault();
+        return;
+      }
       if (selectDrag) {
         selectDrag = null;
         scheduleOverlay();
@@ -6756,6 +6976,10 @@ import { createShapeDock } from "./shapedock.js";
     }
     if (key === "s") {
       setTool("shape");
+      ev.preventDefault();
+    }
+    if (key === "c") {
+      setTool("connector");
       ev.preventDefault();
     }
     if (key === "m") {
@@ -6894,6 +7118,7 @@ import { createShapeDock } from "./shapedock.js";
   if (btnRecord) btnRecord.onclick = () => toggleRecording();
 
   if (textEditor) {
+    textEditor.addEventListener("input", growLabelEditor);
     textEditor.addEventListener("pointerdown", (ev) => {
       ev.stopPropagation();
     });
@@ -7044,6 +7269,7 @@ import { createShapeDock } from "./shapedock.js";
     };
   }
   if (btnShape) btnShape.onclick = () => setTool("shape");
+  if (btnConnector) btnConnector.onclick = () => setTool("connector");
   if (btnEquation) btnEquation.onclick = () => setTool("equation");
   if (textSizeInput) {
     textSizeInput.oninput = () => {

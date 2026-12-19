@@ -5,7 +5,9 @@ from __future__ import annotations
 import pytest
 
 from apeSketch.errors import DocumentError
+from apeSketch.kinds.connector import ConnectorEnd
 from apeSketch.ops import (
+    AddConnector,
     AddEquation,
     AddFrame,
     AddImage,
@@ -20,6 +22,7 @@ from apeSketch.ops import (
     DeleteRow,
     EndStroke,
     Erase,
+    EraseConnector,
     EraseFrame,
     EraseImage,
     EraseShape,
@@ -37,6 +40,8 @@ from apeSketch.ops import (
     SetBackground,
     SetCell,
     SetColumn,
+    SetConnectorEnds,
+    SetConnectorStyle,
     SetEquationSource,
     SetFrame,
     SetImageLock,
@@ -125,6 +130,17 @@ SAMPLES: list[Op] = [
     SetEquationSource(equation_id="eq1", source="frac(a, b)", font_size=20.0, width=30.0,
                       height=40.0, color="#c64a1a"),
     SetEquationSource(equation_id="eq1", x=7.0, y=8.0),
+    AddConnector(
+        connector_id="c1",
+        start=ConnectorEnd(object_id="sh1", side="top", anchor=0.2),
+        end=ConnectorEnd.free(10.0, 20.0),
+        route="elbow",
+        head_start="bar",
+        label_blocks=({"kind": "p", "indent": 0, "runs": [{"text": "Q", "bold": True}]},),
+    ),
+    SetConnectorEnds(connector_id="c1", end=ConnectorEnd(object_id="t1")),
+    SetConnectorStyle(connector_id="c1", dash="dotted", label="V", label_width=80.0),
+    EraseConnector(connector_id="c1"),
     AddTable(
         table_id="tb1",
         columns=({"id": "c1", "width": 100.0}, {"width": 60.0, "align": "right"}),
