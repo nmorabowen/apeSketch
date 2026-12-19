@@ -61,6 +61,7 @@ from apeSketch.ops import (
     op_to_dict,
 )
 from apeSketch.ops._base import (
+    REGISTRY,
     Footprint,
     OpIds,
     actor_tag,
@@ -267,6 +268,30 @@ class Document:
 
     def apply_dict(self, data: dict[str, Any]) -> None:
         self.apply(op_from_dict(data))
+
+    def may_restore(self, data: Mapping[str, Any]) -> bool:
+        """Whether ``data`` only brings back an object this document erased, as it was authored.
+
+        A person's undo re-creates what they erased with its original author,
+        which may be an agent; the host refuses a person who names an agent
+        author except here: a creating op whose id is not on its page now and
+        whose author is the one that page recorded when it erased that id.
+        """
+        name: object = data.get("op")
+        cls = REGISTRY.get(name) if isinstance(name, str) else None
+        field_name = cls.footprint.creates if cls is not None else None
+        if field_name is None:
+            return False
+        obj_id: object = data.get(field_name)
+        author: object = data.get("author")
+        page_id: object = data.get("page_id")
+        if not isinstance(obj_id, str) or not obj_id or not isinstance(author, str):
+            return False
+        with self._lock:
+            page = self._pages.get(page_id if isinstance(page_id, str) and page_id else "p0")
+            if page is None or page.get(obj_id) is not None:
+                return False
+            return page.erased_authors.get(obj_id) == author
 
     def apply_batch(
         self,

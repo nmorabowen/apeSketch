@@ -231,7 +231,7 @@ async def handle_client(
                         if caller.actor is not None:
                             session.apply_batch(batch, author=caller.actor, exclude=on_message)
                         else:
-                            auth.check_ops(caller, batch)
+                            auth.check_ops(caller, batch, session.document.may_restore)
                             session.apply_many_dicts(batch, exclude=on_message)
                     except (AuthError, DocumentError) as exc:
                         await websocket.send(json.dumps(refusal(exc)))
@@ -246,7 +246,9 @@ async def handle_client(
                     key: object = body.get("idempotency_key")
                     reply: dict[str, Any]
                     try:
-                        result = session.apply_batch_payload(auth.stamp_batch(caller, body))
+                        result = session.apply_batch_payload(
+                            auth.stamp_batch(caller, body, session.document.may_restore)
+                        )
                         reply = {"type": "batch_result", "idempotency_key": key, **result}
                     except (AuthError, DocumentError) as exc:
                         reply = {**refusal(exc), "idempotency_key": key}
@@ -298,7 +300,7 @@ def _apply_one(
     so the author is stamped and ``allow_foreign`` applies (ADR 0016 §9)."""
     if caller.actor is not None:
         return session.apply_batch([op], author=caller.actor, exclude=exclude)
-    auth.check_ops(caller, [op])
+    auth.check_ops(caller, [op], session.document.may_restore)
     return session.apply_dict(op, exclude=exclude)
 
 

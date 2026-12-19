@@ -24,7 +24,7 @@ import ipaddress
 import re
 import secrets
 import threading
-from collections.abc import Iterable, Mapping
+from collections.abc import Callable, Iterable, Mapping
 from dataclasses import dataclass
 from typing import Any, Literal, cast
 
@@ -246,7 +246,12 @@ class HostAuth:
 
     # ---- authors
 
-    def stamp_batch(self, caller: Caller, payload: Mapping[str, Any]) -> dict[str, Any]:
+    def stamp_batch(
+        self,
+        caller: Caller,
+        payload: Mapping[str, Any],
+        may_restore: Callable[[Mapping[str, Any]], bool] | None = None,
+    ) -> dict[str, Any]:
         """A batch body with the verified author: the actor's, or a checked claim."""
         body = dict(payload)
         author: object = body.get("author", "")
@@ -267,16 +272,29 @@ class HostAuth:
             raise _claim(author)
         ops: object = body.get("ops")
         if isinstance(ops, list):
-            self.check_ops(caller, cast("list[object]", ops))
+            self.check_ops(caller, cast("list[object]", ops), may_restore)
         return body
 
-    def check_ops(self, caller: Caller, ops: Iterable[object]) -> None:
-        """Refuse an op that names an ``agent:`` author it was not verified as."""
+    def check_ops(
+        self,
+        caller: Caller,
+        ops: Iterable[object],
+        may_restore: Callable[[Mapping[str, Any]], bool] | None = None,
+    ) -> None:
+        """Refuse an op that names an ``agent:`` author it was not verified as.
+
+        One exception, ``may_restore``: an op that only re-creates an object the
+        document erased, with the id and the author it had (a person's undo of
+        erasing an agent's object).
+        """
         for op in ops:
             if not isinstance(op, dict):
                 continue
-            author: object = cast("dict[str, Any]", op).get("author")
+            data = cast("dict[str, Any]", op)
+            author: object = data.get("author")
             if isinstance(author, str) and is_agent(author) and author != caller.actor:
+                if may_restore is not None and may_restore(data):
+                    continue
                 raise _claim(author)
 
     def check_author(self, caller: Caller, author: object) -> None:

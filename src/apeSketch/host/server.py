@@ -749,7 +749,9 @@ class SessionHttpHandler(BaseHTTPRequestHandler):
         if parsed.path == "/api/ops":
             # One atomic batch (ADR 0016 §3): 200 {rev, ids, applied}, 409 stale, 400 + index.
             try:
-                payload = self.server.auth.stamp_batch(caller, self._read_json_object())
+                payload = self.server.auth.stamp_batch(
+                    caller, self._read_json_object(), self.server.session.document.may_restore
+                )
                 self._send_json(200, self.server.session.apply_batch_payload(payload))
             except json.JSONDecodeError:
                 self._send_json(400, {"error": "invalid JSON"})
@@ -791,7 +793,9 @@ class SessionHttpHandler(BaseHTTPRequestHandler):
                 result = self.server.session.apply_batch([payload], author=caller.actor)
                 self._send_json(200, {"type": "batch", **result})
                 return
-            self.server.auth.check_ops(caller, [payload])
+            self.server.auth.check_ops(
+                caller, [payload], self.server.session.document.may_restore
+            )
             message = self.server.session.apply_dict(payload)
             self._send_json(200, message)
         except AuthError as exc:
