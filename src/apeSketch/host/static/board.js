@@ -60,6 +60,19 @@ import { flattenBlocksPlain } from "./kinds/text.js";
   const btnPickTap = document.getElementById("btn-pick-tap");
   const btnPickRect = document.getElementById("btn-pick-rect");
   const btnPickLasso = document.getElementById("btn-pick-lasso");
+  // Arrange row of the selection dock (spec item 10); each may be absent.
+  const ARRANGE_BUTTONS = {
+    "btn-sel-lock": () => toggleSelectionLock(),
+    "btn-sel-group": () => groupSelection(),
+    "btn-sel-ungroup": () => ungroupSelection(),
+    "btn-sel-front": () => reorderSelection("front"),
+    "btn-sel-forward": () => reorderSelection("forward"),
+    "btn-sel-backward": () => reorderSelection("backward"),
+    "btn-sel-back": () => reorderSelection("back"),
+    "btn-sel-frame": () => frameSelection(),
+    "btn-sel-fold": () => toggleFrameFold(),
+    "btn-sel-title": () => renameFrame(),
+  };
   const Sel = window.ApeSketchSelection;
   const History = window.ApeSketchHistory;
   // Undo builds each kind's inverses through the kind registry (kinds/index.js).
@@ -2228,17 +2241,50 @@ import { flattenBlocksPlain } from "./kinds/text.js";
     scheduleOverlay();
   }
 
+  /**
+   * `keys` with every member of each group a key's object is in (spec item 10:
+   * a group is selected, moved, locked and erased as one).
+   */
+  function withGroups(keys) {
+    const page = getPage();
+    if (!page || !keys.length) return keys;
+    const groups = Kinds.groupsOf(page);
+    if (!groups.size) return keys;
+    const out = [];
+    const seen = new Set();
+    for (const key of keys) {
+      const { kind: kindName, id } = Sel.parseRef(key);
+      const obj = getObject(kindName, id);
+      const ids = obj && obj.group_id != null ? groups.get(obj.group_id) || [id] : [id];
+      for (const member of ids) {
+        const kind = Kinds.kindOf(page, member);
+        const memberKey = kind ? Sel.refKey(kind.name, member) : key;
+        if (!seen.has(memberKey)) {
+          seen.add(memberKey);
+          out.push(memberKey);
+        }
+      }
+    }
+    return out;
+  }
+
+  /** The selected object ids (any kind), in selection order. */
+  function selectedObjectIds() {
+    return [...selectedIds].map((key) => Sel.parseRef(key).id);
+  }
+
   function setSelection(keys, { additive = false } = {}) {
     if (!additive) selectedIds.clear();
-    for (const k of keys) selectedIds.add(k);
+    for (const k of withGroups(keys)) selectedIds.add(k);
     syncLegacySelectionIds();
     if (selectedTextId) loadTextStyleFromObject(getText(selectedTextId));
     scheduleOverlay();
   }
 
   function toggleSelectionKey(key) {
-    if (selectedIds.has(key)) selectedIds.delete(key);
-    else selectedIds.add(key);
+    const keys = withGroups([key]);
+    if (selectedIds.has(key)) for (const k of keys) selectedIds.delete(k);
+    else for (const k of keys) selectedIds.add(k);
     syncLegacySelectionIds();
     if (selectedTextId) loadTextStyleFromObject(getText(selectedTextId));
     scheduleOverlay();
@@ -2569,7 +2615,36 @@ import { flattenBlocksPlain } from "./kinds/text.js";
 
   function dropZ(page, id) {
     if (Array.isArray(page.z_order)) page.z_order = page.z_order.filter((other) => other !== id);
+    // Objects that name it (a frame's children) let it go, as Page.remove does.
+    for (const kind of Kinds.KINDS) {
+      if (typeof kind.forget !== "function") continue;
+      for (const obj of Object.values(Kinds.objectsOf(page, kind))) kind.forget(obj, id);
+    }
     touchZ();
+  }
+
+  /** Mirror of Page.restack: `order` (a permutation of z_order) becomes the draw order. */
+  function setZOrder(page, order) {
+    page.z_order = order.slice();
+    page.z_order.forEach((oid, z) => {
+      const o = pageObjectOf(page, oid);
+      if (o) o.z = z;
+    });
+    touchZ();
+  }
+
+  /** Take any object off the page (the generic erase ops). */
+  function removeObject(page, id) {
+    const kind = Kinds.kindOf(page, id);
+    if (!kind) return;
+    delete page[kind.collection][id];
+    dropZ(page, id);
+    kindServices.objectErased(kind.name, id);
+  }
+
+  /** Ids a collapsed frame hides: not drawn, picked or erased. */
+  function hiddenOn(page) {
+    return page ? Kinds.hiddenIds(page) : new Set();
   }
 
   /** The topmost object of one kind under (x, y), or null. */
@@ -2600,8 +2675,10 @@ import { flattenBlocksPlain } from "./kinds/text.js";
     if (!page) return null;
     const r = Math.max(4 / view.scale, 3);
     const order = zOrderOf(page);
+    const hidden = hiddenOn(page);
     for (let i = order.length - 1; i >= 0; i--) {
       const id = order[i];
+      if (hidden.has(id)) continue;
       const kind = Kinds.kindOf(page, id);
       if (kind && kind.hit(page[kind.collection][id], x, y, r)) return Sel.refKey(kind.name, id);
     }
@@ -2615,6 +2692,7 @@ import { flattenBlocksPlain } from "./kinds/text.js";
     const keys = [];
     if (!page) return keys;
     const pickRect = Sel.normalizeRect(x0, y0, x1, y1);
+    const hidden = hiddenOn(page);
 
     for (const kind of Kinds.PICK_ORDER) {
       const objs = Kinds.objectsOf(page, kind);
@@ -2634,7 +2712,7 @@ import { flattenBlocksPlain } from "./kinds/text.js";
               if (seen.has(sid)) continue;
               seen.add(sid);
               const obj = objs[sid];
-              if (!obj) continue;
+              if (!obj || hidden.has(sid)) continue;
               if (Sel.rectsIntersect(pickRect, kind.pickBounds(obj))) {
                 keys.push(Sel.refKey(kind.name, sid));
               }
@@ -2645,7 +2723,7 @@ import { flattenBlocksPlain } from "./kinds/text.js";
       }
       for (const id of idsOfKind(page, kind.name)) {
         const obj = objs[id];
-        if (obj && Sel.rectsIntersect(pickRect, kind.pickBounds(obj))) {
+        if (obj && !hidden.has(id) && Sel.rectsIntersect(pickRect, kind.pickBounds(obj))) {
           keys.push(Sel.refKey(kind.name, id));
         }
       }
@@ -2657,12 +2735,13 @@ import { flattenBlocksPlain } from "./kinds/text.js";
     const page = getPage();
     const keys = [];
     if (!page || !poly || poly.length < 3) return keys;
+    const hidden = hiddenOn(page);
 
     for (const kind of Kinds.PICK_ORDER) {
       const objs = Kinds.objectsOf(page, kind);
       for (const id of idsOfKind(page, kind.name)) {
         const obj = objs[id];
-        if (obj && Sel.bboxCenterInPolygon(kind.pickBounds(obj), poly)) {
+        if (obj && !hidden.has(id) && Sel.bboxCenterInPolygon(kind.pickBounds(obj), poly)) {
           keys.push(Sel.refKey(kind.name, id));
         }
       }
@@ -2692,7 +2771,10 @@ import { flattenBlocksPlain } from "./kinds/text.js";
     const key = [...selectedIds][0];
     const { kind: kindName, id } = Sel.parseRef(key);
     const kind = Kinds.KIND_BY_NAME.get(kindName);
-    return kind && kind.box ? getObject(kindName, id) : null;
+    const obj = kind && kind.box ? getObject(kindName, id) : null;
+    // A box that cannot be resized as it is (a collapsed frame) gets no handles.
+    if (obj && typeof kind.resizable === "function" && !kind.resizable(obj)) return null;
+    return obj;
   }
 
   /**
@@ -2702,13 +2784,24 @@ import { flattenBlocksPlain } from "./kinds/text.js";
   function captureSelectionSnapshots() {
     const snaps = {};
     for (const kind of Kinds.KINDS) snaps[kind.name] = [];
-    for (const key of selectedIds) {
-      const { kind: kindName, id } = Sel.parseRef(key);
-      const kind = Kinds.KIND_BY_NAME.get(kindName);
-      const obj = kind ? getObject(kindName, id) : null;
-      if (!obj) continue;
+    const page = getPage();
+    const selected = selectedObjectIds();
+    // What moves: the selection plus what it carries (a frame's children, the
+    // rest of a group). When that is more than the selection, the drag commits
+    // one generic `move`, which refuses a locked object anywhere in it.
+    const moving = page ? Kinds.carried(page, selected) : selected;
+    const chosen = new Set(selected);
+    snaps.generic = moving.some((id) => !chosen.has(id));
+    if (snaps.generic) {
+      const locked = Kinds.lockedAmong(page, moving);
+      if (locked.length) snaps.blocked = locked;
+    }
+    for (const id of moving) {
+      const kind = page ? Kinds.kindOf(page, id) : null;
+      const obj = kind ? page[kind.collection][id] : null;
+      if (!obj || obj.locked) continue; // a locked object stays put
       const snap = kind.move.capture(obj);
-      if (snap) snaps[kindName].push([id, snap]);
+      if (snap) snaps[kind.name].push([id, snap]);
     }
     return snaps;
   }
@@ -2732,6 +2825,16 @@ import { flattenBlocksPlain } from "./kinds/text.js";
     if (dx === 0 && dy === 0) return;
     const page = getPage();
     if (!page) return;
+    if (gesture.orig.generic) {
+      // Put everything back at the start, then one relative move carries it all.
+      applySelectionSnapshots(gesture.orig, 0, 0);
+      const ids = [];
+      for (const kind of Kinds.KINDS) for (const [id] of gesture.orig[kind.name] || []) ids.push(id);
+      if (!ids.length) return;
+      const op = { op: "move", ids, dx, dy, page_id: "p0" };
+      sendOps([op], { paint: true, undo: inversesAgainst([op], page) });
+      return;
+    }
     const ops = [];
     const before = {};
     for (const kind of Kinds.KINDS) {
@@ -2755,7 +2858,9 @@ import { flattenBlocksPlain } from "./kinds/text.js";
     for (const kind of Kinds.KINDS) ids[kind.name] = [];
     for (const key of selectedIds) {
       const { kind: kindName, id } = Sel.parseRef(key);
-      if (ids[kindName]) ids[kindName].push(id);
+      // A locked object refuses a style change; the host would refuse them all.
+      const obj = getObject(kindName, id);
+      if (ids[kindName] && obj && !obj.locked) ids[kindName].push(id);
     }
     const ops = [];
     for (const kind of Kinds.KINDS) {
@@ -2765,16 +2870,255 @@ import { flattenBlocksPlain } from "./kinds/text.js";
     setStatus(`updated ${selectedIds.size} selected`);
   }
 
-  function deleteSelection() {
+  /**
+   * Erasing a frame that holds objects asks what to do (spec item 10): the
+   * frame only (the default: its objects stay), or the frame and everything
+   * in it. Resolves to "frame", "all" or null (cancelled).
+   */
+  function askFrameErase(frameCount, objectCount) {
+    return new Promise((resolve) => {
+      const box = document.createElement("div");
+      box.setAttribute("role", "dialog");
+      box.setAttribute("aria-label", "Erase frame");
+      box.style.cssText =
+        "position:fixed;left:50%;top:30%;transform:translate(-50%,-50%);z-index:50;" +
+        "background:#fcfbf7;color:#1f2a26;border:1px solid rgba(47,93,80,.5);border-radius:10px;" +
+        "box-shadow:0 8px 28px rgba(0,0,0,.18);padding:14px 16px;font:14px system-ui,sans-serif;" +
+        "display:flex;flex-direction:column;gap:10px;max-width:360px";
+      const frames = frameCount === 1 ? "this frame" : `these ${frameCount} frames`;
+      const msg = document.createElement("div");
+      msg.textContent = `Erase ${frames}? It holds ${objectCount} object${objectCount === 1 ? "" : "s"}.`;
+      const row = document.createElement("div");
+      row.style.cssText = "display:flex;gap:8px;justify-content:flex-end;flex-wrap:wrap";
+      const make = (label, answer) => {
+        const btn = document.createElement("button");
+        btn.type = "button";
+        btn.textContent = label;
+        btn.style.cssText = "padding:6px 10px;border-radius:7px;border:1px solid rgba(47,93,80,.45);" +
+          "background:#fff;cursor:pointer";
+        btn.addEventListener("click", () => done(answer));
+        row.appendChild(btn);
+        return btn;
+      };
+      const onKey = (ev) => {
+        if (ev.key === "Escape") done(null);
+        else if (ev.key === "Enter") done("frame");
+        else return;
+        ev.preventDefault();
+        ev.stopPropagation();
+      };
+      const done = (answer) => {
+        document.removeEventListener("keydown", onKey, true);
+        box.remove();
+        resolve(answer);
+      };
+      const frameOnly = make("Frame only", "frame");
+      make("Frame and contents", "all");
+      make("Cancel", null);
+      frameOnly.style.fontWeight = "600";
+      box.append(msg, row);
+      document.body.appendChild(box);
+      document.addEventListener("keydown", onKey, true);
+      frameOnly.focus();
+    });
+  }
+
+  async function deleteSelection() {
     if (!selectedIds.size) return;
-    const ops = [];
-    for (const key of selectedIds) {
+    const page = getPage();
+    if (!page) return;
+    const keys = [...selectedIds];
+    // A locked object refuses an erase (the host would refuse the whole batch).
+    const locked = keys.filter((key) => {
+      const { kind, id } = Sel.parseRef(key);
+      const obj = getObject(kind, id);
+      return obj && obj.locked;
+    });
+    const unlocked = keys.filter((key) => !locked.includes(key));
+    const holders = unlocked.filter((key) => {
       const { kind: kindName, id } = Sel.parseRef(key);
       const kind = Kinds.KIND_BY_NAME.get(kindName);
-      if (kind) ops.push(kind.eraseOp(id, "p0"));
+      const obj = getObject(kindName, id);
+      return kind && obj && typeof kind.children === "function" && kind.children(obj).length;
+    });
+    let withContents = false;
+    let gone = new Set();
+    if (holders.length) {
+      const holderIds = holders.map((key) => Sel.parseRef(key).id);
+      const contents = Kinds.carried(page, holderIds).filter((id) => !holderIds.includes(id));
+      const answer = await askFrameErase(holders.length, contents.length);
+      if (answer === null) {
+        setStatus("erase cancelled");
+        return;
+      }
+      withContents = answer === "all";
+      if (withContents) {
+        const lockedInside = Kinds.lockedAmong(page, contents);
+        if (lockedInside.length) {
+          setStatus(`${lockedInside.length} locked object(s) in the frame: unlock them first`);
+          return;
+        }
+        gone = new Set(contents);
+      }
+    }
+    const ops = [];
+    for (const key of unlocked) {
+      const { kind: kindName, id } = Sel.parseRef(key);
+      const kind = Kinds.KIND_BY_NAME.get(kindName);
+      if (!kind || gone.has(id) || !getObject(kindName, id)) continue;
+      ops.push(kind.eraseOp(id, "p0", { children: withContents && holders.includes(key) }));
+    }
+    if (ops.length) {
+      sendOps(ops, { paint: true });
+      // What was locked stays selected (and shows its padlock).
+      setSelection(locked);
+    }
+    setStatus(locked.length ? `${locked.length} locked object(s) kept` : `erased ${ops.length}`);
+  }
+
+  // ---- arrange: lock, group, z-order, frames (spec item 10) ------------------------
+
+  /** Lock the selection, or unlock it when every selected object is locked already. */
+  function toggleSelectionLock() {
+    const page = getPage();
+    const ids = selectedObjectIds();
+    if (!page || !ids.length) {
+      setStatus("select something to lock");
+      return;
+    }
+    const next = !ids.every((id) => {
+      const obj = Kinds.objectOf(page, id);
+      return obj && obj.locked;
+    });
+    sendOp({ op: "set_lock", ids, locked: next, page_id: "p0" });
+    setStatus(`${next ? "locked" : "unlocked"} ${ids.length}`);
+    scheduleOverlay();
+  }
+
+  function groupSelection() {
+    const page = getPage();
+    const ids = selectedObjectIds();
+    if (!page || ids.length < 2) {
+      setStatus("select two or more objects to group");
+      return;
+    }
+    const groups = new Set(ids.map((id) => Kinds.objectOf(page, id).group_id).filter((g) => g != null));
+    if (groups.size) {
+      // Groups do not nest: regroup the members of the selected groups as one.
+      sendOp({ op: "ungroup", ids: [...groups], page_id: "p0" });
+    }
+    const groupId = `g-${Date.now().toString(36)}-${Math.random().toString(36).slice(2, 6)}`;
+    sendOp({ op: "group", group_id: groupId, ids, page_id: "p0" });
+    setStatus(`grouped ${ids.length}`);
+    scheduleOverlay();
+  }
+
+  function ungroupSelection() {
+    const page = getPage();
+    const ids = selectedObjectIds();
+    if (!page) return;
+    const groups = [...new Set(ids.map((id) => Kinds.objectOf(page, id).group_id).filter((g) => g != null))];
+    if (!groups.length) {
+      setStatus("nothing grouped in the selection");
+      return;
+    }
+    sendOp({ op: "ungroup", ids: groups, page_id: "p0" });
+    setStatus(`ungrouped ${groups.length}`);
+    scheduleOverlay();
+  }
+
+  function reorderSelection(to) {
+    const ids = selectedObjectIds();
+    if (!ids.length) {
+      setStatus("select something first");
+      return;
+    }
+    sendOp({ op: "reorder", ids, to, page_id: "p0" });
+    setStatus(`moved ${to}`);
+  }
+
+  /** Put the selection in a new frame (or place an empty one mid-view). */
+  function frameSelection() {
+    const page = getPage();
+    if (!page) return;
+    const selected = selectedObjectIds();
+    // Only the outermost: what a selected frame holds goes along with it.
+    const inside = new Set();
+    for (const id of selected) {
+      for (const sub of Kinds.carried(page, [id])) if (sub !== id) inside.add(sub);
+    }
+    const children = selected.filter((id) => !inside.has(id));
+    const TITLE = 28;
+    const PAD = 24;
+    let box;
+    const bounds = selected.length ? getSelectionBounds() : null;
+    if (bounds) {
+      box = {
+        x: bounds.x - PAD,
+        y: bounds.y - PAD - TITLE,
+        width: bounds.width + 2 * PAD,
+        height: bounds.height + 2 * PAD + TITLE,
+      };
+    } else {
+      const c = viewportCenterWorld();
+      box = { x: c.x - 200, y: c.y - 150, width: 400, height: 300 };
+    }
+    const frameId = `f-${Date.now().toString(36)}-${Math.random().toString(36).slice(2, 6)}`;
+    const ops = [{
+      op: "add_frame",
+      frame_id: frameId,
+      ...box,
+      title: "Frame",
+      collapsed: false,
+      children,
+      author,
+      layer: "frames",
+      page_id: "p0",
+    }];
+    // Objects that all sat in one frame: the new frame goes in that frame.
+    const holders = new Set(children.map((id) => Kinds.containerOf(page, id)));
+    if (children.length && holders.size === 1) {
+      const [holder] = holders;
+      const outer = holder ? Kinds.objectOf(page, holder) : null;
+      if (outer && !outer.locked) {
+        ops.push({ op: "set_frame", frame_id: holder, add: [frameId], remove: [], page_id: "p0" });
+      }
     }
     sendOps(ops, { paint: true });
-    clearSelection();
+    setSelection([Sel.refKey("frame", frameId)]);
+    setStatus(children.length ? `framed ${children.length}` : "frame added");
+  }
+
+  function selectedFrames() {
+    const page = getPage();
+    return selectedObjectIds()
+      .map((id) => (page && page.frames ? page.frames[id] : null))
+      .filter((frame) => frame);
+  }
+
+  function toggleFrameFold() {
+    const frames = selectedFrames().filter((frame) => !frame.locked);
+    if (!frames.length) {
+      setStatus("select an unlocked frame");
+      return;
+    }
+    const collapsed = !frames.every((frame) => frame.collapsed);
+    sendOps(frames.map((frame) => ({
+      op: "set_frame", frame_id: frame.frame_id, collapsed, add: [], remove: [], page_id: "p0",
+    })), { paint: true });
+    setStatus(collapsed ? "frame collapsed" : "frame expanded");
+    scheduleOverlay();
+  }
+
+  function renameFrame() {
+    const [frame] = selectedFrames();
+    if (!frame || frame.locked) {
+      setStatus("select an unlocked frame");
+      return;
+    }
+    const title = window.prompt("Frame title", frame.title || "");
+    if (title === null || title === frame.title) return;
+    sendOp({ op: "set_frame", frame_id: frame.frame_id, title, add: [], remove: [], page_id: "p0" });
   }
 
   /** Send a box kind's transform from its current box; undo goes back to `orig`. */
@@ -2791,18 +3135,21 @@ import { flattenBlocksPlain } from "./kinds/text.js";
   function toggleBoxLock(kind, id) {
     const obj = getObject(kind.name, id);
     if (!obj) return;
-    sendOp(kind.lockOp(id, !obj.locked, "p0"));
-    setStatus(obj.locked ? `${kind.name} unlocked` : `${kind.name} locked`);
+    // sendOp applies the op locally first, so read the new state before it.
+    const next = !obj.locked;
+    sendOp(kind.lockOp(id, next, "p0"));
+    setStatus(next ? `${kind.name} locked` : `${kind.name} unlocked`);
   }
 
   function tryBeginSelectionTransform(p) {
     const singleBox = getSingleBoxSelection();
+    if (singleBox && hitImageLockIcon(singleBox, p.x, p.y)) {
+      // The padlock unlocks too, not only locks.
+      const { kind: kindName, id } = Sel.parseRef([...selectedIds][0]);
+      toggleBoxLock(Kinds.KIND_BY_NAME.get(kindName), id);
+      return true;
+    }
     if (singleBox && !singleBox.locked) {
-      if (hitImageLockIcon(singleBox, p.x, p.y)) {
-        const { kind: kindName, id } = Sel.parseRef([...selectedIds][0]);
-        toggleBoxLock(Kinds.KIND_BY_NAME.get(kindName), id);
-        return true;
-      }
       const handle = hitImageHandle(singleBox, p.x, p.y);
       if (handle) {
         selectionResizeGesture = {
@@ -2824,12 +3171,18 @@ import { flattenBlocksPlain } from "./kinds/text.js";
 
     const bounds = getSelectionBounds();
     if (bounds && selectedIds.size > 0 && Sel.pointInRect(p.x, p.y, bounds)) {
+      const orig = captureSelectionSnapshots();
+      if (orig.blocked) {
+        // A frame or group carries a locked object: the host refuses the move.
+        setStatus(`${orig.blocked.length} locked object(s) would move: unlock first`);
+        return true;
+      }
       selectionMoveGesture = {
         startX: p.x,
         startY: p.y,
         dx: 0,
         dy: 0,
-        orig: captureSelectionSnapshots(),
+        orig,
       };
       return true;
     }
@@ -2867,7 +3220,7 @@ import { flattenBlocksPlain } from "./kinds/text.js";
       keys = queryObjectsInPolygon(drag.points);
     }
     if (drag.additive) {
-      for (const k of keys) selectedIds.add(k);
+      for (const k of withGroups(keys)) selectedIds.add(k);
       syncLegacySelectionIds();
       if (selectedTextId) loadTextStyleFromObject(getText(selectedTextId));
     } else {
@@ -3917,10 +4270,19 @@ import { flattenBlocksPlain } from "./kinds/text.js";
       octx.setLineDash([]);
     }
 
-    const handleTarget =
-      singleBox ||
-      (selectedImageId ? getImage(selectedImageId) : null) ||
-      (selectedTextId ? getText(selectedTextId) : null);
+    // Handles and the clickable padlock belong to one selected box only. (With
+    // several selected this used to fall back to the legacy selectedImageId.)
+    const handleTarget = singleBox;
+    if (selectedIds.size > 1 || (selectedIds.size === 1 && !singleBox)) {
+      // Every locked object in the selection shows a padlock (any kind).
+      for (const key of selectedIds) {
+        const { kind: kindName, id } = Sel.parseRef(key);
+        const obj = getObject(kindName, id);
+        if (!obj || !obj.locked) continue;
+        const bb = boundsOfSelectionKey(key);
+        if (bb) drawLockIcon({ x: bb.minX, y: bb.minY, width: bb.maxX - bb.minX, locked: true });
+      }
+    }
     if (handleTarget) {
       const hs = Math.max(7 / view.scale, 5);
       octx.strokeStyle = handleTarget.locked
@@ -4068,9 +4430,10 @@ import { flattenBlocksPlain } from "./kinds/text.js";
     const segs = [];
     if (!page) return segs;
     let run = null;
+    const hidden = hiddenOn(page);
     for (const id of zOrderOf(page)) {
       const kind = Kinds.kindOf(page, id);
-      if (!kind) continue;
+      if (!kind || hidden.has(id)) continue;
       if (kind.ink) {
         if (skipIds && skipIds.has(id)) continue;
         if (!run) {
@@ -4399,6 +4762,9 @@ import { flattenBlocksPlain } from "./kinds/text.js";
     pushZ,
     insertZAbove,
     dropZ,
+    setZOrder,
+    removeObject,
+    touchZ,
     pageObjectOf,
     ensureImageAsset: (assetId) => ensureImageAsset(assetId),
     /** An object left the page: drop it from the selection and the editor. */
@@ -4742,10 +5108,13 @@ import { flattenBlocksPlain } from "./kinds/text.js";
       ? querySpatialIds(page, x, y, eraserRadiusWorld)
       : null;
     const order = zOrderOf(page);
+    const hidden = hiddenOn(page);
     for (let i = order.length - 1; i >= 0; i--) {
       const id = order[i];
       const kind = Kinds.kindOf(page, id);
-      if (!kind) continue;
+      if (!kind || hidden.has(id)) continue;
+      // A locked object refuses an erase (spec item 10): the eraser passes over it.
+      if (page[kind.collection][id].locked) continue;
       if (kind.ink) {
         // Ink: only what the spatial index puts near the eraser, each once a drag.
         if (candidates && !candidates.has(id)) continue;
@@ -4775,6 +5144,15 @@ import { flattenBlocksPlain } from "./kinds/text.js";
     return true;
   }
 
+  let hiddenCache = { page: null, version: -1, ids: new Set() };
+
+  function hiddenStrokes(page) {
+    if (hiddenCache.page !== page || hiddenCache.version !== zVersion) {
+      hiddenCache = { page, version: zVersion, ids: hiddenOn(page) };
+    }
+    return hiddenCache.ids;
+  }
+
   function adoptNearby(cx, cy) {
     if (!partialSession) return false;
     const page = documentState && documentState.pages.p0;
@@ -4788,7 +5166,7 @@ import { flattenBlocksPlain } from "./kinds/text.js";
       if (candidates && !candidates.has(sid)) continue;
       if (partialSession.originals.has(sid)) continue;
       const stroke = page.strokes[sid];
-      if (!stroke) continue;
+      if (!stroke || stroke.locked || hiddenStrokes(page).has(sid)) continue;
       if (!bboxHitsCircle(strokeBBox(stroke, margin), cx, cy, margin)) continue;
       if (adoptStrokeIntoSession(sid, stroke)) added = true;
     }
@@ -4912,6 +5290,7 @@ import { flattenBlocksPlain } from "./kinds/text.js";
       // original, so the pieces stay in place under images and text that were
       // above the stroke (an add_stroke without "above" lands on top).
       let below = sid;
+      const pieces = [];
       for (let r = 1; r < runs.length; r++) {
         const newId = `s-${Date.now().toString(36)}-${Math.random().toString(36).slice(2, 6)}`;
         outOps.push({
@@ -4925,7 +5304,17 @@ import { flattenBlocksPlain } from "./kinds/text.js";
           above: below,
         });
         below = newId;
+        pieces.push(newId);
       }
+      // The pieces stay in the stroke's group and frame (spec item 10).
+      const livePage = getPage();
+      const live = livePage && livePage.strokes ? livePage.strokes[sid] : null;
+      if (pieces.length && live && live.group_id != null) {
+        outOps.push({ op: "group", group_id: live.group_id, ids: pieces, page_id: "p0" });
+      }
+      const holder = pieces.length && livePage ? Kinds.containerOf(livePage, sid) : null;
+      // A locked frame refuses set_frame: the pieces then stay outside it.
+      if (holder && !Kinds.objectOf(livePage, holder).locked) outOps.push({ op: "set_frame", frame_id: holder, add: pieces, remove: [], page_id: "p0" });
     }
 
     const before = {};
@@ -5725,6 +6114,11 @@ import { flattenBlocksPlain } from "./kinds/text.js";
       }
       if (selectedTextId) {
         const textId = selectedTextId;
+        if (getText(textId) && getText(textId).locked) {
+          setStatus("text locked");
+          ev.preventDefault();
+          return;
+        }
         sendOp({ op: "erase_text", text_id: textId, page_id: "p0" });
         setSelectedText(null);
         ev.preventDefault();
@@ -5732,10 +6126,27 @@ import { flattenBlocksPlain } from "./kinds/text.js";
       }
       if (selectedImageId) {
         const imageId = selectedImageId;
+        if (getImage(imageId) && getImage(imageId).locked) {
+          setStatus("image locked");
+          ev.preventDefault();
+          return;
+        }
         sendOp({ op: "erase_image", image_id: imageId, page_id: "p0" });
         setSelectedImage(null);
         ev.preventDefault();
       }
+    }
+    if ((ev.ctrlKey || ev.metaKey) && !ev.altKey && ev.code === "KeyG") {
+      if (ev.shiftKey) ungroupSelection();
+      else groupSelection();
+      ev.preventDefault();
+      return;
+    }
+    if ((ev.ctrlKey || ev.metaKey) && !ev.altKey && (ev.code === "BracketRight" || ev.code === "BracketLeft")) {
+      const up = ev.code === "BracketRight";
+      reorderSelection(ev.shiftKey ? (up ? "front" : "back") : up ? "forward" : "backward");
+      ev.preventDefault();
+      return;
     }
     if (key === "e") {
       setTool(tool === "erase-stroke" ? "erase-partial" : "erase-stroke");
@@ -6031,6 +6442,10 @@ import { flattenBlocksPlain } from "./kinds/text.js";
   if (btnPickTap) btnPickTap.onclick = () => setPickMode("tap");
   if (btnPickRect) btnPickRect.onclick = () => setPickMode("rect");
   if (btnPickLasso) btnPickLasso.onclick = () => setPickMode("lasso");
+  for (const [btnId, action] of Object.entries(ARRANGE_BUTTONS)) {
+    const btn = document.getElementById(btnId);
+    if (btn) btn.onclick = () => action();
+  }
   if (btnText) {
     btnText.onclick = () => setTool("text");
     btnText.ondblclick = (ev) => {

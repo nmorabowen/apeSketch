@@ -45,6 +45,8 @@
         const kind = registry.kindOf(page, id);
         if (kind) out.push(...kind.undo.snapshot(page[kind.collection][id], pageId));
       }
+      // Then groups, frame children and locks, once every object exists again.
+      if (registry.structureOps) out.push(...registry.structureOps(page, page.z_order, pageId));
       return out;
     }
     for (const kind of registry.KINDS) {
@@ -70,9 +72,36 @@
       default: {
         // Each kind builds the inverses of its own ops (kinds/<kind>.js, undo.invert).
         const entry = kinds().UNDO_BY_OP[op.op];
-        return entry && entry.invert ? entry.invert(op, before, pageId) : [];
+        return entry && entry.invert ? withRestore(entry.invert(op, before, pageId), before, pageId) : [];
       }
     }
+  }
+
+  /** The id an add_* op creates (the field named by its kind's idKey), or null. */
+  function createdId(op) {
+    if (typeof op.op !== "string" || op.op.indexOf("add_") !== 0) return null;
+    for (const kind of kinds().KINDS) {
+      if (typeof op[kind.idKey] === "string") return op[kind.idKey];
+    }
+    return null;
+  }
+
+  /**
+   * An inverse that re-creates objects erased by the op (an erase, a partial
+   * erase that removed a stroke, erase_frame) re-adds them on top of the
+   * stack. Put each back where it was in z_order, and back in its group and
+   * frame, locked as it was (structure.js restoreOps): ADR 0015 meets spec
+   * item 10. Any kind, through the registry.
+   */
+  function withRestore(inverse, before, pageId) {
+    const registry = kinds();
+    if (!registry.restoreOps || !inverse.length) return inverse;
+    const ids = [];
+    for (const inv of inverse) {
+      const id = createdId(inv);
+      if (id && registry.objectOf(before, id) && !ids.includes(id)) ids.push(id);
+    }
+    return ids.length ? [...inverse, ...registry.restoreOps(before, ids, pageId)] : inverse;
   }
 
   /**

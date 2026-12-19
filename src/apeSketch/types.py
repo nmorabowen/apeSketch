@@ -18,7 +18,8 @@ Every object on a page shares one envelope (ADR 0016, spec 0.1):
     Integer stacking key. It increases strictly along ``Page.z_order``
     (bottom first); a new object gets the top of the stack; transforms keep it.
 ``group_id``
-    Always ``None`` until groups land (spec item 10).
+    The group the object is in, or ``None``. A group is the set of objects
+    sharing that id; it is not an object itself (``apeSketch.structure``).
 """
 
 from __future__ import annotations
@@ -269,6 +270,11 @@ class Page:
             raise DocumentError(f"unknown object {obj_id!r} on page {self.page_id!r}")
         del self.by_kind[obj.kind][obj_id]
         self.z_order.remove(obj_id)
+        # Objects that refer to it (a frame's children) let it go.
+        for spec in kind_specs():
+            if spec.forget is not None:
+                for other in self.by_kind[spec.name].values():
+                    spec.forget(other, obj_id)
         return obj
 
     def clear(self) -> None:

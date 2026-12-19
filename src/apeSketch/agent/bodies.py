@@ -306,6 +306,8 @@ def object_summary(
         "locked": obj.locked,
         "bbox": _box(object_box(obj, layout)),
     }
+    if obj.group_id is not None:
+        out["group_id"] = obj.group_id
     summary = spec_of(obj).summary
     if summary is not None:
         out.update(summary(obj, layout.get(obj.id, {})))

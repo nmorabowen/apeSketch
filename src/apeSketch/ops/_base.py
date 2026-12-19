@@ -18,7 +18,7 @@ from dataclasses import dataclass
 from typing import Any, ClassVar, Protocol, TypeVar, cast
 
 from apeSketch.errors import BatchError, DocumentError
-from apeSketch.types import InkPoint
+from apeSketch.types import InkPoint, Page
 
 
 @dataclass(frozen=True, slots=True)
@@ -41,6 +41,15 @@ class Footprint:
     ``pen``
         Live ink (``begin_stroke``, ``append_points``, ``end_stroke``): never
         refused as stale.
+    ``edits``
+        The target fields whose objects the op changes (moves, restyles,
+        erases): a locked object there refuses the op (spec item 10). ``None``
+        means every target field, plus what the op carries (``expand``); ``()``
+        means the op never meets a lock (``set_lock``, ``reorder``, ``group``).
+
+    An op class may also define ``expand(self, page) -> tuple[str, ...]``: the
+    ids it touches beyond its fields, read from the page (a frame's children,
+    a group's members). They join its footprint (:func:`op_ids` with a page).
     """
 
     creates: str | None = None
@@ -48,6 +57,7 @@ class Footprint:
     whole_page: bool = False
     every_object: bool = False
     pen: bool = False
+    edits: tuple[str, ...] | None = None
 
 
 class OpProtocol(Protocol):
@@ -96,8 +106,47 @@ class OpIds:
         return self.targets if self.created is None else (self.created, *self.targets)
 
 
-def op_ids(op: object) -> OpIds:
-    """The ids ``op`` (a registered op instance) creates, reads or writes."""
+def _field_ids(op: object, names: Sequence[str]) -> list[str]:
+    out: list[str] = []
+    for name in names:
+        value: object = getattr(op, name)
+        if isinstance(value, str):
+            out.append(value)
+        elif isinstance(value, (tuple, list)):
+            for item in cast("Sequence[object]", value):
+                if isinstance(item, str):
+                    out.append(item)
+    return out
+
+
+def op_expansion(op: object, page: Page | None) -> tuple[str, ...]:
+    """The ids ``op`` touches beyond its fields (its ``expand(page)``), on ``page``."""
+    expand: object = getattr(op, "expand", None)
+    if page is None or not callable(expand):
+        return ()
+    try:
+        found: object = expand(page)
+    except DocumentError:
+        return ()  # the op itself will refuse when it applies
+    return tuple(cast("Sequence[str]", found)) if isinstance(found, (tuple, list)) else ()
+
+
+def edited_ids(op: object, page: Page) -> list[str]:
+    """The existing objects ``op`` changes on ``page``: where a lock refuses it."""
+    footprint = getattr(type(op), "footprint", None)
+    if not isinstance(footprint, Footprint):
+        raise DocumentError(f"unknown op type {type(op)!r}")
+    if footprint.edits is not None:
+        return _field_ids(op, footprint.edits)
+    return list(dict.fromkeys([*_field_ids(op, footprint.targets), *op_expansion(op, page)]))
+
+
+def op_ids(op: object, page: Page | None = None) -> OpIds:
+    """The ids ``op`` (a registered op instance) creates, reads or writes.
+
+    With ``page`` (the page the op will apply to), the ids it carries along
+    (``expand``: a frame's children, a group's members) are targets too.
+    """
     footprint = getattr(type(op), "footprint", None)
     page_id = getattr(op, "page_id", None)
     if not isinstance(footprint, Footprint) or not isinstance(page_id, str):
@@ -106,15 +155,9 @@ def op_ids(op: object) -> OpIds:
     if footprint.creates is not None:
         value: object = getattr(op, footprint.creates)
         created = value if isinstance(value, str) else None
-    targets: list[str] = []
-    for name in footprint.targets:
-        value = getattr(op, name)
-        if isinstance(value, str):
-            targets.append(value)
-        elif isinstance(value, (tuple, list)):
-            for item in cast("Sequence[object]", value):
-                if isinstance(item, str):
-                    targets.append(item)
+    targets = _field_ids(op, footprint.targets)
+    extra = [oid for oid in op_expansion(op, page) if oid not in targets]
+    targets.extend(extra)
     return OpIds(
         page_id=page_id,
         created=created,

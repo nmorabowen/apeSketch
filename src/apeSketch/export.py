@@ -15,6 +15,9 @@ What is drawn, and where (spec 0.4):
   per px for PDF) and never the geometry.
 - **Ink** is drawn as ``geometry`` measures it (one path, or one segment per
   pressure change), in ``page.z_order``.
+- **Frames** draw their border and title band; a *collapsed* frame draws only
+  the band and hides its children (``structure.drawn_objects``), in the
+  view, the bounds and every format.
 - **Text** is drawn line by line from ``textlayout.draw_lines``: the same
   wrapped lines, the same x offset for every part, the board's list markers and
   indents, clipped to the stored box, in the board's font stack
@@ -48,6 +51,7 @@ from apeSketch.geometry import BBox, drawn_union_bbox
 from apeSketch.kinds import kind_specs, spec_of
 from apeSketch.kinds._render import PdfOut, SvgOut, num, pdf_font_name, rgb, xml_escape
 from apeSketch.ops import SCHEMA_ID, UNITS
+from apeSketch.structure import drawn_objects
 from apeSketch.textlayout import (
     FONT_STACK,
     all_font_file_names,
@@ -87,7 +91,7 @@ def page_bounds(page: Page) -> dict[str, float] | None:
     Uses ``geometry.drawn_bbox`` (strokes grown by their drawn width, texts by
     their measured box) so it agrees with what ``fit="content"`` shows.
     """
-    box = drawn_union_bbox(page.objects())
+    box = drawn_union_bbox(drawn_objects(page))
     if box is None:
         return None
     return {"min_x": box.min_x, "min_y": box.min_y, "max_x": box.max_x, "max_y": box.max_y}
@@ -120,7 +124,7 @@ def resolve_view(page: Page, fit: Fit = "page", *, margin: float = CONTENT_MARGI
         if fit == "page":
             return BBox(0.0, 0.0, float(page.width), float(page.height))
         if fit == "content":
-            box = drawn_union_bbox(page.objects())
+            box = drawn_union_bbox(drawn_objects(page))
             if box is None:
                 return BBox(0.0, 0.0, float(page.width), float(page.height))
             pad = max(0.0, _finite(margin, "margin"))
@@ -221,7 +225,7 @@ def _build_svg(
         f'height="{_num(view.height)}" fill="{_xml_escape(page.background)}"/>',
     ]
     out = SvgOut(parts=parts, assets=assets)
-    for obj in page.objects():
+    for obj in drawn_objects(page):
         render = spec_of(obj).svg
         if render is not None:
             render(obj, out)
@@ -348,7 +352,7 @@ def page_to_pdf(
     pdf.setFillColorRGB(*rgb(page.background))
     pdf.rect(view.min_x, view.min_y, view.width, view.height, stroke=0, fill=1)
     out = PdfOut(pdf=pdf, utils=utils, assets=assets)
-    for obj in page.objects():
+    for obj in drawn_objects(page):
         render = spec_of(obj).pdf
         if render is not None:
             render(obj, out)

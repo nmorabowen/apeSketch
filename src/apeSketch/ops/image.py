@@ -157,8 +157,10 @@ class TransformImage:
 @register
 @dataclass(frozen=True, slots=True)
 class SetImageLock:
+    """Lock or unlock one image; an alias of ``set_lock`` kept for old clients."""
+
     kind: ClassVar[str] = "set_image_lock"
-    footprint: ClassVar[Footprint] = Footprint(targets=("image_id",))
+    footprint: ClassVar[Footprint] = Footprint(targets=("image_id",), edits=())
 
     image_id: str
     locked: bool

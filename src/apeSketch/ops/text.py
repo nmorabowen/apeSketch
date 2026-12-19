@@ -334,8 +334,10 @@ class EraseText:
 @register
 @dataclass(frozen=True, slots=True)
 class SetTextLock:
+    """Lock or unlock one text; an alias of ``set_lock`` kept for old clients."""
+
     kind: ClassVar[str] = "set_text_lock"
-    footprint: ClassVar[Footprint] = Footprint(targets=("text_id",))
+    footprint: ClassVar[Footprint] = Footprint(targets=("text_id",), edits=())
 
     text_id: str
     locked: bool

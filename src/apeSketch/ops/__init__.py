@@ -12,6 +12,7 @@ from typing import Any
 
 from apeSketch.errors import DocumentError
 from apeSketch.ops._base import REGISTRY
+from apeSketch.ops.frame import AddFrame, EraseFrame, SetFrame
 from apeSketch.ops.image import AddImage, EraseImage, SetImageLock, TransformImage
 from apeSketch.ops.page import ClearPage, SetBackground
 from apeSketch.ops.stroke import (
@@ -24,6 +25,7 @@ from apeSketch.ops.stroke import (
     ReplaceStrokePoints,
     SetStrokeStyle,
 )
+from apeSketch.ops.structure import Erase, Group, Move, Reorder, SetLock, Ungroup
 from apeSketch.ops.text import (
     AddText,
     EraseText,
@@ -63,6 +65,15 @@ Op = (
     | SetTextLock
     | MoveStrokes
     | SetStrokeStyle
+    | AddFrame
+    | SetFrame
+    | EraseFrame
+    | Move
+    | Erase
+    | Reorder
+    | SetLock
+    | Group
+    | Ungroup
 )
 
 __all__ = [
@@ -70,6 +81,7 @@ __all__ = [
     "SCHEMA_ID",
     "SCHEMA_V0",
     "UNITS",
+    "AddFrame",
     "AddImage",
     "AddStroke",
     "AddText",
@@ -77,20 +89,28 @@ __all__ = [
     "BeginStroke",
     "ClearPage",
     "EndStroke",
+    "Erase",
+    "EraseFrame",
     "EraseImage",
     "EraseStroke",
     "EraseText",
+    "Group",
+    "Move",
     "MoveStrokes",
     "Op",
+    "Reorder",
     "ReplaceStrokePoints",
     "SetBackground",
+    "SetFrame",
     "SetImageLock",
+    "SetLock",
     "SetStrokeStyle",
     "SetTextContent",
     "SetTextLock",
     "SetTextStyle",
     "TransformImage",
     "TransformText",
+    "Ungroup",
     "op_from_dict",
     "op_to_dict",
 ]

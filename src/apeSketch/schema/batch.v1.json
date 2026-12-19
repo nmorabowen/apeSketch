@@ -124,6 +124,20 @@
             "text_id": { "const": "" }
           },
           "required": ["text_id"]
+        },
+        {
+          "properties": {
+            "op": { "const": "add_frame" },
+            "frame_id": { "const": "" }
+          },
+          "required": ["frame_id"]
+        },
+        {
+          "properties": {
+            "op": { "const": "group" },
+            "group_id": { "const": "" }
+          },
+          "required": ["group_id"]
         }
       ]
     },

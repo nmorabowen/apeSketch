@@ -22,19 +22,31 @@
  *   move                         {capture, apply, commit, before}: a selection drag
  *   ops                          {op_name(page, op, b)}: the local mirror of the
  *                                Document's handlers for this kind's ops
+ *   children(obj), hides(obj)    optional: ids it carries when it moves, and
+ *                                hides from drawing (a frame; structure.js)
+ *   resizable(obj)               optional, box kinds: false hides the resize
+ *                                handles for this object (a collapsed frame)
+ *   translate(obj, dx, dy)       optional: the `move` op's shift, when
+ *                                move.capture/apply cannot do it
  *   undo                         {snapshot(obj, pageId) -> ops,
  *                                 invert: {op_name(op, page, pageId) -> ops},
  *                                 applicable: {op_name(op, page) -> op | null}}
  *
  * `b` is the board's service object (board.js, "Kind services").
+ *
+ * structure.js is not a kind: it holds the ops on objects of any kind (move,
+ * erase, reorder, set_lock, group, ungroup), merged into the tables below,
+ * and the group / frame / z helpers board.js and history.js use.
  */
 
+import frame from "./frame.js";
 import image from "./image.js";
 import stroke from "./stroke.js";
+import structure, * as Structure from "./structure.js";
 import text from "./text.js";
 
 /** Every kind, in the order of the Python registry (and of saved page maps). */
-export const KINDS = Object.freeze([stroke, image, text]);
+export const KINDS = Object.freeze([stroke, image, text, frame]);
 
 export const KIND_BY_NAME = new Map();
 /** op name -> (page, op, b) => void: the board's mirror of each kind's ops. */
@@ -71,6 +83,18 @@ for (const kind of KINDS) {
       applicable: (kind.undo.applicable || {})[opName] || null,
     };
   }
+}
+
+// The ops on objects of any kind (structure.js) join the same tables.
+for (const [opName, handler] of Object.entries(structure.ops)) {
+  if (opName in OP_HANDLERS) throw new Error(`op ${opName} has two handlers`);
+  OP_HANDLERS[opName] = handler;
+}
+for (const opName of Object.keys(structure.undo.invert)) {
+  UNDO_BY_OP[opName] = {
+    invert: structure.undo.invert[opName],
+    applicable: structure.undo.applicable[opName] || null,
+  };
 }
 
 /** Kinds that are not ink, then the ink kinds: the order selection queries report. */
@@ -126,7 +150,19 @@ export const Kinds = Object.freeze({
   objectOf,
   objectsOf,
   ensureCollections,
+  // Groups, frames, z (structure.js).
+  groupsOf: Structure.groupsOf,
+  groupMembers: Structure.groupMembers,
+  resolveIds: Structure.resolveIds,
+  carried: Structure.carried,
+  containerOf: Structure.containerOf,
+  hiddenIds: Structure.hiddenIds,
+  lockedAmong: Structure.lockedAmong,
+  restoreOps: Structure.restoreOps,
+  structureOps: Structure.structureOps,
 });
+
+Structure.useRegistry(Kinds);
 
 // history.js is a classic script loaded before the modules; board.js hands it
 // this registry (History.useKinds), and the global is there for the console.

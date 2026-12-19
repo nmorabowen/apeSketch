@@ -156,6 +156,21 @@ class KindSpec:
         The object's entry in the snapshot's ``layout`` map
         (``textlayout.page_layout``): how its text was measured and wrapped.
         ``None`` when the kind lays out no text.
+    ``move``
+        Translate the object by ``(dx, dy)`` in place (the generic ``move`` op,
+        a frame carrying its children). ``None``: the object's ``x`` and ``y``
+        are shifted, which suits every box kind; a kind with neither cannot be
+        moved by ``move``.
+    ``children``
+        The ids the object carries with it when it moves (a frame's children).
+        ``None`` for a kind that holds no other objects.
+    ``hides``
+        The ids the object keeps from being drawn (a collapsed frame's
+        children). ``None`` for a kind that hides nothing.
+    ``forget``
+        Drop a reference to an object that left the page (``Page.remove``
+        calls it on every object of the kind). ``None`` for a kind that refers
+        to no other object.
     """
 
     name: ObjectKind
@@ -170,6 +185,10 @@ class KindSpec:
     summary: Callable[[Any, Mapping[str, Any]], dict[str, Any]] | None = None
     search_text: Callable[[Any], str | None] | None = None
     layout: Callable[[Any], dict[str, object]] | None = None
+    move: Callable[[Any, float, float], None] | None = None
+    children: Callable[[Any], tuple[str, ...]] | None = None
+    hides: Callable[[Any], tuple[str, ...]] | None = None
+    forget: Callable[[Any, str], None] | None = None
 
 
 _KINDS: dict[str, KindSpec] = {}

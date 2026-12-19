@@ -371,6 +371,11 @@ def stroke_summary(stroke: Stroke, layout: Mapping[str, Any]) -> dict[str, Any]:
     return {"points": len(stroke.points), "color": stroke.style.color, "width": stroke.style.width}
 
 
+def move_stroke(stroke: Stroke, dx: float, dy: float) -> None:
+    """Translate every point (the generic ``move``; a frame carrying its ink)."""
+    stroke.points = [InkPoint(p.x + dx, p.y + dy, p.t, p.pressure) for p in stroke.points]
+
+
 STROKE = register_kind(
     KindSpec(
         name=Stroke.KIND,
@@ -382,5 +387,6 @@ STROKE = register_kind(
         svg=stroke_svg,
         pdf=stroke_pdf,
         summary=stroke_summary,
+        move=move_stroke,
     )
 )

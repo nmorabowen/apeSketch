@@ -27,7 +27,16 @@
         "erase_text",
         "set_text_lock",
         "move_strokes",
-        "set_stroke_style"
+        "set_stroke_style",
+        "add_frame",
+        "set_frame",
+        "erase_frame",
+        "move",
+        "erase",
+        "reorder",
+        "set_lock",
+        "group",
+        "ungroup"
       ]
     }
   },
@@ -51,7 +60,16 @@
     { "$ref": "#/$defs/erase_text" },
     { "$ref": "#/$defs/set_text_lock" },
     { "$ref": "#/$defs/move_strokes" },
-    { "$ref": "#/$defs/set_stroke_style" }
+    { "$ref": "#/$defs/set_stroke_style" },
+    { "$ref": "#/$defs/add_frame" },
+    { "$ref": "#/$defs/set_frame" },
+    { "$ref": "#/$defs/erase_frame" },
+    { "$ref": "#/$defs/move" },
+    { "$ref": "#/$defs/erase" },
+    { "$ref": "#/$defs/reorder" },
+    { "$ref": "#/$defs/set_lock" },
+    { "$ref": "#/$defs/group" },
+    { "$ref": "#/$defs/ungroup" }
   ],
   "$defs": {
     "object_id": {
@@ -72,6 +90,17 @@
       "maxItems": 4
     },
     "points": { "type": "array", "items": { "$ref": "#/$defs/point" } },
+    "ids": {
+      "description": "Object ids of any kind; a group id stands for every member of the group.",
+      "type": "array",
+      "items": { "$ref": "#/$defs/object_id" },
+      "minItems": 1
+    },
+    "id_list": {
+      "type": "array",
+      "items": { "$ref": "#/$defs/object_id" },
+      "default": []
+    },
     "stroke_ids": {
       "description": "Strokes the op acts on; every one must exist (and be unlocked) or nothing changes.",
       "type": "array",
@@ -523,6 +552,156 @@
         { "op": "set_stroke_style", "stroke_ids": ["s-2"], "page_id": "p0", "color": "#225588", "width": 4 },
         { "op": "set_stroke_style", "stroke_ids": ["s-1"], "page_id": "p0", "color": "#b03a2e" }
       ]
+    },
+    "add_frame": {
+      "description": "Place a frame: a titled rectangle that holds other objects (children, ids on the page; each leaves any frame it was in). With children it goes directly below the lowest of them, else on top. Moving it with move carries the children; a collapsed frame draws only its title bar and hides them.",
+      "type": "object",
+      "properties": {
+        "op": { "const": "add_frame" },
+        "frame_id": { "$ref": "#/$defs/object_id" },
+        "x": { "type": "number", "default": 0 },
+        "y": { "type": "number", "default": 0 },
+        "width": { "$ref": "#/$defs/positive" },
+        "height": { "$ref": "#/$defs/positive" },
+        "title": { "type": "string", "default": "" },
+        "collapsed": { "type": "boolean", "default": false },
+        "children": { "$ref": "#/$defs/id_list" },
+        "author": { "$ref": "#/$defs/author" },
+        "layer": { "$ref": "#/$defs/layer" },
+        "page_id": { "$ref": "#/$defs/page_id" }
+      },
+      "required": ["op", "frame_id", "width", "height"],
+      "additionalProperties": false,
+      "examples": [
+        { "op": "add_frame", "frame_id": "f-loads", "x": 40, "y": 40, "width": 640, "height": 420, "title": "Loads", "page_id": "p0" }
+      ]
+    },
+    "set_frame": {
+      "description": "Change a frame; fields left out stay. A new box (x, y, width, height) reshapes the frame and leaves its children in place: move a frame with its children with move. add takes each object out of any other frame; remove names children only. A locked frame refuses it.",
+      "type": "object",
+      "properties": {
+        "op": { "const": "set_frame" },
+        "frame_id": { "$ref": "#/$defs/object_id" },
+        "title": { "type": "string" },
+        "collapsed": { "type": "boolean" },
+        "x": { "type": "number" },
+        "y": { "type": "number" },
+        "width": { "$ref": "#/$defs/positive" },
+        "height": { "$ref": "#/$defs/positive" },
+        "add": { "$ref": "#/$defs/id_list" },
+        "remove": { "$ref": "#/$defs/id_list" },
+        "page_id": { "$ref": "#/$defs/page_id" }
+      },
+      "required": ["op", "frame_id"],
+      "additionalProperties": false,
+      "examples": [
+        { "op": "set_frame", "frame_id": "f-loads", "title": "Loads (ASCE 7-22)", "collapsed": true, "page_id": "p0" },
+        { "op": "set_frame", "frame_id": "f-loads", "width": 700, "add": ["t-q1"], "remove": ["s-old"], "page_id": "p0" }
+      ]
+    },
+    "erase_frame": {
+      "description": "Erase a frame. Its children stay on the page unless children is true, which erases everything the frame carries too. Refused when anything it would erase is locked.",
+      "type": "object",
+      "properties": {
+        "op": { "const": "erase_frame" },
+        "frame_id": { "$ref": "#/$defs/object_id" },
+        "children": { "type": "boolean", "default": false },
+        "page_id": { "$ref": "#/$defs/page_id" }
+      },
+      "required": ["op", "frame_id"],
+      "additionalProperties": false,
+      "examples": [
+        { "op": "erase_frame", "frame_id": "f-loads", "page_id": "p0" },
+        { "op": "erase_frame", "frame_id": "f-loads", "children": true, "page_id": "p0" }
+      ]
+    },
+    "move": {
+      "description": "Translate objects of any kind by (dx, dy), with what they carry: a frame its children, an object its whole group (a group id: its members). All or none: an unknown id, or a locked object among what moves, refuses it. z is kept.",
+      "type": "object",
+      "properties": {
+        "op": { "const": "move" },
+        "ids": { "$ref": "#/$defs/ids" },
+        "dx": { "type": "number" },
+        "dy": { "type": "number" },
+        "page_id": { "$ref": "#/$defs/page_id" }
+      },
+      "required": ["op", "ids", "dx", "dy"],
+      "additionalProperties": false,
+      "examples": [{ "op": "move", "ids": ["f-loads"], "dx": 120, "dy": 0, "page_id": "p0" }]
+    },
+    "erase": {
+      "description": "Erase objects of any kind. A group id erases every member; a frame id erases the frame alone (its children stay). Refused when any is locked.",
+      "type": "object",
+      "properties": {
+        "op": { "const": "erase" },
+        "ids": { "$ref": "#/$defs/ids" },
+        "page_id": { "$ref": "#/$defs/page_id" }
+      },
+      "required": ["op", "ids"],
+      "additionalProperties": false,
+      "examples": [{ "op": "erase", "ids": ["g-legend", "s-1"], "page_id": "p0" }]
+    },
+    "reorder": {
+      "description": "Restack objects on the page's one z_order. to: front, back, forward or backward (one step past the nearest other object above or below that overlaps it, else the nearest one), or an int (the index the lowest of them gets). Or above: directly above that object. Exactly one of to and above. The objects keep their order among themselves.",
+      "type": "object",
+      "properties": {
+        "op": { "const": "reorder" },
+        "ids": { "$ref": "#/$defs/ids" },
+        "to": {
+          "oneOf": [
+            { "enum": ["front", "back", "forward", "backward"] },
+            { "type": "integer", "minimum": 0 }
+          ]
+        },
+        "above": { "$ref": "#/$defs/object_id" },
+        "page_id": { "$ref": "#/$defs/page_id" }
+      },
+      "required": ["op", "ids"],
+      "oneOf": [{ "required": ["to"] }, { "required": ["above"] }],
+      "additionalProperties": false,
+      "examples": [
+        { "op": "reorder", "ids": ["i-plan"], "to": "back", "page_id": "p0" },
+        { "op": "reorder", "ids": ["t-q1", "t-q2"], "to": 3, "page_id": "p0" },
+        { "op": "reorder", "ids": ["s-1"], "above": "i-plan", "page_id": "p0" }
+      ]
+    },
+    "set_lock": {
+      "description": "Lock or unlock objects of any kind (a group id: every member). A locked object refuses every op that moves, resizes, restyles, edits or erases it, from any author, until unlocked (a batch may unlock it first). set_image_lock and set_text_lock are aliases.",
+      "type": "object",
+      "properties": {
+        "op": { "const": "set_lock" },
+        "ids": { "$ref": "#/$defs/ids" },
+        "locked": { "type": "boolean" },
+        "page_id": { "$ref": "#/$defs/page_id" }
+      },
+      "required": ["op", "ids", "locked"],
+      "additionalProperties": false,
+      "examples": [{ "op": "set_lock", "ids": ["i-plan", "s-1"], "locked": true, "page_id": "p0" }]
+    },
+    "group": {
+      "description": "Put objects in group group_id: a new group, or an existing one they join (\"\" in a batch: host-assigned). Groups do not nest: an object in another group, or a group id among ids, refuses it. A group is selected, moved, locked and erased as one; it is not an object, its members carry group_id.",
+      "type": "object",
+      "properties": {
+        "op": { "const": "group" },
+        "group_id": { "$ref": "#/$defs/object_id" },
+        "ids": { "$ref": "#/$defs/ids" },
+        "page_id": { "$ref": "#/$defs/page_id" }
+      },
+      "required": ["op", "group_id", "ids"],
+      "additionalProperties": false,
+      "examples": [{ "op": "group", "group_id": "g-legend", "ids": ["t-q1", "s-1"], "page_id": "p0" }]
+    },
+    "ungroup": {
+      "description": "Take objects out of their group: a group id dissolves the group, an object id leaves its group. An object in no group is left as it is.",
+      "type": "object",
+      "properties": {
+        "op": { "const": "ungroup" },
+        "ids": { "$ref": "#/$defs/ids" },
+        "page_id": { "$ref": "#/$defs/page_id" }
+      },
+      "required": ["op", "ids"],
+      "additionalProperties": false,
+      "examples": [{ "op": "ungroup", "ids": ["g-legend"], "page_id": "p0" }]
     }
   }
 }

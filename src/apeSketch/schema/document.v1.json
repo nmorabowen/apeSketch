@@ -47,7 +47,8 @@
         },
         "strokes": { "type": "object", "additionalProperties": { "$ref": "#/$defs/stroke" } },
         "images": { "type": "object", "additionalProperties": { "$ref": "#/$defs/image" } },
-        "texts": { "type": "object", "additionalProperties": { "$ref": "#/$defs/text" } }
+        "texts": { "type": "object", "additionalProperties": { "$ref": "#/$defs/text" } },
+        "frames": { "type": "object", "additionalProperties": { "$ref": "#/$defs/frame" } }
       },
       "required": ["page_id", "width", "height", "background", "z_order", "strokes", "images", "texts"],
       "additionalProperties": false
@@ -58,7 +59,7 @@
       "type": "object",
       "properties": {
         "id": { "$ref": "#/$defs/object_id" },
-        "kind": { "enum": ["stroke", "image", "text"] },
+        "kind": { "enum": ["stroke", "image", "text", "frame"] },
         "author": { "type": "string" },
         "layer": { "type": "string" },
         "locked": { "type": "boolean" },
@@ -163,6 +164,27 @@
         "italic",
         "blocks"
       ],
+      "unevaluatedProperties": false
+    },
+    "frame": {
+      "description": "A titled region that holds other objects (children: ids on the same page, each in one frame at most). Collapsed: drawn as its title bar, children hidden.",
+      "allOf": [{ "$ref": "#/$defs/envelope" }],
+      "properties": {
+        "kind": { "const": "frame" },
+        "frame_id": { "$ref": "#/$defs/object_id" },
+        "x": { "type": "number" },
+        "y": { "type": "number" },
+        "width": { "$ref": "#/$defs/positive" },
+        "height": { "$ref": "#/$defs/positive" },
+        "title": { "type": "string" },
+        "collapsed": { "type": "boolean" },
+        "children": {
+          "type": "array",
+          "items": { "$ref": "#/$defs/object_id" },
+          "uniqueItems": true
+        }
+      },
+      "required": ["frame_id", "x", "y", "width", "height", "title", "collapsed", "children"],
       "unevaluatedProperties": false
     }
   }

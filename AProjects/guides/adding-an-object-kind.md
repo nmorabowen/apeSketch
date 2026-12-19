@@ -71,6 +71,8 @@ each field):
 | `summary` | the kind's fields in a `page_get` / `find` entry |
 | `search_text` | `find(text=...)` |
 | `layout` | the snapshot's `layout` map (`textlayout.page_layout`), for a kind with a text body |
+| `move` | the generic `move` op (`structure.translate`); leave it `None` when shifting `x` and `y` is enough (strokes shift their points) |
+| `children`, `hides`, `forget` | only for a kind that holds others (frames): the ids it carries when it moves, the ids it hides from drawing (collapsed), and dropping an id that left the page (`Page.remove` calls it) |
 
 Layering (ADR 0011): a kind module is imported by `types.py`, so at top
 level it may import only `kinds._base`, `kinds._render` and lower modules.
@@ -94,6 +96,25 @@ keep `z_order` and `z` right.
 
 The footprint (`creates=`, `targets=`, `whole_page=`) is not optional:
 batches use it for id assignment, staleness and agent ownership.
+
+### Lock, groups, frames and z-order come for free (spec item 10)
+
+The ops `move`, `erase`, `reorder`, `set_lock`, `group` and `ungroup`
+(`ops/structure.py`, `structure.py`) act on any registered kind through the
+registry: a new kind is moved, erased, restacked, locked, grouped and put in
+frames with no change there. Two things a new op must get right:
+
+- **The lock.** `Document._dispatch` refuses an op that changes a locked
+  object, whoever sends it. Which ids an op changes is `Footprint.edits`:
+  `None` (the default) means every target, which is right for an op that
+  moves, transforms, restyles or erases. An op that never changes a
+  locked object's content (restacking, grouping, the lock itself) says
+  `edits=()`; one that changes only some fields names them.
+- **What it carries.** An op that also changes objects it does not name (a
+  move carries a frame's children and a group's members) gives an
+  `expand(self, page) -> tuple[str, ...]` method. Its result joins the
+  footprint (`op_ids(op, page)`), so staleness, `allow_foreign` and the lock
+  all see the carried objects.
 
 ## The board module (`static/kinds/<kind>.js`)
 
@@ -128,7 +149,16 @@ load. In short:
   pageId)` returns the ops that undo `op`, read from the page before it
   applies; `applicable[op](op, page)` returns the op trimmed to what still
   applies, or `null` (ADR 0015, decision 5). An op with no `invert` entry is
-  not undoable.
+  not undoable. When an inverse re-creates an object (an `add_*` naming the
+  kind's `idKey`), `history.js` appends the ops that put it back at its old
+  place in `z_order`, in its group and frame, and locked as it was
+  (`kinds/structure.js`, `restoreOps`): the snapshot need not do that.
+- Optional, for a kind that holds others: `children(obj)`, `hides(obj)`,
+  `forget(obj, id)` as in Python (`kinds/frame.js`). `translate(obj, dx,
+  dy)` only when `move.capture` / `move.apply` cannot shift the object.
+- The generic ops and the group / frame / z helpers (`Kinds.carried`,
+  `Kinds.groupsOf`, `Kinds.hiddenIds`, ...) live in `kinds/structure.js`,
+  which is not a kind; `kinds/index.js` merges its handlers.
 
 Tools (the pen, the text editor, a future shape tool) stay in `board.js`.
 A new creation tool is a `board.js` change on top of the kind module.

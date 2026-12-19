@@ -14,6 +14,7 @@ from apeSketch import session as session_mod
 from apeSketch.document import BatchResult, Document
 from apeSketch.errors import BatchError, DocumentError, IdempotencyConflict, StaleError
 from apeSketch.history import History, make_revision
+from apeSketch.kinds.frame import FrameObject
 from apeSketch.ops import (
     AddImage,
     AddStroke,
@@ -40,7 +41,11 @@ BAD: dict[str, Any] = {"op": "erase_text", "text_id": "no-such-text"}
 
 
 def _board() -> Document:
-    """A page with every kind, by two authors, one stroke still open. Revision 6."""
+    """A page with every kind, by two authors, one stroke still open. Revision 6.
+
+    Agent A's empty frame ``f-a`` is put on the page directly, with no
+    revision, so the revision numbers the tests below count stay as they were.
+    """
     doc = Document()
     doc.apply(
         AddText(text_id="t-a", content="alpha", x=10, y=10, width=200, height=40, author="human")
@@ -52,6 +57,7 @@ def _board() -> Document:
     doc.apply(AddStroke(stroke_id="s-a", points=PTS, author="human"))
     doc.apply(AddStroke(stroke_id="s-b", points=PTS, author=A))
     doc.apply(BeginStroke(stroke_id="s-open", author="human"))
+    doc.page().add(FrameObject(frame_id="f-a", x=300, y=0, width=200, height=150, author=A))
     assert doc.revision == 6
     return doc
 
@@ -78,6 +84,15 @@ EVERY_OP: list[dict[str, Any]] = [
     {"op": "set_text_lock", "text_id": "t-a", "locked": True},
     {"op": "move_strokes", "stroke_ids": ["s-a", "s-b"], "dx": 4, "dy": -2},
     {"op": "set_stroke_style", "stroke_ids": ["s-a"], "color": "#ff0000"},
+    {"op": "add_frame", "frame_id": "n-f", "width": 300, "height": 200, "children": ["t-a"]},
+    {"op": "set_frame", "frame_id": "f-a", "title": "Loads", "add": ["s-a"]},
+    {"op": "erase_frame", "frame_id": "f-a"},
+    {"op": "move", "ids": ["t-a", "s-b"], "dx": 3, "dy": 4},
+    {"op": "erase", "ids": ["i-a", "s-b"]},
+    {"op": "reorder", "ids": ["s-a"], "to": "back"},
+    {"op": "set_lock", "ids": ["s-a", "i-a"], "locked": True},
+    {"op": "group", "group_id": "n-g", "ids": ["t-a", "s-a"]},
+    {"op": "ungroup", "ids": ["t-a"]},
 ]
 
 
@@ -115,6 +130,8 @@ def test_every_op_declares_what_it_touches() -> None:
         "add_stroke": "stroke_id",
         "add_image": "image_id",
         "add_text": "text_id",
+        "add_frame": "frame_id",
+        "group": "group_id",
     }
     assert {kind for kind, fp in by_kind.items() if fp.pen} == {
         "begin_stroke",
@@ -343,7 +360,7 @@ def test_page_copy_is_independent_for_every_kind() -> None:
     twin.restack(list(reversed(twin.z_order)))
     twin.background = "#000000"
     assert json.dumps(page.to_dict()) == before
-    assert {obj.kind for obj in page.objects()} == {"stroke", "image", "text"}
+    assert {obj.kind for obj in page.objects()} == {"stroke", "image", "text", "frame"}
 
 
 # ---------------------------------------------------------------- stale and rebase

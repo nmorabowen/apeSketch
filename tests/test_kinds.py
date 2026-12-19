@@ -34,6 +34,7 @@ from apeSketch.kinds import (
 from apeSketch.kinds import _base as kinds_base
 from apeSketch.kinds._base import envelope_dict, parse_envelope
 from apeSketch.kinds._render import SvgOut
+from apeSketch.kinds.frame import FrameObject
 from apeSketch.ops._base import REGISTRY, Footprint
 from apeSketch.schema import DOCUMENT_SCHEMA, load_schema
 from apeSketch.textlayout import page_layout
@@ -81,6 +82,17 @@ SAMPLES: dict[str, PageObject] = {
             TextBlock(kind="ul", indent=1, runs=[TextRun("Load "), TextRun("P", bold=True)]),
             TextBlock(runs=[TextRun("second line", color="#c64a1a")]),
         ],
+    ),
+    "frame": FrameObject(
+        frame_id="f-1",
+        x=0.0,
+        y=0.0,
+        width=300.0,
+        height=200.0,
+        title="Loads",
+        children=["t-1", "s-1"],
+        author="agent:test#1",
+        group_id="g-1",
     ),
 }
 

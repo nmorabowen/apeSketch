@@ -14,6 +14,7 @@ from typing import Any
 import pytest
 
 from apeSketch.document import Document
+from apeSketch.errors import StaleError
 from apeSketch.ops import AddText, SetTextStyle
 from apeSketch.session import SketchSession
 from livehost import LiveHost
@@ -466,3 +467,122 @@ def test_a_reader_never_sees_half_a_revision_while_writers_run() -> None:
     _together(read, read, write)
     assert problems == []
     assert session.document.revision == 601
+
+
+# ---------------------------------------------------------------- frames and groups (spec item 10)
+#
+# An op that moves a frame or a group changes its members too, so its footprint
+# names them: a batch that edits a member, read before the move, is stale (and
+# the other way round). Writers on objects the move does not carry still rebase.
+
+
+def _framed() -> tuple[Document, int]:
+    doc = Document()
+    doc.apply_batch(
+        [
+            _text("t-in", x=10, y=10),
+            _stroke("s-in"),
+            _text("t-out", x=900, y=900),
+            {"op": "add_frame", "frame_id": "f", "x": 0, "y": 0, "width": 300, "height": 200,
+             "children": ["t-in", "s-in"]},
+        ],
+        author=A,
+    )
+    return doc, doc.revision
+
+
+MOVE_FRAME = {"op": "move", "ids": ["f"], "dx": 40, "dy": 0}
+EDIT_CHILD = {"op": "set_text_content", "text_id": "t-in", "content": "edited"}
+
+
+@pytest.mark.parametrize("first", ["move", "edit"])
+def test_moving_a_frame_and_editing_a_child_from_one_base_one_is_stale(first: str) -> None:
+    doc, base = _framed()
+    batches = {"move": [MOVE_FRAME], "edit": [EDIT_CHILD]}
+    second = "edit" if first == "move" else "move"
+    doc.apply_batch(batches[first], base_revision=base, author=A)
+    with pytest.raises(StaleError) as stale:
+        doc.apply_batch(
+            batches[second], base_revision=base, author=B, allow_foreign=["f", "t-in", "s-in"]
+        )
+    assert "t-in" in stale.value.changed
+    assert stale.value.revision == base + 1
+
+
+def test_moving_a_group_and_restyling_a_member_from_one_base_one_is_stale() -> None:
+    doc, _ = _framed()
+    doc.apply_dict({"op": "group", "group_id": "g", "ids": ["t-out", "s-in"]})
+    base = doc.revision
+    doc.apply_batch([{"op": "set_text_style", "text_id": "t-out", "bold": True}],
+                    base_revision=base, author=A)
+    # Naming the stroke moves the whole group, the restyled text with it.
+    with pytest.raises(StaleError) as stale:
+        doc.apply_batch([{"op": "move", "ids": ["s-in"], "dx": 1, "dy": 1}],
+                        base_revision=base, author=A)
+    assert list(stale.value.changed) == ["t-out"]
+
+
+def test_a_child_added_after_the_read_makes_a_frame_move_stale() -> None:
+    doc, base = _framed()
+    doc.apply_batch([{"op": "set_frame", "frame_id": "f", "add": ["t-out"]}],
+                    base_revision=base, author=A)
+    # The mover read the frame without t-out; the frame changed since: stale.
+    with pytest.raises(StaleError) as stale:
+        doc.apply_batch([MOVE_FRAME], base_revision=base, author=A)
+    assert "f" in stale.value.changed
+
+
+def test_a_frame_move_rebases_over_an_edit_to_an_object_it_does_not_carry() -> None:
+    doc, base = _framed()
+    doc.apply_batch([{"op": "set_text_content", "text_id": "t-out", "content": "elsewhere"}],
+                    base_revision=base, author=A)
+    result = doc.apply_batch([MOVE_FRAME], base_revision=base, author=A)
+    assert result.rebased
+    page = doc.page()
+    assert page.texts["t-in"].x == 50 and page.texts["t-out"].x == 900
+    # The journal names what the move carried, for the next writer's check.
+    with pytest.raises(StaleError) as stale:
+        doc.apply_batch(
+            [{"op": "erase_stroke", "stroke_id": "s-in"}], base_revision=base + 1, author=A
+        )
+    assert list(stale.value.changed) == ["s-in"]
+
+
+def test_an_agent_moving_a_frame_must_list_the_foreign_children_it_carries() -> None:
+    doc, base = _framed()
+    with pytest.raises(Exception, match="t-in|s-in|foreign|allow_foreign"):
+        doc.apply_batch([MOVE_FRAME], base_revision=base, author=B, allow_foreign=["f"])
+    doc.apply_batch([MOVE_FRAME], base_revision=base, author=B, allow_foreign=["f", "t-in", "s-in"])
+    assert doc.page().texts["t-in"].x == 50
+
+
+def test_two_agents_over_http_moving_a_frame_and_editing_its_child(host: LiveHost) -> None:
+    status, made = host.post(
+        "/api/ops",
+        {
+            "base_revision": host.get("/api/snapshot")[1]["rev"],
+            "idempotency_key": "seed",
+            "author": A,
+            "ops": [
+                _text("t-in", x=10, y=10),
+                {"op": "add_frame", "frame_id": "f", "x": 0, "y": 0, "width": 300, "height": 200,
+                 "children": ["t-in"]},
+            ],
+        },
+    )
+    assert status == 200
+    base = made["rev"]
+
+    def body(key: str, op: dict[str, Any]) -> dict[str, Any]:
+        return {"base_revision": base, "idempotency_key": key, "author": A, "ops": [op]}
+
+    answers = _together(
+        lambda: host.post("/api/ops", body("move", MOVE_FRAME)),
+        lambda: host.post("/api/ops", body("edit", EDIT_CHILD)),
+    )
+    assert sorted(status for status, _ in answers) == [200, 409]
+    stale = next(answer for status, answer in answers if status == 409)
+    assert stale["error"] == "stale" and "t-in" in stale["changed"]
+    text = host.session.document.page().texts["t-in"]
+    # Exactly one landed: moved with the old content, or edited in place.
+    assert (text.x, text.content) in {(50, "t-in"), (10, "edited")}

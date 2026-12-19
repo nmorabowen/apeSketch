@@ -105,7 +105,9 @@ class AppendPoints:
 @dataclass(frozen=True, slots=True)
 class EndStroke:
     kind: ClassVar[str] = "end_stroke"
-    footprint: ClassVar[Footprint] = Footprint(targets=("stroke_id",), pen=True)
+    footprint: ClassVar[Footprint] = Footprint(
+        targets=("stroke_id",), pen=True, edits=()
+    )  # ending a stroke changes no ink: a lock does not stop it
 
     stroke_id: str
     page_id: str = "p0"
