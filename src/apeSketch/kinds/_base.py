@@ -152,6 +152,10 @@ class KindSpec:
         when it has none).
     ``search_text``
         The text ``find(text=...)`` searches; ``None`` when the kind has none.
+    ``layout``
+        The object's entry in the snapshot's ``layout`` map
+        (``textlayout.page_layout``): how its text was measured and wrapped.
+        ``None`` when the kind lays out no text.
     """
 
     name: ObjectKind
@@ -165,6 +169,7 @@ class KindSpec:
     pdf: Callable[[Any, PdfOut], None] | None = None
     summary: Callable[[Any, Mapping[str, Any]], dict[str, Any]] | None = None
     search_text: Callable[[Any], str | None] | None = None
+    layout: Callable[[Any], dict[str, object]] | None = None
 
 
 _KINDS: dict[str, KindSpec] = {}

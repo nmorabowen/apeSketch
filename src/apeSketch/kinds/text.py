@@ -259,6 +259,13 @@ def stored_text_box(text: TextObject) -> BBox:
     return BBox.from_rect(text.x, text.y, text.width, text.height)
 
 
+def layout_entry(text: TextObject) -> dict[str, object]:
+    """The text's ``layout`` entry (``textlayout.text_layout_entry``)."""
+    from apeSketch.textlayout import text_layout_entry
+
+    return text_layout_entry(text)
+
+
 def measured_box(text: TextObject) -> BBox:
     """The stored box grown to hold the laid-out text (``textlayout.measured_text_box``)."""
     from apeSketch.textlayout import measured_text_box
@@ -396,5 +403,6 @@ TEXT = register_kind(
         pdf=text_pdf,
         summary=text_summary,
         search_text=text_content,
+        layout=layout_entry,
     )
 )

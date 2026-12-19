@@ -36,6 +36,7 @@ from apeSketch.kinds._base import envelope_dict, parse_envelope
 from apeSketch.kinds._render import SvgOut
 from apeSketch.ops._base import REGISTRY, Footprint
 from apeSketch.schema import DOCUMENT_SCHEMA, load_schema
+from apeSketch.textlayout import page_layout
 from apeSketch.types import (
     ImageObject,
     InkPoint,
@@ -238,6 +239,7 @@ def dot_kind() -> Iterator[KindSpec]:
             svg=_dot_svg,
             summary=_dot_summary,
             search_text=lambda d: f"dot {d.dot_id}",
+            layout=lambda d: {"label_width": 2 * d.r},
         )
     )
     try:
@@ -275,6 +277,7 @@ def test_a_registered_kind_is_stored_saved_and_drawn_without_other_changes(
 
     manifest = write_agent_bundle(doc, tmp_path / "bundle")
     assert manifest["dot_count"] == 1 and manifest["stroke_count"] == 1
+    assert page_layout(page) == {"d1": {"label_width": 20.0}}
 
     doc.page().remove("d1")  # a saved file is read only with the kinds registered
 
@@ -326,14 +329,26 @@ def test_an_id_used_by_two_kinds_is_refused() -> None:
 
 
 def test_the_document_schema_names_every_kind() -> None:
+    """Each kind's map is a page property; only the first three are required.
+
+    A v1 file saved before a kind existed has no map for it (the loader reads
+    it as empty), so a later kind's map stays optional in the schema.
+    """
     schema = load_schema(DOCUMENT_SCHEMA)
     page = schema["$defs"]["page"]
     for spec in kind_specs():
         assert spec.collection in page["properties"], spec.name
-        assert spec.collection in page["required"], spec.name
         assert spec.name in schema["$defs"], spec.name
         ref = page["properties"][spec.collection]["additionalProperties"]["$ref"]
         assert ref == f"#/$defs/{spec.name}"
+    assert {"strokes", "images", "texts"} <= set(page["required"])
+
+
+def test_a_v1_page_without_a_later_kinds_map_loads() -> None:
+    raw = Page(page_id="p0").to_dict()
+    del raw["texts"]  # as if text were a kind added after this file was saved
+    page = Page.from_dict(raw)
+    assert page.texts == {}
 
 
 # ---------------------------------------------------------------- an op's own handler

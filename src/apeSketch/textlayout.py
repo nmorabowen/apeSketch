@@ -39,6 +39,7 @@ from importlib import resources
 from typing import Any
 
 from apeSketch.geometry import BBox
+from apeSketch.kinds import kind_specs
 from apeSketch.types import Page, TextBlock, TextObject, TextRun, parse_blocks
 
 FONT_STACK: tuple[str, str] = ("Archivo Narrow", "DejaVu Sans")
@@ -577,8 +578,17 @@ def text_layout_entry(text: TextObject) -> dict[str, object]:
 
 
 def page_layout(page: Page) -> dict[str, dict[str, object]]:
-    """``{text_id: entry}`` for every text box on ``page``."""
-    return {tid: text_layout_entry(text) for tid, text in page.texts.items()}
+    """``{object_id: entry}`` for every object on ``page`` whose kind lays out text.
+
+    Each kind's ``KindSpec.layout`` builds its entries (text boxes today).
+    """
+    entries: dict[str, dict[str, object]] = {}
+    for spec in kind_specs():
+        if spec.layout is None:
+            continue
+        for oid, obj in page.by_kind[spec.name].items():
+            entries[oid] = spec.layout(obj)
+    return entries
 
 
 def pages_layout(pages: Iterable[Page]) -> dict[str, dict[str, dict[str, object]]]:
