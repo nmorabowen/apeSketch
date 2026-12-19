@@ -148,3 +148,23 @@ def test_the_person_s_ink_survives_and_is_not_resent(tmp_path: Path) -> None:
             (patch,) = client.recv()["pages"]
         assert "ink-1" not in patch.get("set", {})  # only what the rollback changed is sent
         assert patch["z_order"].index("s1") < patch["z_order"].index("ink-1")
+
+
+@pytest.mark.parametrize("name", list(SCENARIOS))
+def test_every_restore_is_one_incremental_message(name: str) -> None:
+    """A restore (spec item 16) reaches boards the same way as a rollback."""
+    session = SketchSession(board())
+    page_id = "p0"
+    base = session.document.revision
+    session.apply_batch(copy.deepcopy(SCENARIOS[name]), author=HUMAN)
+    if base == 0:
+        pytest.skip("the board has no recorded revision to restore to")
+    heard: list[dict[str, Any]] = []
+    session.subscribe(heard.append)
+    try:
+        session.restore(base, page_id=page_id, author=HUMAN)
+    except RevertError:
+        pytest.skip("nothing to restore on this page for this scenario")
+    kinds = [message["type"] for message in heard]
+    assert "snapshot" not in kinds, (name, kinds)
+    assert kinds in (["batch"], ["rollback"]), (name, kinds)

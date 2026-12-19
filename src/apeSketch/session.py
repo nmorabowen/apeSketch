@@ -565,7 +565,7 @@ class SketchSession:
         ``Document.restore_batch``; returns ``{"rev", "restored", "page",
         "applied", "touched"}``. Boards hear of it as a rollback: an ``erase``
         batch when the restore only takes away what was added since, else one
-        ``snapshot``.
+        ``rollback`` message the board applies in place (never a snapshot).
         """
         with self._lock:
             result = self.document.restore_batch(
@@ -574,7 +574,18 @@ class SketchSession:
             touched = {*result.revision.touched, *result.revision.pages}
             released = self.claim_store.release_committed(result.revision.author, touched)
             if result.wire is None:
-                self.broadcast_snapshot()
+                self._broadcast(
+                    {
+                        "type": "rollback",
+                        "rev": result.rev,
+                        "author": result.revision.author,
+                        "note": result.revision.note,
+                        "reverts": result.reverted,
+                        "pages": list(result.patch),
+                    }
+                )
+                if released:
+                    self._broadcast_claims()
             else:
                 self._broadcast(
                     {

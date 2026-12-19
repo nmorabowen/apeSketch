@@ -436,7 +436,7 @@ def test_a_person_may_restore_over_anyone() -> None:
 # ---------------------------------------------------------------- what the boards are sent
 
 
-def test_boards_hear_a_removal_as_a_batch_and_anything_else_as_a_snapshot() -> None:
+def test_boards_hear_a_removal_as_a_batch_and_anything_else_as_a_rollback() -> None:
     doc = board()
     session = SketchSession(doc)
     heard: list[dict[str, Any]] = []
@@ -453,7 +453,9 @@ def test_boards_hear_a_removal_as_a_batch_and_anything_else_as_a_snapshot() -> N
     heard.clear()
     doc.apply_batch([{"op": "erase_stroke", "stroke_id": "s1"}], author=HUMAN)
     session.restore(mark, author=HUMAN)
-    assert heard[-1]["type"] == "snapshot"
+    assert [m["type"] for m in heard] == ["rollback"]
+    (entry,) = heard[-1]["pages"]
+    assert entry["page_id"] == "p0" and "s1" in entry["set"]
 
 
 def test_restore_payload_checks_its_fields() -> None:

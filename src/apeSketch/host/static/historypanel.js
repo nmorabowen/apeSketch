@@ -7,7 +7,7 @@
  *
  * It owns no document state and sends no ops: restores and rollbacks are
  * requests to the host (`POST /api/history/restore`, `POST /api/revert`), and
- * the board hears the result like any other change (a batch or a snapshot).
+ * the board hears the result like any other change (a batch or a rollback patch).
  * Nothing runs until the panel is opened (the first request is the open), and
  * while it is open one tiny request per few seconds asks whether the revision
  * moved, so live ink pays nothing for it.

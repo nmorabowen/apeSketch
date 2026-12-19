@@ -1115,6 +1115,11 @@ class Document:
             names = list(dict.fromkeys(watched))
             own_records = _revision_records([(_before(pid, live, names), staged[pid])])
             wire = self._wire_equivalent(all_ops, staged)
+            patch = (
+                rollback_patch(self._pages, staged, {pid: names})
+                if wire is None
+                else ()
+            )
             self._pages.update(staged)
             self._revision += 1
             made = Revision(
@@ -1127,7 +1132,9 @@ class Document:
                 pages=(pid,),
             )
             self._history.record(made, own_records)
-            return RevertResult(revision=made, reverted=rev, ops=all_ops, wire=wire)
+            return RevertResult(
+                revision=made, reverted=rev, ops=all_ops, wire=wire, patch=patch
+            )
 
     def _wire_equivalent(
         self, ops: tuple[InverseOp, ...], staged: Mapping[str, Page]
