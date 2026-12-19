@@ -136,7 +136,8 @@ function probe() {
 
 /**
  * Lay out a text box: per block its max width and lines {text, width, height},
- * and the content height the board grows the box to.
+ * the text height (8 + line heights + 2 per block, as textlayout.py's `text_height`)
+ * and the content height the board grows the box to (text height, at least 40).
  */
 export function layoutText(text, targetCtx = probe()) {
   prepareTextContext(targetCtx);
@@ -153,7 +154,12 @@ export function layoutText(text, targetCtx = probe()) {
     y += 2;
     blocks.push({ max_width: maxWidth, lines });
   }
-  return { blocks, content_height: Math.max(MIN_TEXT_SIZE, y) };
+  return { blocks, text_height: y, content_height: Math.max(MIN_TEXT_SIZE, y) };
+}
+
+/** The probe context the layout functions measure with (fonts and kerning set up). */
+export function measureContext() {
+  return probe();
 }
 
 /** Height the board grows a text box to so all its lines show. */

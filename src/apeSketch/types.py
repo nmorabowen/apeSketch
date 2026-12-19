@@ -1,7 +1,7 @@
 """The page and the objects it holds.
 
 Each kind of object lives in its own module under ``apeSketch.kinds``
-(``stroke``, ``image``, ``text``) and registers itself there; this module
+(``stroke``, ``image``, ``text``, ``shape``) and registers itself there; this module
 re-exports their classes and defines the ``Page`` that holds them.
 
 Every object on a page shares one envelope (ADR 0016, spec 0.1):
@@ -40,6 +40,7 @@ from apeSketch.kinds import (
     spec_of,
 )
 from apeSketch.kinds.image import ImageObject
+from apeSketch.kinds.shape import ShapeObject
 from apeSketch.kinds.stroke import InkPoint, Stroke, StrokeStyle
 from apeSketch.kinds.text import (
     TextBlock,
@@ -57,6 +58,7 @@ __all__ = [
     "ObjectKind",
     "Page",
     "PageObject",
+    "ShapeObject",
     "Stroke",
     "StrokeStyle",
     "TextBlock",
@@ -165,6 +167,10 @@ class Page:
     @property
     def texts(self) -> dict[str, TextObject]:
         return self.of_kind(TextObject)
+
+    @property
+    def shapes(self) -> dict[str, ShapeObject]:
+        return self.of_kind(ShapeObject)
 
     # ---- queries
 

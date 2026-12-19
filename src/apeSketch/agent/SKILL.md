@@ -97,5 +97,16 @@ shows only while `closed`), `erase_stroke`,
 A picture may be PNG, JPEG, GIF, WebP or SVG. An SVG is sanitised when it is stored: script,
 event attributes, external references and DOCTYPEs never survive, so draw with plain paths,
 groups, `<use href="#id">`, gradients and text; a refusal names what it could not accept.
+`add_shape` (`shape_id`, `shape` = `rect | round_rect | ellipse | diamond | pill`,
+`x`, `y`, `width`, `height`, `fill`, `stroke`, `stroke_width`, `dash` =
+`solid | dashed | dotted | dashdot`, `opacity`, `content` or `blocks` for the
+text inside, `font_size`, `text_color`, `align`, `valign`, `auto_grow`),
+`set_shape_style` (only the fields you name change; `fill: null` or `stroke:
+null` clears that paint), `set_shape_text` (the body and its defaults),
+`transform_shape`, `erase_shape`. A shape's text wraps inside its inner
+rectangle (the box less 6 px, or the inscribed rectangle of an ellipse or
+diamond) and, with `auto_grow` (the default), the host raises the height to
+fit it, never lowers it: read `height` back, or the `layout` entry's `inner`,
+`lines` and `overflow`, before you place anything below it.
 `page_id` defaults to `p0`. The full vocabulary and its JSON Schema are in
 `apeSketch/schema/ops.v1.json`.

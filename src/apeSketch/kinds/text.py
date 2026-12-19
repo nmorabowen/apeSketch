@@ -7,7 +7,7 @@ They import it when they run, never at the top of this module.
 
 from __future__ import annotations
 
-from collections.abc import Mapping
+from collections.abc import Mapping, Sequence
 from dataclasses import dataclass, field, replace
 from typing import Any, ClassVar
 
@@ -276,20 +276,16 @@ def measured_box(text: TextObject) -> BBox:
 # ---------------------------------------------------------------- drawing
 
 
-def text_svg(text: TextObject, out: SvgOut) -> None:
-    """Line by line from ``textlayout.draw_lines``, clipped to the stored box."""
-    from apeSketch.textlayout import (
-        BASELINE_RATIO,
-        FONT_STACK,
-        draw_lines,
-        font_segments,
-        measure_text,
-    )
+def lines_svg(lines: Sequence[Any], out: SvgOut) -> list[str]:
+    """SVG ``<text>`` elements for laid-out lines (``textlayout.DrawnLine``), none for blank ones.
 
-    index = out.take_clip()
+    Shared by the text box and the shape: one element per word and font stretch, each at
+    its layout x, as the board draws it.
+    """
+    from apeSketch.textlayout import BASELINE_RATIO, FONT_STACK, font_segments, measure_text
+
     css_family = ", ".join(f"'{name}'" for name in FONT_STACK)
     css_fallback_first = ", ".join(f"'{name}'" for name in reversed(FONT_STACK))
-    lines = draw_lines(text)
     body: list[str] = []
     for line_no, line in enumerate(lines):
         placed = list(line.runs)
@@ -321,6 +317,15 @@ def text_svg(text: TextObject, out: SvgOut) -> None:
                 x += measure_text(
                     segment, font_size=head.font_size, bold=head.bold, italic=head.italic
                 )
+    return body
+
+
+def text_svg(text: TextObject, out: SvgOut) -> None:
+    """Line by line from ``textlayout.draw_lines``, clipped to the stored box."""
+    from apeSketch.textlayout import draw_lines
+
+    index = out.take_clip()
+    body = lines_svg(draw_lines(text), out)
     if not body:
         # Nothing to see (empty, or below its box): the id stays in the draw order.
         out.parts.append(f'<g data-text-id="{xml_escape(text.text_id)}"/>')
@@ -335,17 +340,10 @@ def text_svg(text: TextObject, out: SvgOut) -> None:
     out.parts.append("</g>")
 
 
-def text_pdf(text: TextObject, out: PdfOut) -> None:
-    from apeSketch.textlayout import BASELINE_RATIO, draw_lines, font_segments
+def lines_pdf(lines: Sequence[Any], pdf: Any) -> None:
+    """Draw laid-out lines (``textlayout.DrawnLine``) on a reportlab canvas, y down."""
+    from apeSketch.textlayout import BASELINE_RATIO, font_segments
 
-    lines = draw_lines(text)
-    if not lines:
-        return
-    pdf = out.pdf
-    pdf.saveState()
-    clip = pdf.beginPath()
-    clip.rect(text.x, text.y, text.width, text.height)
-    pdf.clipPath(clip, stroke=0, fill=0)
     for line in lines:
         placed = list(line.runs)
         if line.marker is not None:
@@ -365,6 +363,20 @@ def text_pdf(text: TextObject, out: PdfOut) -> None:
                 pdf.drawString(0, 0, segment)
                 pdf.restoreState()
                 x += pdf.stringWidth(segment, reg, run.font_size)
+
+
+def text_pdf(text: TextObject, out: PdfOut) -> None:
+    from apeSketch.textlayout import draw_lines
+
+    lines = draw_lines(text)
+    if not lines:
+        return
+    pdf = out.pdf
+    pdf.saveState()
+    clip = pdf.beginPath()
+    clip.rect(text.x, text.y, text.width, text.height)
+    pdf.clipPath(clip, stroke=0, fill=0)
+    lines_pdf(lines, pdf)
     pdf.restoreState()
 
 

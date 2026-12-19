@@ -29,15 +29,19 @@
       "properties": {
         "bbox": { "$ref": "#/$defs/bbox" },
         "lines": { "type": "integer", "minimum": 1 },
-        "content_height": { "$ref": "#/$defs/positive" },
+        "content_height": { "$ref": "#/$defs/length" },
         "overflow": { "type": "boolean" },
+        "inner": {
+          "description": "Shapes only: the rectangle the text wraps in (kinds/shape.py inner_rect). For a shape, bbox is the stored box grown to the height the text needs and content_height is that height (0 when the shape has no text).",
+          "$ref": "#/$defs/bbox"
+        },
         "missing": { "$ref": "#/$defs/code_points" }
       },
       "required": ["bbox", "lines", "content_height", "overflow"],
       "additionalProperties": false
     },
     "snapshot_layout": {
-      "description": "{page_id: {text_id: text_entry}} for every text box of every page.",
+      "description": "{page_id: {object_id: text_entry}} for every text box and shape of every page.",
       "type": "object",
       "additionalProperties": {
         "type": "object",
