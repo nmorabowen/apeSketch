@@ -42,6 +42,7 @@ from apeSketch.types import (
     InkPoint,
     Page,
     PageObject,
+    ShapeObject,
     Stroke,
     StrokeStyle,
     TextBlock,
@@ -82,6 +83,30 @@ SAMPLES: dict[str, PageObject] = {
             TextBlock(runs=[TextRun("second line", color="#c64a1a")]),
         ],
     ),
+    "shape": ShapeObject(
+        shape_id="sh-1",
+        shape="diamond",
+        x=300.0,
+        y=40.0,
+        width=180.0,
+        height=140.0,
+        fill="#fff4d6",
+        stroke=None,
+        stroke_width=3.0,
+        dash="dashdot",
+        opacity=0.75,
+        content="Vu > phi Vc?\nyes",
+        blocks=[
+            TextBlock(runs=[TextRun("Vu > phi Vc?", bold=True)]),
+            TextBlock(kind="ul", runs=[TextRun("yes", color="#2f5d50")]),
+        ],
+        font_size=18.0,
+        text_color="#222222",
+        align="left",
+        valign="top",
+        auto_grow=False,
+        author="agent:test#1",
+    ),
 }
 
 
@@ -90,8 +115,13 @@ def test_every_registered_kind_has_a_sample() -> None:
 
 
 def test_the_builtin_kinds_register_in_saved_map_order() -> None:
-    assert kind_names()[:3] == ("stroke", "image", "text")
-    assert [spec.collection for spec in kind_specs()[:3]] == ["strokes", "images", "texts"]
+    assert kind_names()[:4] == ("stroke", "image", "text", "shape")
+    assert [spec.collection for spec in kind_specs()[:4]] == [
+        "strokes",
+        "images",
+        "texts",
+        "shapes",
+    ]
 
 
 @pytest.mark.parametrize("name", kind_names())
@@ -298,18 +328,18 @@ def test_a_clashing_kind_is_refused(dot_kind: KindSpec) -> None:
 
 def test_an_unknown_kind_is_refused_as_before() -> None:
     with pytest.raises(DocumentError, match="unknown object kind"):
-        kind_spec("shape")
+        kind_spec("hologram")
     with pytest.raises(DocumentError, match="not a registered"):
         spec_of(object())
     with pytest.raises(DocumentError, match="unknown object kind"):
-        Page(page_id="p0").collection("shape")
+        Page(page_id="p0").collection("hologram")
 
     stroke = SAMPLES["stroke"].to_dict()
-    mislabelled = {**stroke, "kind": "shape"}
+    mislabelled = {**stroke, "kind": "hologram"}
     with pytest.raises(ValueError, match="expected 'stroke'"):
         Page.from_dict({"page_id": "p0", "z_order": ["s-1"], "strokes": {"s-1": mislabelled}})
     # A map of a kind this build does not know is not read, so its ids are unknown.
-    future = {"page_id": "p0", "z_order": ["sh-1"], "shapes": {"sh-1": {"kind": "shape"}}}
+    future = {"page_id": "p0", "z_order": ["h-1"], "holograms": {"h-1": {"kind": "hologram"}}}
     with pytest.raises(DocumentError, match="unknown ids"):
         Page.from_dict(future)
 

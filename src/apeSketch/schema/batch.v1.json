@@ -124,6 +124,13 @@
             "text_id": { "const": "" }
           },
           "required": ["text_id"]
+        },
+        {
+          "properties": {
+            "op": { "const": "add_shape" },
+            "shape_id": { "const": "" }
+          },
+          "required": ["shape_id"]
         }
       ]
     },

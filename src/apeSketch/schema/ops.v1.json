@@ -27,7 +27,12 @@
         "erase_text",
         "set_text_lock",
         "move_strokes",
-        "set_stroke_style"
+        "set_stroke_style",
+        "add_shape",
+        "set_shape_style",
+        "set_shape_text",
+        "transform_shape",
+        "erase_shape"
       ]
     }
   },
@@ -51,7 +56,12 @@
     { "$ref": "#/$defs/erase_text" },
     { "$ref": "#/$defs/set_text_lock" },
     { "$ref": "#/$defs/move_strokes" },
-    { "$ref": "#/$defs/set_stroke_style" }
+    { "$ref": "#/$defs/set_stroke_style" },
+    { "$ref": "#/$defs/add_shape" },
+    { "$ref": "#/$defs/set_shape_style" },
+    { "$ref": "#/$defs/set_shape_text" },
+    { "$ref": "#/$defs/transform_shape" },
+    { "$ref": "#/$defs/erase_shape" }
   ],
   "$defs": {
     "object_id": {
@@ -109,6 +119,16 @@
       }
     },
     "blocks": { "type": "array", "items": { "$ref": "#/$defs/text_block" } },
+    "shape_name": { "enum": ["rect", "round_rect", "ellipse", "diamond", "pill"] },
+    "dash": { "enum": ["solid", "dashed", "dotted", "dashdot"], "default": "solid" },
+    "paint": {
+      "description": "A colour, or null for none.",
+      "type": ["string", "null"],
+      "pattern": "\\S"
+    },
+    "opacity": { "type": "number", "minimum": 0, "maximum": 1 },
+    "align": { "enum": ["left", "center", "right"] },
+    "valign": { "enum": ["top", "middle", "bottom"] },
 
     "begin_stroke": {
       "description": "Open a new stroke on top of the page's z-order.",
@@ -523,6 +543,191 @@
         { "op": "set_stroke_style", "stroke_ids": ["s-2"], "page_id": "p0", "color": "#225588", "width": 4 },
         { "op": "set_stroke_style", "stroke_ids": ["s-1"], "page_id": "p0", "color": "#b03a2e" }
       ]
+    },
+    "add_shape": {
+      "description": "Place a shape on top of the z-order: a rect, round_rect, ellipse, diamond or pill with a text body. blocks (rich runs, lists) win over content. The text wraps in the inner rectangle: the box less 6 px, or for an ellipse (0.707 of each side) and a diamond (0.5) the inscribed rectangle less 6 px. With auto_grow (the default) the height is raised to fit the text, never lowered. fill and stroke take a colour or null (none).",
+      "type": "object",
+      "properties": {
+        "op": { "const": "add_shape" },
+        "shape_id": { "$ref": "#/$defs/object_id" },
+        "shape": { "$ref": "#/$defs/shape_name", "default": "rect" },
+        "x": { "type": "number", "default": 0 },
+        "y": { "type": "number", "default": 0 },
+        "width": { "$ref": "#/$defs/positive" },
+        "height": { "$ref": "#/$defs/positive" },
+        "fill": { "$ref": "#/$defs/paint", "default": null },
+        "stroke": { "$ref": "#/$defs/paint", "default": "#111111" },
+        "stroke_width": { "$ref": "#/$defs/positive", "default": 2 },
+        "dash": { "$ref": "#/$defs/dash" },
+        "opacity": { "$ref": "#/$defs/opacity", "default": 1 },
+        "content": { "type": "string", "default": "" },
+        "blocks": { "$ref": "#/$defs/blocks" },
+        "font_size": { "$ref": "#/$defs/positive", "default": 20 },
+        "text_color": { "$ref": "#/$defs/color", "default": "#111111" },
+        "bold": { "type": "boolean", "default": false },
+        "italic": { "type": "boolean", "default": false },
+        "align": { "$ref": "#/$defs/align", "default": "center" },
+        "valign": { "$ref": "#/$defs/valign", "default": "middle" },
+        "auto_grow": { "type": "boolean", "default": true },
+        "author": { "$ref": "#/$defs/author" },
+        "layer": { "$ref": "#/$defs/layer", "default": "shapes" },
+        "page_id": { "$ref": "#/$defs/page_id" }
+      },
+      "required": ["op", "shape_id", "width", "height"],
+      "additionalProperties": false,
+      "examples": [
+        {
+          "op": "add_shape",
+          "shape_id": "sh-card",
+          "shape": "round_rect",
+          "x": 100,
+          "y": 80,
+          "width": 220,
+          "height": 90,
+          "fill": "#fff4d6",
+          "stroke": "#b07d00",
+          "stroke_width": 2,
+          "dash": "dashed",
+          "opacity": 1,
+          "content": "Check the wall shear",
+          "font_size": 20,
+          "text_color": "#111111",
+          "bold": false,
+          "italic": false,
+          "align": "center",
+          "valign": "middle",
+          "auto_grow": true,
+          "author": "agent:claude",
+          "layer": "shapes",
+          "page_id": "p0"
+        },
+        {
+          "op": "add_shape",
+          "shape_id": "sh-decision",
+          "shape": "diamond",
+          "x": 400,
+          "y": 80,
+          "width": 160,
+          "height": 120,
+          "fill": null,
+          "stroke": "#2f5d50",
+          "stroke_width": 3,
+          "dash": "solid",
+          "opacity": 0.8,
+          "content": "",
+          "font_size": 18,
+          "text_color": "#2f5d50",
+          "bold": true,
+          "italic": false,
+          "align": "left",
+          "valign": "top",
+          "auto_grow": false,
+          "author": "",
+          "layer": "shapes",
+          "page_id": "p0",
+          "blocks": [{ "kind": "p", "indent": 0, "runs": [{ "text": "Vu > phi Vc?" }] }]
+        }
+      ]
+    },
+    "set_shape_style": {
+      "description": "Change the paint and/or which shape it is; absent fields stay, null clears fill or stroke. Needs at least one field. Refused on a locked shape. A new shape changes the inner rectangle, so auto_grow may raise the height.",
+      "type": "object",
+      "properties": {
+        "op": { "const": "set_shape_style" },
+        "shape_id": { "$ref": "#/$defs/object_id" },
+        "shape": { "$ref": "#/$defs/shape_name" },
+        "fill": { "$ref": "#/$defs/paint" },
+        "stroke": { "$ref": "#/$defs/paint" },
+        "stroke_width": { "$ref": "#/$defs/positive" },
+        "dash": { "enum": ["solid", "dashed", "dotted", "dashdot"] },
+        "opacity": { "$ref": "#/$defs/opacity" },
+        "page_id": { "$ref": "#/$defs/page_id" }
+      },
+      "required": ["op", "shape_id"],
+      "anyOf": [
+        { "required": ["shape"] },
+        { "required": ["fill"] },
+        { "required": ["stroke"] },
+        { "required": ["stroke_width"] },
+        { "required": ["dash"] },
+        { "required": ["opacity"] }
+      ],
+      "additionalProperties": false,
+      "examples": [
+        { "op": "set_shape_style", "shape_id": "sh-card", "page_id": "p0", "fill": "#d6ecff", "dash": "dotted" },
+        { "op": "set_shape_style", "shape_id": "sh-card", "page_id": "p0", "fill": null, "stroke_width": 4, "opacity": 0.5 }
+      ]
+    },
+    "set_shape_text": {
+      "description": "Change the text body and its defaults; absent fields stay. content (split into paragraphs on newlines) or blocks replace the text, blocks winning. Needs at least one field. Refused on a locked shape. auto_grow raises the height to fit the text.",
+      "type": "object",
+      "properties": {
+        "op": { "const": "set_shape_text" },
+        "shape_id": { "$ref": "#/$defs/object_id" },
+        "content": { "type": "string" },
+        "blocks": { "$ref": "#/$defs/blocks" },
+        "font_size": { "$ref": "#/$defs/positive" },
+        "text_color": { "$ref": "#/$defs/color" },
+        "bold": { "type": "boolean" },
+        "italic": { "type": "boolean" },
+        "align": { "$ref": "#/$defs/align" },
+        "valign": { "$ref": "#/$defs/valign" },
+        "auto_grow": { "type": "boolean" },
+        "page_id": { "$ref": "#/$defs/page_id" }
+      },
+      "required": ["op", "shape_id"],
+      "anyOf": [
+        { "required": ["content"] },
+        { "required": ["blocks"] },
+        { "required": ["font_size"] },
+        { "required": ["text_color"] },
+        { "required": ["bold"] },
+        { "required": ["italic"] },
+        { "required": ["align"] },
+        { "required": ["valign"] },
+        { "required": ["auto_grow"] }
+      ],
+      "additionalProperties": false,
+      "examples": [
+        { "op": "set_shape_text", "shape_id": "sh-card", "page_id": "p0", "content": "Shear is fine", "align": "left" },
+        {
+          "op": "set_shape_text",
+          "shape_id": "sh-card",
+          "page_id": "p0",
+          "blocks": [{ "kind": "ul", "indent": 0, "runs": [{ "text": "Vu = 85 t", "bold": true }] }],
+          "font_size": 16,
+          "auto_grow": false
+        }
+      ]
+    },
+    "transform_shape": {
+      "description": "Move or resize the box; keeps z. Refused on a locked shape. With auto_grow the height may come out taller than asked (the text needs it).",
+      "type": "object",
+      "properties": {
+        "op": { "const": "transform_shape" },
+        "shape_id": { "$ref": "#/$defs/object_id" },
+        "x": { "type": "number" },
+        "y": { "type": "number" },
+        "width": { "$ref": "#/$defs/positive" },
+        "height": { "$ref": "#/$defs/positive" },
+        "page_id": { "$ref": "#/$defs/page_id" }
+      },
+      "required": ["op", "shape_id", "x", "y", "width", "height"],
+      "additionalProperties": false,
+      "examples": [
+        { "op": "transform_shape", "shape_id": "sh-card", "x": 120, "y": 90, "width": 260, "height": 100, "page_id": "p0" }
+      ]
+    },
+    "erase_shape": {
+      "type": "object",
+      "properties": {
+        "op": { "const": "erase_shape" },
+        "shape_id": { "$ref": "#/$defs/object_id" },
+        "page_id": { "$ref": "#/$defs/page_id" }
+      },
+      "required": ["op", "shape_id"],
+      "additionalProperties": false,
+      "examples": [{ "op": "erase_shape", "shape_id": "sh-card", "page_id": "p0" }]
     }
   }
 }

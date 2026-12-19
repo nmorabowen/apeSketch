@@ -14,6 +14,7 @@ from apeSketch.errors import DocumentError
 from apeSketch.ops._base import REGISTRY
 from apeSketch.ops.image import AddImage, EraseImage, SetImageLock, TransformImage
 from apeSketch.ops.page import ClearPage, SetBackground
+from apeSketch.ops.shape import AddShape, EraseShape, SetShapeStyle, SetShapeText, TransformShape
 from apeSketch.ops.stroke import (
     AddStroke,
     AppendPoints,
@@ -63,6 +64,11 @@ Op = (
     | SetTextLock
     | MoveStrokes
     | SetStrokeStyle
+    | AddShape
+    | SetShapeStyle
+    | SetShapeText
+    | TransformShape
+    | EraseShape
 )
 
 __all__ = [
@@ -71,6 +77,7 @@ __all__ = [
     "SCHEMA_V0",
     "UNITS",
     "AddImage",
+    "AddShape",
     "AddStroke",
     "AddText",
     "AppendPoints",
@@ -78,6 +85,7 @@ __all__ = [
     "ClearPage",
     "EndStroke",
     "EraseImage",
+    "EraseShape",
     "EraseStroke",
     "EraseText",
     "MoveStrokes",
@@ -85,11 +93,14 @@ __all__ = [
     "ReplaceStrokePoints",
     "SetBackground",
     "SetImageLock",
+    "SetShapeStyle",
+    "SetShapeText",
     "SetStrokeStyle",
     "SetTextContent",
     "SetTextLock",
     "SetTextStyle",
     "TransformImage",
+    "TransformShape",
     "TransformText",
     "op_from_dict",
     "op_to_dict",

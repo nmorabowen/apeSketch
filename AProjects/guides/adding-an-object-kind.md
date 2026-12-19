@@ -155,3 +155,37 @@ errors, `node --check` on every changed `.js`. Then look at it in a browser
 (`.claude/skills/apesketch-board-feature/SKILL.md`, section 4): draw or
 place the object, select, move, resize, lock, erase, undo and redo each step,
 clear the page and undo, and a second tab shows every step live.
+
+## Things the first whole kind (shapes) ran into
+
+The checklist above is right; these are the places it did not say enough.
+
+- **Shared test tables.** Adding a kind breaks a few existing tests on
+  purpose: `tests/test_batch.py` (`EVERY_OP` cases, the creating-op id-field
+  dict, `_board()` and the "clear the page" foreign-id tuples, the page-copy
+  test's kind set), `tests/test_kinds.py` (`SAMPLES`, the built-in order, and
+  its "unknown kind" tests, which must use a name no kind will ever take) and
+  `tests/test_ops.py` `SAMPLES`. Run the whole suite early.
+- **Schemas beyond `ops.v1.json`.** `batch.v1.json` has a `host_assigned`
+  branch per creating op; `document.v1.json` needs the envelope `kind` enum,
+  the page's collection property and a `$defs` entry; `layout.v1.json` if the
+  kind adds fields to its `layout` entry. `Page.<collection>` in `types.py` is
+  a one-line property that agent code expects.
+- **Lock.** A kind module with `box: true` must give `lockOp`. Until the
+  generic `set_lock` exists, return `null` and set `lockable: false`; the
+  board then draws no lock icon and `toggleBoxLock` says so.
+- **Board tools.** A creation tool is a larger `board.js` change than the
+  guide's one line: a tool button and `setTool` branch, a pointer
+  down/move/up trio, an overlay preview, an Escape case, a dock (`board.html`
+  and a controller module), and, if the kind has text, the text editor
+  generalised over "text box or shape" (`editingKind`, `editableText`).
+- **Double tap.** The select tool's hit test only finds an *open* outline near
+  its line; a double tap that should edit an unfilled shape needs its own
+  "inside" test (`pickShapeToEditAt`).
+- **Fixtures for two implementations.** Geometry written twice (Python and
+  JS) is held by a JSON fixture generated from Python and a node runner
+  (`tests/fixtures/shape_check.mjs`) that a pytest runs (skipped without
+  node), the same way `wrap_cases.json` does for the wrap rule.
+- **The browser pane paints lazily.** `requestAnimationFrame` callbacks (the
+  text editor opens in one) fire only when something takes a screenshot, so
+  take one after a double click before typing.

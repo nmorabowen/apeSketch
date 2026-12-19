@@ -7,6 +7,7 @@ import pytest
 from apeSketch.errors import DocumentError
 from apeSketch.ops import (
     AddImage,
+    AddShape,
     AddStroke,
     AddText,
     AppendPoints,
@@ -14,6 +15,7 @@ from apeSketch.ops import (
     ClearPage,
     EndStroke,
     EraseImage,
+    EraseShape,
     EraseStroke,
     EraseText,
     MoveStrokes,
@@ -21,11 +23,14 @@ from apeSketch.ops import (
     ReplaceStrokePoints,
     SetBackground,
     SetImageLock,
+    SetShapeStyle,
+    SetShapeText,
     SetStrokeStyle,
     SetTextContent,
     SetTextLock,
     SetTextStyle,
     TransformImage,
+    TransformShape,
     TransformText,
     op_from_dict,
     op_to_dict,
@@ -58,6 +63,13 @@ SAMPLES: list[Op] = [
     SetTextLock(text_id="t1", locked=False),
     MoveStrokes(stroke_ids=("s2",), dx=4.0, dy=-2.0),
     SetStrokeStyle(stroke_ids=("s2",), color="#ff0000", width=5.0),
+    AddShape(
+        shape_id="sh1", width=120.0, height=60.0, shape="ellipse", fill="#eeeeee", content="hi"
+    ),
+    SetShapeStyle(shape_id="sh1", fill=None, dash="dashed", opacity=0.5),
+    SetShapeText(shape_id="sh1", content="adios", align="left", auto_grow=False),
+    TransformShape(shape_id="sh1", x=1.0, y=2.0, width=90.0, height=35.0),
+    EraseShape(shape_id="sh1"),
 ]
 
 

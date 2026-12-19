@@ -40,6 +40,7 @@ from typing import Any
 
 from apeSketch.geometry import BBox
 from apeSketch.kinds import kind_specs
+from apeSketch.kinds.shape import ShapeObject, height_for_text, round_up
 from apeSketch.types import Page, TextBlock, TextObject, TextRun, parse_blocks
 
 FONT_STACK: tuple[str, str] = ("Archivo Narrow", "DejaVu Sans")
@@ -496,13 +497,38 @@ def draw_lines(text: TextObject) -> list[DrawnLine]:
     in the box's colour at the block's indent, and only the first line of a block
     is moved past the marker's 18 px (a wrapped line starts at the indent).
     """
-    layout = layout_text(text)
-    box_size = text.font_size or DEFAULT_FONT_SIZE
-    color = text.color or DEFAULT_COLOR
-    bottom = text.y + text.height
+    return _place_lines(
+        layout_text(text),
+        left=text.x,
+        top=text.y,
+        bottom=text.y + text.height,
+        box_size=text.font_size or DEFAULT_FONT_SIZE,
+        color=text.color or DEFAULT_COLOR,
+    )
+
+
+_ALIGN_FACTOR = {"left": 0.0, "center": 0.5, "right": 1.0}
+
+
+def _place_lines(
+    layout: TextLayout,
+    *,
+    left: float,
+    top: float,
+    bottom: float,
+    box_size: float,
+    color: str,
+    align: str = "left",
+) -> list[DrawnLine]:
+    """``layout``'s lines placed from ``(left, top)``: the paint of ``draw_lines``.
+
+    ``align`` shifts each line right by that share of the room its block leaves
+    (the block's max width less the line's glyphs): 0, a half, or all of it.
+    """
+    factor = _ALIGN_FACTOR[align]
     out: list[DrawnLine] = []
     counters: dict[int, int] = {}
-    y = text.y + BOX_PADDING / 2
+    y = top + BOX_PADDING / 2
     for block in layout.blocks:
         marker_text = ""
         if block.kind == "ul":
@@ -512,11 +538,11 @@ def draw_lines(text: TextObject) -> list[DrawnLine]:
             for deeper in [k for k in counters if k > block.indent]:
                 del counters[deeper]
             marker_text = f"{counters[block.indent]}."
-        x0 = text.x + BOX_PADDING / 2 + INDENT_PX * block.indent
+        x0 = left + BOX_PADDING / 2 + INDENT_PX * block.indent
         for line in block.lines:
             if y > bottom:
                 break
-            x = x0
+            x = x0 + factor * max(0.0, block.max_width - line.ink_width)
             marker: PlacedRun | None = None
             if marker_text:
                 size = box_size * MARKER_SCALE
@@ -536,6 +562,90 @@ def draw_lines(text: TextObject) -> list[DrawnLine]:
             y += line.height
         y += BLOCK_GAP
     return out
+
+
+# ---------------------------------------------------------------------- shapes
+
+
+def shape_inner_width(shape: ShapeObject) -> float:
+    """Width of the rectangle a shape's text wraps in (``kinds.shape.inner_rect``)."""
+    return shape.inner_rect()[2]
+
+
+def layout_shape(shape: ShapeObject) -> TextLayout:
+    """Layout of a shape's body: its blocks wrapped to the inner rectangle, with its defaults."""
+    return layout_blocks(
+        shape.blocks,
+        width=shape_inner_width(shape),
+        font_size=shape.font_size,
+        bold=shape.bold,
+        italic=shape.italic,
+        color=shape.text_color or DEFAULT_COLOR,
+    )
+
+
+def shape_required_height(shape: ShapeObject) -> float:
+    """The box height whose inner rectangle holds the text; 0 for a shape with no text.
+
+    ``kinds.shape.height_for_text(shape, text_height)`` rounded up to 1/100 px.
+    ``auto_grow`` raises the stored height to it, never lowers it.
+    """
+    if not shape.has_text():
+        return 0.0
+    return round_up(height_for_text(shape.shape, layout_shape(shape).text_height))
+
+
+def grow_shape(shape: ShapeObject) -> None:
+    """The ``auto_grow`` rule: raise ``height`` to ``shape_required_height``, never lower it."""
+    if shape.auto_grow:
+        shape.height = max(shape.height, shape_required_height(shape))
+
+
+def shape_draw_lines(shape: ShapeObject) -> list[DrawnLine]:
+    """Where the board paints each line of a shape's text (before clipping to its box).
+
+    Lines are laid out as in a text box, in the inner rectangle: the block starts at
+    the rectangle's top (``valign`` top), centred in it (``middle``) or at its bottom,
+    never above the top when the text is taller than the rectangle; ``align`` shifts
+    each line horizontally (``_place_lines``).
+    """
+    layout = layout_shape(shape)
+    ix, iy, _iw, ih = shape.inner_rect()
+    room = max(0.0, ih - layout.text_height)
+    offset = {"top": 0.0, "middle": room / 2, "bottom": room}[shape.valign]
+    return _place_lines(
+        layout,
+        left=ix,
+        top=iy + offset,
+        bottom=shape.y + shape.height,
+        box_size=shape.font_size or DEFAULT_FONT_SIZE,
+        color=shape.text_color or DEFAULT_COLOR,
+        align=shape.align,
+    )
+
+
+def shape_layout_entry(shape: ShapeObject) -> dict[str, object]:
+    """One shape's entry in the snapshot ``layout`` map.
+
+    ``bbox`` is the stored box grown to the required height (the stored box, when
+    ``auto_grow`` has done its work: with it off, the room the text would need).
+    ``inner`` is the stored box's inner rectangle, where the text is drawn, and
+    ``overflow`` says the text is taller than it, or a word wider than it.
+    """
+    layout = layout_shape(shape)
+    required = shape_required_height(shape)
+    box = BBox.from_rect(shape.x, shape.y, shape.width, max(shape.height, required))
+    ix, iy, iw, ih = shape.inner_rect()
+    entry: dict[str, object] = {
+        "bbox": box.to_dict(),
+        "inner": {"x": ix, "y": iy, "width": iw, "height": ih},
+        "lines": len(layout.lines),
+        "content_height": required,
+        "overflow": shape.has_text() and (layout.text_height > ih or layout.text_width > iw),
+    }
+    if layout.missing:
+        entry["missing"] = [f"U+{ord(ch):04X}" for ch in layout.missing]
+    return entry
 
 
 def _measured_box(text: TextObject, layout: TextLayout) -> BBox:
