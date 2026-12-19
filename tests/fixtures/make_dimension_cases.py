@@ -12,6 +12,7 @@ together (``tests/test_dimensions.py`` checks Python against it and runs
 from __future__ import annotations
 
 import json
+import math
 import random
 from pathlib import Path
 from typing import Any
@@ -49,6 +50,39 @@ LENGTHS = [
     1e-6,
     123456.789,
 ]
+
+
+EXTREME_LENGTHS: list[float] = [
+    0.0,
+    -1.0,
+    4503599627370495.0,  # 2**52 - 1 m: the last length shown in digits at 0 decimals
+    4503599627370496.0,  # 2**52 m: the first shown as the overflow mark
+    4503599627370.4951,  # mm at 0 decimals: just under 2**52 mm
+    9007199254740993.0,  # past 2**53
+    1152921504606846.976,  # 2**60 / 1000
+    123456789012345678.0,
+    3e19,
+    5e20,
+    1e21,
+    1e300,
+    math.inf,
+    -math.inf,
+    math.nan,
+]
+"""Lengths no float shows digit for digit, and the non-numbers (finding: Python and the
+board once wrote these differently)."""
+
+EXTREME_SCALES: list[float] = [0.0, -1.0, 1e-300, 1e-11, 1e15, 1e300, math.inf, math.nan]
+"""Scale bar inputs that are no scale, or far past the range a scale stores."""
+
+
+def wire(value: float) -> float | str:
+    """``value`` as JSON can hold it: ``"inf"``, ``"-inf"``, ``"nan"`` for the non-finite."""
+    if math.isnan(value):
+        return "nan"
+    if math.isinf(value):
+        return "inf" if value > 0 else "-inf"
+    return value
 
 
 def _point(rng: random.Random) -> tuple[float, float]:
@@ -146,6 +180,38 @@ def build() -> dict[str, Any]:
         for ppm in (0.01, 0.37, 1.0, 3.0, 10.0, 33.3333, 50.0, 96.0, 100.0, 250.0, 1000.0, 1e6)
         for units in measure.UNITS
     ]
+    extremes = [
+        {
+            "metres": wire(metres),
+            "units": units,
+            "precision": precision,
+            "text": measure.format_length(metres, units, precision),
+        }
+        for metres in EXTREME_LENGTHS
+        for units in measure.UNITS
+        for precision in range(measure.PRECISION_MAX + 1)
+    ]
+    extremes_px = [
+        {"px": wire(px), "precision": p, "text": measure.format_px(px, p)}
+        for px in EXTREME_LENGTHS
+        for p in (0, 2)
+    ]
+    extreme_bars = [
+        {"px_per_m": wire(ppm), "units": units, **_bar(measure.nice_bar(ppm, units))}
+        for ppm in EXTREME_SCALES
+        for units in measure.UNITS
+    ]
+    extreme_lengths = []
+    for factors in ((1e-11, 1e-11), (1e15, 1e15), (1e-11, 1e15), (1e-9, 3e-9)):
+        spans = (((0.0, 0.0), (2e7, 2e7)), ((-1e7, 5.0), (1e7, -5.0)), ((1.0, 1.0), (1.5, 1.0)))
+        for p1, p2 in spans:
+            for units in measure.UNITS:
+                metres, text = measure.measured_text(p1, p2, factors, units, 2)
+                extreme_lengths.append({
+                    "p1": list(p1), "p2": list(p2), "factors": list(factors), "units": units,
+                    "precision": 2, "metres": wire(metres) if metres is not None else None,
+                    "text": text,
+                })  # fmt: skip
     box = BBox(-120.5, 40.0, 380.25, 290.0)
     points = [
         {"box": [box.min_x, box.min_y, box.max_x, box.max_y], "u": u, "v": v,
@@ -161,11 +227,15 @@ def build() -> dict[str, Any]:
         "geometry": geoms,
         "bars": bars,
         "box_points": points,
+        "extremes": extremes,
+        "extremes_px": extremes_px,
+        "extreme_bars": extreme_bars,
+        "extreme_lengths": extreme_lengths,
     }
 
 
 def _bar(bar: measure.Bar) -> dict[str, Any]:
-    return {"length_px": bar.length_px, "value": bar.value, "label": bar.label}
+    return {"length_px": wire(bar.length_px), "value": wire(bar.value), "label": bar.label}
 
 
 def _marks(style: str, width: float, g: measure.DimGeom) -> list[dict[str, Any]]:
@@ -189,7 +259,9 @@ if __name__ == "__main__":
     data = build()
     parts = []
     for key, rows in data.items():
-        body = ",\n".join(json.dumps(row, separators=(",", ":")) for row in rows)
+        body = ",\n".join(
+            json.dumps(row, separators=(",", ":"), allow_nan=False) for row in rows
+        )
         parts.append(f'"{key}": [\n{body}\n]')
     OUT.write_text("{\n" + ",\n".join(parts) + "\n}\n", encoding="utf-8")
     print(f"wrote {OUT}")

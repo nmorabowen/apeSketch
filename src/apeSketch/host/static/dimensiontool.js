@@ -62,6 +62,25 @@ export function imageUnder(page, p1, p2, hidden = new Set()) {
 }
 
 /**
+ * Why a line p1 -> p2 of `metres` cannot calibrate a scale, in plain words, or
+ * null when it can: the host takes a length up to WIRE_NUMBER_MAX metres and a
+ * scale from PX_PER_M_MIN to PX_PER_M_MAX px per metre (kinds/scale.py).
+ */
+export function calibrationProblem(p1, p2, metres) {
+  if (!(metres > 0) || !Number.isFinite(metres) || metres > M.WIRE_NUMBER_MAX) {
+    return "that length cannot be used: type a positive length";
+  }
+  const pxPerM = M.pageLength(p1, p2) / metres;
+  if (pxPerM < M.PX_PER_M_MIN) {
+    return `that scale is too small (under ${M.PX_PER_M_MIN} px per metre): draw a longer line or type a shorter length`;
+  }
+  if (!(pxPerM <= M.PX_PER_M_MAX)) {
+    return `that scale is too large (over ${M.PX_PER_M_MAX} px per metre): draw a shorter line or type a longer length`;
+  }
+  return null;
+}
+
+/**
  * The op that calibrates with a line p1 -> p2 of `metres` (see the module):
  * {op, …} ready to send, given the page and the new scale's id.
  */
@@ -247,6 +266,11 @@ export function createDimensionTool(deps) {
     pending = null;
     deps.overlay();
     if (!line || !(metres > 0)) return null;
+    const why = calibrationProblem(line.p1, line.p2, metres);
+    if (why) {
+      deps.status(why); // said here, rather than a refusal from the host that resyncs the board
+      return null;
+    }
     const page = deps.page();
     const id = `sc-${Date.now().toString(36)}-${Math.random().toString(36).slice(2, 6)}`;
     const op = calibrationOp(page, line.p1, line.p2, metres, units, id, pageId(), deps.hidden(page));

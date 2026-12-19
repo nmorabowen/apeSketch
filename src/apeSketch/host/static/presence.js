@@ -11,7 +11,10 @@
  *
  * An agent's "working here" region is a claim (board.js draws those); this
  * file draws the cursor, in the colour of its actor, so a person can tell
- * two agents apart.
+ * two agents apart. The pill always names the actor ("claude#1 · reading"),
+ * never the label alone, and the label loses control and bidi characters
+ * here too (the host strips them, presence.py): a label cannot pass for a
+ * person or another agent.
  *
  * Kept apart from board.js so the state and the drawing run under node
  * (tests/js/presence_board.mjs).
@@ -26,6 +29,23 @@ export const PALETTE = Object.freeze([
   "#3a6ab0",
   "#5f7d1c",
 ]);
+
+// Controls, bidi embeddings / overrides / isolates and marks, zero-width characters,
+// line and paragraph separators, the BOM and interlinear annotation characters.
+const STRIPPED = /[\u0000-\u001f\u007f-\u009f\u00ad\u061c\u115f\u1160\u180e\u200b-\u200f\u2028-\u202e\u2060-\u206f\ufeff\ufff9-\ufffb]/g;
+
+/** "claude#1" for "agent:claude#1" (presence.py short_actor). */
+export function shortActor(actor) {
+  return actor.startsWith("agent:") ? actor.slice("agent:".length) : actor;
+}
+
+/** What the cursor's pill says: the actor, then its label when it has its own. */
+export function cursorText(actor, label) {
+  const who = shortActor(actor).replace(STRIPPED, "");
+  const said = typeof label === "string" ? label.replace(STRIPPED, "").trim() : "";
+  if (!said || said === actor || said === who) return who;
+  return `${who} \u00b7 ${said}`;
+}
 
 /** A colour for `actor`, the same on every board and every run. */
 export function colorFor(actor) {
@@ -62,6 +82,7 @@ export function createPresence(clock = () => performance.now()) {
         .map((c) => ({
           actor: c.actor,
           label: typeof c.label === "string" && c.label ? c.label : c.actor,
+          text: cursorText(c.actor, c.label),
           page_id: c.page_id,
           x: c.x,
           y: c.y,
@@ -108,8 +129,10 @@ export function drawCursors(ctx, list, scale, fontCss) {
   ctx.save();
   ctx.font = fontCss(12 * px);
   ctx.textBaseline = "middle";
+  ctx.direction = "ltr"; // the actor stays first, whatever script the label is in
   ctx.setLineDash([]);
   for (const c of list) {
+    const text = typeof c.text === "string" ? c.text : cursorText(c.actor, c.label);
     const color = colorFor(c.actor);
     // An arrow whose tip is the point, 14 x 20 screen px.
     ctx.beginPath();
@@ -128,14 +151,14 @@ export function drawCursors(ctx, list, scale, fontCss) {
     ctx.stroke();
     ctx.fill();
     // The label, in a pill to the lower right of the arrow.
-    const w = ctx.measureText(c.label).width + 10 * px;
+    const w = ctx.measureText(text).width + 10 * px;
     const h = 16 * px;
     const x = c.x + 14 * px;
     const y = c.y + 20 * px;
     ctx.fillStyle = color;
     ctx.fillRect(x, y, w, h);
     ctx.fillStyle = "#ffffff";
-    ctx.fillText(c.label, x + 5 * px, y + h / 2);
+    ctx.fillText(text, x + 5 * px, y + h / 2);
   }
   ctx.restore();
 }

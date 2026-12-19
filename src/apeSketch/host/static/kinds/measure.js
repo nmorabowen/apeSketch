@@ -18,7 +18,17 @@ export const INCH_M = 0.0254;
 export const PRECISION_MAX = 4;
 export const DEFAULT_PRECISION = 2;
 const SAFE_INTEGER = 4503599627370496;
+/** "∞": the digits of a length too long to show exactly (or Infinity); measure.py OVERFLOW_TEXT. */
+export const OVERFLOW_TEXT = "\u221e";
+/** "—": the digits of a length that is not a number; measure.py NAN_TEXT. */
+export const NAN_TEXT = "\u2014";
+/** The range a scale's px_per_m stores (kinds/scale.py check_px_per_m, limits.py). */
 export const PX_PER_M_MIN = 0.01;
+export const PX_PER_M_MAX = 1e6;
+/** Any other number an op carries (limits.py WIRE_NUMBER_MAX): a typed length, say. */
+export const WIRE_NUMBER_MAX = 1e15;
+/** The largest coordinate (limits.py COORD_MAX): a position a scale stores stays inside it. */
+export const COORD_MAX = 1e7;
 export const STYLES = Object.freeze(["arrow", "tick", "dot"]);
 export const EXT_GAP = 4;
 export const EXT_OVER = 6;
@@ -42,11 +52,17 @@ function pad(n, width) {
   return String(n).padStart(width, "0");
 }
 
-/** `value` (>= 0) with `precision` decimals, rounded half up, digits from an integer. */
+/**
+ * `value` with `precision` decimals, rounded half up, digits from an integer.
+ * Total (measure.py fixed): negative is 0, NaN is NAN_TEXT, and a value whose
+ * integer reaches 2**52 at 0 decimals (Infinity too) is OVERFLOW_TEXT.
+ */
 export function fixed(value, precision) {
+  if (Number.isNaN(value)) return NAN_TEXT;
+  value = Math.max(0, value);
   const scale = pow10(precision);
   const scaled = value * scale + 0.5;
-  if (precision > 0 && scaled >= SAFE_INTEGER) return fixed(value, 0);
+  if (scaled >= SAFE_INTEGER) return precision > 0 ? fixed(value, 0) : OVERFLOW_TEXT;
   const n = Math.floor(scaled);
   if (precision === 0) return String(n);
   const whole = Math.floor(n / scale);
@@ -56,12 +72,13 @@ export function fixed(value, precision) {
 
 /** A length in metres as text in `units` at `precision` (measure.py format_length). */
 export function formatLength(metres, units, precision) {
+  if (Number.isNaN(metres)) return units === "ft-in" ? `${NAN_TEXT}'` : `${NAN_TEXT} ${unitOf(units)}`;
   metres = Math.max(0, metres);
   if (units === "ft-in") {
     const scale = pow10(precision);
     const inches = metres / INCH_M;
     const scaled = inches * scale + 0.5;
-    if (precision > 0 && scaled >= SAFE_INTEGER) return formatLength(metres, units, 0);
+    if (scaled >= SAFE_INTEGER) return precision > 0 ? formatLength(metres, units, 0) : `${OVERFLOW_TEXT}'`;
     const n = Math.floor(scaled);
     const perFoot = 12 * scale;
     const feet = Math.floor(n / perFoot);
@@ -74,13 +91,37 @@ export function formatLength(metres, units, precision) {
     }
     return `${feet}'-${inch}"`;
   }
-  const known = Object.prototype.hasOwnProperty.call(UNITS_PER_METRE, units);
-  const factor = known ? UNITS_PER_METRE[units] : 1;
-  return `${fixed(metres * factor, precision)} ${known ? units : "m"}`;
+  const factor = knownUnit(units) ? UNITS_PER_METRE[units] : 1;
+  return `${fixed(metres * factor, precision)} ${unitOf(units)}`;
+}
+
+function knownUnit(units) {
+  return Object.prototype.hasOwnProperty.call(UNITS_PER_METRE, units);
+}
+
+function unitOf(units) {
+  return knownUnit(units) ? units : "m";
 }
 
 export function formatPx(px, precision) {
-  return `${fixed(Math.max(0, px), precision)} px`;
+  return `${fixed(px, precision)} px`;
+}
+
+/** `v` inside ±COORD_MAX, NaN as 0 (limits.py clamp_coord). */
+export function clampCoord(v) {
+  if (Number.isNaN(v)) return 0;
+  return Math.max(-COORD_MAX, Math.min(COORD_MAX, v));
+}
+
+/** Whether `v` is a px_per_m a scale can store (the host refuses any other). */
+export function pxPerMOk(v) {
+  return typeof v === "number" && Number.isFinite(v) && v >= PX_PER_M_MIN && v <= PX_PER_M_MAX;
+}
+
+/** `v` pulled into the range a scale stores (kinds/scale.py clamp_px_per_m). */
+export function clampPxPerM(v) {
+  if (Number.isNaN(v)) return PX_PER_M_MIN;
+  return Math.max(PX_PER_M_MIN, Math.min(PX_PER_M_MAX, v));
 }
 
 /** What a dimension shows: `override` when set, with `<>` standing for `measured`. */
@@ -195,10 +236,11 @@ export function endMarks(style, width, geom) {
 
 // ---------------------------------------------------------------- scale bar
 
-/** measure.py nice_bar: {lengthPx, value, label}. */
+/** measure.py nice_bar: {lengthPx, value, label}; an empty bar for a scale that is no positive number. */
 export function niceBar(pxPerM, units) {
   const unitM = units === "ft-in" ? FOOT_M : 1 / (UNITS_PER_METRE[units] || 1);
   const perUnit = pxPerM * unitM;
+  if (!(perUnit > 0 && perUnit < Infinity)) return { lengthPx: 0, value: 0, label: barLabel(NAN_TEXT, units) };
   const target = BAR_TARGET / perUnit;
   let k = 0;
   while (k < 15 && pow10(k + 1) <= target) k += 1;
@@ -207,9 +249,11 @@ export function niceBar(pxPerM, units) {
   let mult = 1;
   for (const m of [2, 5]) if (m * base <= target) mult = m;
   const value = mult * base;
-  const shown = fixed(value, Math.max(0, -k));
-  const label = units === "ft-in" ? `${shown}'` : `${shown} ${units}`;
-  return { lengthPx: value * perUnit, value, label };
+  return { lengthPx: value * perUnit, value, label: barLabel(fixed(value, Math.max(0, -k)), units) };
+}
+
+function barLabel(shown, units) {
+  return units === "ft-in" ? `${shown}'` : `${shown} ${units}`;
 }
 
 // ---------------------------------------------------------------- reading a typed length

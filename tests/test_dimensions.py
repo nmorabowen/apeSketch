@@ -98,6 +98,39 @@ def test_python_matches_the_shared_fixture() -> None:
             tuple(case["p1"]), tuple(case["p2"]), factors, case["units"], case["precision"]
         )
         assert text == case["text"], case
+    for case in DATA["extremes"]:
+        got = measure.format_length(_num(case["metres"]), case["units"], case["precision"])
+        assert got == case["text"], case
+    for case in DATA["extremes_px"]:
+        assert measure.format_px(_num(case["px"]), case["precision"]) == case["text"], case
+    for case in DATA["extreme_bars"]:
+        assert measure.nice_bar(_num(case["px_per_m"]), case["units"]).label == case["label"]
+
+
+def _num(value: float | str) -> float:
+    """A fixture number: ``"inf"``, ``"-inf"`` and ``"nan"`` stand for the non-finite."""
+    return float(value)
+
+
+def test_the_text_never_raises_and_never_shows_an_exponent() -> None:
+    """Huge, tiny and non-numbers: every text is digits, ``∞`` or ``—`` (finding 7)."""
+    values = [0.0, -0.0, 5e-324, 1e-300, 2.0**52, 2.0**53, 1e21, 1e308, math.inf, -math.inf,
+              math.nan]  # fmt: skip
+    for value in values:
+        for units in measure.UNITS:
+            for precision in range(measure.PRECISION_MAX + 1):
+                text = measure.format_length(value, units, precision)
+                assert "e" not in text.replace("ft", "") and "inf" not in text, (value, text)
+        assert "e" not in measure.format_px(value, 2), value
+        for units in measure.UNITS:
+            bar = measure.nice_bar(value, units)
+            assert math.isfinite(bar.length_px) and math.isfinite(bar.value), (value, bar)
+    assert measure.format_length(math.inf, "m", 2) == "\u221e m"
+    assert measure.format_length(2.0**52, "m", 0) == "\u221e m"
+    assert measure.format_length(2.0**52 - 1, "m", 0) == "4503599627370495 m"
+    assert measure.format_length(math.nan, "ft-in", 1) == "\u2014'"
+    assert measure.format_length(-math.inf, "mm", 0) == "0 mm"
+    assert measure.nice_bar(0.0, "m") == measure.Bar(0.0, 0.0, "\u2014 m")
 
 
 def test_the_fixture_is_what_measure_py_writes_now() -> None:
@@ -547,6 +580,47 @@ BOARD_CASES: dict[str, list[dict[str, Any]]] = {
         {"undo": True},
         {"undo": True},
     ],  # fmt: skip
+    # A plan stretched along x only, then erased and brought back (finding 3): undo must
+    # put the scale back exactly (200 px/m along x, 100 along y), not at the mean.
+    "erase_stretched_plan_undo": [
+        *_image_board(),
+        _p0({"op": "add_dimension", "dimension_id": "h", "start": {"object_id": "plan", "u": 0,
+             "v": 0}, "end": {"object_id": "plan", "u": 0, "v": 1}}),
+        _p0({"op": "transform_image", "image_id": "plan", "x": 100, "y": 100, "width": 1200,
+             "height": 400}),
+        _p0({"op": "erase_image", "image_id": "plan"}),
+        {"undo": True},
+        {"redo": True},
+        {"undo": True},
+    ],  # fmt: skip
+    "erase_stretched_plan_and_scale_undo": [
+        *_image_board(),
+        _p0({"op": "transform_image", "image_id": "plan", "x": 100, "y": 100, "width": 1200,
+             "height": 400}),
+        _p0({"op": "set_lock", "ids": ["sc"], "locked": True}),
+        _p0({"op": "erase", "ids": ["plan"]}),
+        {"undo": True},
+        _p0({"op": "set_lock", "ids": ["sc"], "locked": False}),
+        _p0({"op": "erase", "ids": ["plan", "sc"]}),
+        {"undo": True},
+    ],  # fmt: skip
+    "recalibrate_and_unbind_a_stretched_plan_undo": [
+        *_image_board(),
+        _p0({"op": "transform_image", "image_id": "plan", "x": 100, "y": 100, "width": 1200,
+             "height": 400}),
+        _p0({"op": "set_scale", "scale_id": "sc", "px_per_m": 50}),
+        {"undo": True},
+        _p0({"op": "set_scale", "scale_id": "sc", "image_id": None}),
+        {"undo": True},
+    ],  # fmt: skip
+    # Freeing a scale keeps it in the range a scale stores (finding 2).
+    "erase_shrunk_plan_frees_in_range": [
+        _p0(image(), {"op": "add_scale", "scale_id": "sc", "image_id": "plan", "px_per_m": 0.05}),
+        _p0({"op": "transform_image", "image_id": "plan", "x": 100, "y": 100, "width": 1,
+             "height": 1}),
+        _p0({"op": "erase_image", "image_id": "plan"}),
+        {"undo": True},
+    ],  # fmt: skip
     "calibrate_a_free_scale": [
         _p0({"op": "add_dimension", "dimension_id": "d", "start": {"x": 0, "y": 0},
              "end": {"x": 300, "y": 400}}),
@@ -646,6 +720,38 @@ def test_board_undo_of_an_erased_plan_binds_the_points_and_the_scale_again(
     assert locked[-1]["dims"]["span"]["locked"] is True
 
 
+def test_board_undo_of_an_erased_stretched_plan_restores_the_exact_scale(
+    board_run: dict[str, Any],
+) -> None:
+    """Undo binds the scale again at px_per_m at its reference size, not the mean of x and y:
+    the plan's width and height read what they read before the erase (finding 3)."""
+    states = board_run["erase_stretched_plan_undo"]["states"]
+    stretched, erased, undone, redone, again = states[2], states[3], states[4], states[5], states[6]
+    assert stretched["texts"] == {"span": "6.00 m", "h": "4.00 m"}
+    assert erased["scales"]["sc"]["image_id"] is None
+    for state in (undone, again):
+        assert state["texts"] == stretched["texts"]
+        assert _close(state["scales"], stretched["scales"])
+        assert state["dims"] == stretched["dims"]
+    assert redone["texts"] == erased["texts"]
+    # A locked scale on an erased plan, then the plan and the scale erased together.
+    both = board_run["erase_stretched_plan_and_scale_undo"]["states"]
+    for before, after in ((both[2], both[4]), (both[5], both[7])):
+        assert _close(after["scales"], before["scales"]) and after["texts"] == before["texts"]
+    assert both[4]["scales"]["sc"]["locked"] is True
+    recal = board_run["recalibrate_and_unbind_a_stretched_plan_undo"]["states"]
+    for done, undone_ in ((recal[2], recal[3]), (recal[4], recal[5])):
+        assert done["scales"] != recal[1]["scales"]
+        assert _close(undone_["scales"], recal[1]["scales"])
+        assert undone_["texts"] == recal[1]["texts"]
+
+
+def test_board_frees_a_scale_inside_its_range(board_run: dict[str, Any]) -> None:
+    states = board_run["erase_shrunk_plan_frees_in_range"]["states"]
+    assert states[2]["scales"]["sc"]["px_per_m"] == measure.PX_PER_M_MIN
+    assert _close(states[3]["scales"], states[1]["scales"])
+
+
 def test_board_resize_keeps_the_text(board_run: dict[str, Any]) -> None:
     states = board_run["resize_plan"]["states"]
     assert [s["texts"]["span"] for s in states] == ["6.00 m"] * 4
@@ -673,3 +779,32 @@ def test_board_tool_helpers(board_run: dict[str, Any]) -> None:
     # Each calibration op is one the host accepts.
     for key in ("on_plan", "on_detail", "off_images", "no_page_scale"):
         op_from_dict(dict(got[key]))
+
+
+def test_board_says_a_calibration_out_of_range_instead_of_sending_it(
+    board_run: dict[str, Any],
+) -> None:
+    got = board_run["_calibration"]
+    assert got["ok"] is None
+    assert "too small" in got["too_small"] and "too large" in got["too_large"]
+    assert "length" in got["too_long"] and "length" in got["not_a_length"]
+    assert got["scales"] == ["fine"]  # 0.001 px/m and 1e9 px/m never reach the board's copy
+    assert got["fine"] == 10  # nor a set_scale the host refuses (out of range; refs unbound)
+    for name, (p1, p2, metres) in {
+        "too_small": ((0, 0), (100, 0), 1e6),
+        "too_large": ((0, 0), (1e6, 0), 1e-3),
+    }.items():
+        with pytest.raises(DocumentError):  # what the host would have said
+            op_from_dict({"op": "add_scale", "scale_id": name, "ref_points": [p1, p2],
+                          "ref_length": metres})  # fmt: skip
+
+
+def test_board_finds_a_dimensions_scale_without_reading_every_object(
+    board_run: dict[str, Any],
+) -> None:
+    """One page scale: the z_order is never read; two: its 1052 entries are read once for
+    all fifty dimensions while the board's z_order version holds (finding 4)."""
+    got = board_run["_lookup"]
+    assert got["oneScale"] == 0
+    assert got["cached"] == 1052
+    assert got["texts"] == ["1.00 m", "2.00 m"]

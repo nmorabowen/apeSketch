@@ -19,7 +19,11 @@ precision (decimals, ``0..``:data:`PRECISION_MAX`):
 
 Rounding is half up on the scaled value (``floor(v * 10**p + 0.5)``) and the
 digits come from that integer, never from a float formatter, so Python and
-JavaScript cannot disagree. Without a scale a length is shown in page px
+JavaScript cannot disagree. A length no float can show digit for digit (its
+scaled integer at 0 decimals reaches ``SAFE_INTEGER``, ``2**52``; ``Infinity``)
+is shown as ``"∞"`` with its unit (``"∞ m"``, ``"∞'"`` in feet), and ``NaN`` as
+``"—"``: the text functions never raise and never print a float's exponent. A
+negative length (``-Infinity`` too) is 0. Without a scale a length is shown in page px
 (``"412 px"``). A text override replaces the measured text, except that
 ``<>`` in it stands for the measured text (``"<> typ."`` gives ``"6.00 m typ."``),
 as in CAD dimension styles.
@@ -38,6 +42,7 @@ from __future__ import annotations
 import math
 from dataclasses import dataclass
 
+from apeSketch import limits
 from apeSketch.kinds._base import BBox
 
 Point = tuple[float, float]
@@ -54,10 +59,16 @@ PRECISION_MAX = 4
 """The most decimals a length is shown with."""
 DEFAULT_PRECISION = 2
 SAFE_INTEGER = 4503599627370496.0
-"""2**52: a scaled value at or past it is shown with no decimals (both sides exact)."""
+"""2**52: a scaled value at or past it is shown with no decimals; at 0 decimals, as ``∞``."""
+OVERFLOW_TEXT = "\u221e"
+"""``∞``: the digits of a length too long to show exactly (or ``Infinity``)."""
+NAN_TEXT = "\u2014"
+"""``—``: the digits of a length that is not a number."""
 
-PX_PER_M_MIN = 0.01
+PX_PER_M_MIN = limits.PX_PER_M_MIN
 """The smallest scale: 1 px per 100 m. Smaller scales make lengths no float shows exactly."""
+PX_PER_M_MAX = limits.SIZE_MAX
+"""The largest scale a scale stores (``check_px_per_m``)."""
 
 STYLES: tuple[str, ...] = ("arrow", "tick", "dot")
 """How a dimension line ends."""
@@ -94,11 +105,18 @@ def pow10(k: int) -> float:
 
 
 def fixed(value: float, precision: int) -> str:
-    """``value`` (>= 0) with ``precision`` decimals, rounded half up, digits from an integer."""
+    """``value`` with ``precision`` decimals, rounded half up, digits from an integer.
+
+    Total: a negative value is 0, ``NaN`` is ``NAN_TEXT`` and a value whose integer
+    reaches ``SAFE_INTEGER`` at 0 decimals (``Infinity`` too) is ``OVERFLOW_TEXT``.
+    """
+    if value != value:  # NaN
+        return NAN_TEXT
+    value = max(0.0, value)
     scale = pow10(precision)
     scaled = value * scale + 0.5
-    if precision > 0 and scaled >= SAFE_INTEGER:
-        return fixed(value, 0)
+    if scaled >= SAFE_INTEGER:
+        return fixed(value, 0) if precision > 0 else OVERFLOW_TEXT
     n = math.floor(scaled)
     if precision == 0:
         return str(n)
@@ -109,13 +127,15 @@ def fixed(value: float, precision: int) -> str:
 
 def format_length(metres: float, units: str, precision: int) -> str:
     """A length in metres as text in ``units`` at ``precision`` (the module's rules)."""
+    if metres != metres:  # NaN
+        return f"{NAN_TEXT}'" if units == "ft-in" else f"{NAN_TEXT} {_unit(units)}"
     metres = max(0.0, metres)
     if units == "ft-in":
         scale = pow10(precision)
         inches = metres / INCH_M
         scaled = inches * scale + 0.5
-        if precision > 0 and scaled >= SAFE_INTEGER:
-            return format_length(metres, units, 0)
+        if scaled >= SAFE_INTEGER:
+            return format_length(metres, units, 0) if precision > 0 else f"{OVERFLOW_TEXT}'"
         n = math.floor(scaled)
         per_foot = 12 * int(scale)
         feet = math.floor(n / per_foot)
@@ -127,12 +147,16 @@ def format_length(metres: float, units: str, precision: int) -> str:
             inch = f"{whole}.{str(rest - whole * int(scale)).rjust(precision, '0')}"
         return f"{feet}'-{inch}\""
     factor = UNITS_PER_METRE.get(units, 1.0)
-    return f"{fixed(metres * factor, precision)} {units if units in UNITS_PER_METRE else 'm'}"
+    return f"{fixed(metres * factor, precision)} {_unit(units)}"
+
+
+def _unit(units: str) -> str:
+    return units if units in UNITS_PER_METRE else "m"
 
 
 def format_px(px: float, precision: int) -> str:
     """A length with no scale, in page px."""
-    return f"{fixed(max(0.0, px), precision)} px"
+    return f"{fixed(px, precision)} px"
 
 
 def shown_text(override: str, measured: str) -> str:
@@ -267,9 +291,15 @@ class Bar:
 
 def nice_bar(px_per_m: float, units: str) -> Bar:
     """The longest 1, 2 or 5 times a power of ten of the display unit no longer than
-    ``BAR_TARGET`` px (feet for ``ft-in``)."""
+    ``BAR_TARGET`` px (feet for ``ft-in``), from ``1e-15`` to ``5e15`` units.
+
+    Total: a scale that is not a positive finite number gives an empty bar labelled
+    ``NAN_TEXT``.
+    """
     unit_m = FOOT_M if units == "ft-in" else 1.0 / UNITS_PER_METRE.get(units, 1.0)
     per_unit = px_per_m * unit_m
+    if not (per_unit > 0 and per_unit < math.inf):
+        return Bar(length_px=0.0, value=0.0, label=_bar_label(NAN_TEXT, units))
     target = BAR_TARGET / per_unit
     k = 0
     while k < 15 and pow10(k + 1) <= target:
@@ -283,6 +313,10 @@ def nice_bar(px_per_m: float, units: str) -> Bar:
             mult = m
     value = mult * base
     decimals = max(0, -k)
-    shown = fixed(value, decimals)
-    label = f"{shown}'" if units == "ft-in" else f"{shown} {units}"
-    return Bar(length_px=value * per_unit, value=value, label=label)
+    return Bar(
+        length_px=value * per_unit, value=value, label=_bar_label(fixed(value, decimals), units)
+    )
+
+
+def _bar_label(shown: str, units: str) -> str:
+    return f"{shown}'" if units == "ft-in" else f"{shown} {units}"

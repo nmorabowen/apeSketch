@@ -181,6 +181,8 @@ class SketchSession:
         self.claim_store = ClaimStore()
         # Agent cursors (display only, spec item 15); guarded by the write lock.
         self.presence = PresenceStore()
+        # The one pending flush of a throttled cursor position (presence.py), or None.
+        self._presence_timer: threading.Timer | None = None
         # Wakes wait_for_change: its own lock, so a waiter never holds the write lock.
         self._changed = threading.Condition(threading.Lock())
         self._epoch = 0
@@ -725,8 +727,9 @@ class SketchSession:
         """Show ``actor``'s cursor at ``(x, y)`` of a page until it lapses.
 
         Returns ``{"shown", "throttled", "expires_in"}``. A cursor sent within
-        ``PRESENCE_MIN_INTERVAL`` of the last broadcast is kept but not sent
-        (``throttled``): boards see it with the next one. Raises
+        ``PRESENCE_MIN_INTERVAL`` of the last broadcast is kept but not sent at
+        once (``throttled``): a one-shot timer sends it when the interval is
+        over, unless another broadcast carries it first. Raises
         ``PresenceError`` for a bad point, label or lease.
         """
         with self._lock:
@@ -735,6 +738,8 @@ class SketchSession:
             cursor, send = self.presence.put(actor, page_id=pid, x=x, y=y, label=label, ttl=ttl)
             if send:
                 self._broadcast_presence()
+            else:
+                self._schedule_presence_flush()
             return {
                 "shown": True,
                 "throttled": not send,
@@ -761,6 +766,34 @@ class SketchSession:
     def _broadcast_presence(self) -> None:
         """Send every live cursor to the listeners. Call with the write lock held."""
         self._broadcast({"type": "presence", "cursors": self.presence.live()})
+        self.presence.delivered()
+
+    def _schedule_presence_flush(self) -> None:
+        """Start the timer that sends a throttled position, unless one is running.
+
+        Call with the write lock held. At most one timer per session, a daemon.
+        """
+        if self._presence_timer is not None:
+            return
+        wait = self.presence.due()
+        if wait is None:
+            return
+        timer = threading.Timer(wait, self._flush_presence)
+        timer.daemon = True
+        self._presence_timer = timer
+        timer.start()
+
+    def _flush_presence(self) -> None:
+        """The timer: broadcast the cursors if a kept position still waits."""
+        with self._lock:
+            self._presence_timer = None
+            wait = self.presence.due()
+            if wait is None:
+                return
+            if wait > 0:  # a later throttled position; its own turn comes
+                self._schedule_presence_flush()
+                return
+            self._broadcast_presence()
 
     def _capture(self) -> tuple[DocumentSnapshot, str | None, str, list[dict[str, Any]]]:
         """The state a snapshot message is built from. Call under the write lock."""

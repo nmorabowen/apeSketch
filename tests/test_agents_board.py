@@ -56,7 +56,7 @@ def test_cursors_lapse_when_not_refreshed_and_a_message_is_the_whole_list(
 
 def test_cursors_draw_on_the_overlay_in_screen_sized_units(board: dict[str, Any]) -> None:
     draw = board["draw"]
-    assert draw["texts"] == ["agent a"] and draw["balanced"]
+    assert draw["texts"] == ["a#1 \u00b7 agent a"] and draw["balanced"]  # the actor, then its label
     assert draw["fonts"] == ["6px x"]  # 12 screen px at zoom 2
     assert draw["tip"] == [100, 50]  # the arrow's tip is the point
 

@@ -46,6 +46,11 @@
     "object_id": { "type": "string", "pattern": "\\S" },
     "color": { "type": "string", "pattern": "\\S" },
     "positive": { "type": "number", "exclusiveMinimum": 0 },
+    "size": {
+      "description": "A width, height or line width in page px: at least 0.001 (apeSketch.limits SIZE_MIN; a drawing scale divides by a picture's size).",
+      "type": "number",
+      "minimum": 0.001
+    },
 
     "page": {
       "description": "One page. z_order is the draw order of every object, bottom first; per-kind maps are keyed by object id.",
@@ -144,8 +149,8 @@
         "asset_id": { "type": "string", "pattern": "\\S" },
         "x": { "type": "number" },
         "y": { "type": "number" },
-        "width": { "$ref": "#/$defs/positive" },
-        "height": { "$ref": "#/$defs/positive" }
+        "width": { "$ref": "#/$defs/size" },
+        "height": { "$ref": "#/$defs/size" }
       },
       "required": ["image_id", "asset_id", "x", "y", "width", "height"],
       "unevaluatedProperties": false
@@ -185,8 +190,8 @@
         "content": { "type": "string" },
         "x": { "type": "number" },
         "y": { "type": "number" },
-        "width": { "$ref": "#/$defs/positive" },
-        "height": { "$ref": "#/$defs/positive" },
+        "width": { "$ref": "#/$defs/size" },
+        "height": { "$ref": "#/$defs/size" },
         "font_size": { "$ref": "#/$defs/positive" },
         "color": { "$ref": "#/$defs/color" },
         "bold": { "type": "boolean" },
@@ -218,8 +223,8 @@
         "shape": { "enum": ["rect", "round_rect", "ellipse", "diamond", "pill"] },
         "x": { "type": "number" },
         "y": { "type": "number" },
-        "width": { "$ref": "#/$defs/positive" },
-        "height": { "$ref": "#/$defs/positive" },
+        "width": { "$ref": "#/$defs/size" },
+        "height": { "$ref": "#/$defs/size" },
         "fill": { "type": ["string", "null"], "pattern": "\\S" },
         "stroke": { "type": ["string", "null"], "pattern": "\\S" },
         "stroke_width": { "$ref": "#/$defs/positive" },
@@ -267,8 +272,8 @@
         "frame_id": { "$ref": "#/$defs/object_id" },
         "x": { "type": "number" },
         "y": { "type": "number" },
-        "width": { "$ref": "#/$defs/positive" },
-        "height": { "$ref": "#/$defs/positive" },
+        "width": { "$ref": "#/$defs/size" },
+        "height": { "$ref": "#/$defs/size" },
         "title": { "type": "string" },
         "collapsed": { "type": "boolean" },
         "children": {
@@ -289,8 +294,8 @@
         "source": { "type": "string" },
         "x": { "type": "number" },
         "y": { "type": "number" },
-        "width": { "$ref": "#/$defs/positive" },
-        "height": { "$ref": "#/$defs/positive" },
+        "width": { "$ref": "#/$defs/size" },
+        "height": { "$ref": "#/$defs/size" },
         "font_size": { "$ref": "#/$defs/positive" },
         "color": { "$ref": "#/$defs/color" }
       },
@@ -305,8 +310,8 @@
         "suggestion_id": { "$ref": "#/$defs/object_id" },
         "x": { "type": "number" },
         "y": { "type": "number" },
-        "width": { "$ref": "#/$defs/positive" },
-        "height": { "$ref": "#/$defs/positive" },
+        "width": { "$ref": "#/$defs/size" },
+        "height": { "$ref": "#/$defs/size" },
         "label": { "type": "string", "maxLength": 200 },
         "created": { "type": "number" },
         "dismissed": { "type": "boolean" }
@@ -345,7 +350,7 @@
         "end": { "$ref": "#/$defs/connector_end" },
         "route": { "enum": ["straight", "elbow"] },
         "color": { "$ref": "#/$defs/color" },
-        "width": { "$ref": "#/$defs/positive" },
+        "width": { "$ref": "#/$defs/size" },
         "dash": { "enum": ["solid", "dashed", "dotted", "dashdot"] },
         "head_start": { "enum": ["none", "arrow", "triangle", "dot", "bar"] },
         "head_end": { "enum": ["none", "arrow", "triangle", "dot", "bar"] },
@@ -464,7 +469,7 @@
         "x": { "type": "number" },
         "y": { "type": "number" },
         "width": { "type": "number", "minimum": 40 },
-        "height": { "$ref": "#/$defs/positive" },
+        "height": { "$ref": "#/$defs/size" },
         "prompt_height": { "type": "number", "minimum": 16 },
         "font_size": { "$ref": "#/$defs/positive" },
         "color": { "$ref": "#/$defs/color" },
@@ -493,8 +498,8 @@
         "scale_id": { "$ref": "#/$defs/object_id" },
         "px_per_m": { "type": "number", "minimum": 0.01 },
         "image_id": { "oneOf": [{ "$ref": "#/$defs/object_id" }, { "type": "null" }] },
-        "ref_width": { "oneOf": [{ "$ref": "#/$defs/positive" }, { "type": "null" }] },
-        "ref_height": { "oneOf": [{ "$ref": "#/$defs/positive" }, { "type": "null" }] },
+        "ref_width": { "oneOf": [{ "$ref": "#/$defs/size" }, { "type": "null" }] },
+        "ref_height": { "oneOf": [{ "$ref": "#/$defs/size" }, { "type": "null" }] },
         "x": { "type": "number" },
         "y": { "type": "number" },
         "ref_points": {
@@ -551,7 +556,7 @@
         "precision": { "oneOf": [{ "type": "integer", "minimum": 0, "maximum": 4 }, { "type": "null" }] },
         "style": { "enum": ["arrow", "tick", "dot"] },
         "color": { "$ref": "#/$defs/color" },
-        "width": { "$ref": "#/$defs/positive" },
+        "width": { "$ref": "#/$defs/size" },
         "text_size": { "$ref": "#/$defs/positive" },
         "scale_id": { "oneOf": [{ "$ref": "#/$defs/object_id" }, { "type": "null" }] }
       },

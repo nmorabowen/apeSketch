@@ -39,6 +39,7 @@ import { createConnectorDock } from "./connectordock.js";
 import { createConnectorTool } from "./connectortool.js";
 import { createDimensionDock } from "./dimensiondock.js";
 import { createDimensionTool } from "./dimensiontool.js";
+import { useZVersion as useDimensionZVersion } from "./kinds/dimension.js";
 import { effectivePxPerM } from "./kinds/scale.js";
 import {
   LABEL_SIZE as CONNECTOR_LABEL_SIZE,
@@ -3477,6 +3478,7 @@ import { createViewSuggestions } from "./viewsuggestions.js";
   // helpers, which bump zVersion so the per-kind id lists below are recomputed.
 
   let zVersion = 0;
+  useDimensionZVersion(() => zVersion); // a dimension's scale lookup keeps its z index per version
   /** @type {{page: any, version: number, lists: Record<string, string[]>} | null} */
   let zKindCache = null;
 

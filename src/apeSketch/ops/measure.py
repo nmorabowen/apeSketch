@@ -12,8 +12,10 @@ reference line's length in px over ``ref_length`` (a person drew a line of
 known length); when all three are given ``px_per_m`` wins. ``image_id`` binds
 the scale to an image (``null`` in ``set_scale`` unbinds it), which must be an
 image on the page with no other scale. Binding, rebinding or unbinding keeps
-the scale's current value; setting ``px_per_m`` on a bound scale sets it at
-the image's current size.
+the scale's current value (pulled into the range a scale stores); setting
+``px_per_m`` on a bound scale sets it at the image's current size, or, with
+``ref_width`` and ``ref_height`` (both, and only with ``px_per_m``), at that
+size: the scale's exact state, as the board's undo puts it back.
 
 **Dimensions** (``kinds/dimension.py``). A bound point names its object in
 ``start`` / ``end`` and ``scale_id`` names a scale (``Footprint.refs``:
@@ -316,11 +318,20 @@ class SetScale:
     units: str | None = None
     precision: int | None = None
     bar: bool | None = None
+    ref_width: float | None = None
+    ref_height: float | None = None
     page_id: str = "p0"
 
     def __post_init__(self) -> None:
         object.__setattr__(self, "scale_id", require_id("scale_id", self.scale_id))
         object.__setattr__(self, "page_id", require_id("page_id", self.page_id))
+        if (self.ref_width is None) != (self.ref_height is None):
+            raise DocumentError("set_scale needs ref_width and ref_height together")
+        if self.ref_width is not None:
+            if self.px_per_m is None:
+                raise DocumentError("ref_width/ref_height need px_per_m (its value at that size)")
+            _checked(sk.check_ref_size, self.ref_width, "ref_width")
+            _checked(sk.check_ref_size, self.ref_height, "ref_height")
         if not isinstance(self.image_id, _Unset):
             object.__setattr__(self, "image_id", _opt_id("image_id", self.image_id))
         nothing = (
@@ -371,6 +382,9 @@ class SetScale:
             payload["ref_points"] = _ref_points_list(self.ref_points)
         if not isinstance(self.ref_length, _Unset):
             payload["ref_length"] = self.ref_length
+        if self.ref_width is not None:
+            payload["ref_width"] = self.ref_width
+            payload["ref_height"] = self.ref_height
         payload["page_id"] = self.page_id
         return payload
 
@@ -393,17 +407,23 @@ class SetScale:
             units=None if units is None else _checked(sk.check_units, units),
             precision=None if precision is None else _checked(sk.check_precision, precision),
             bar=data.get("bar"),
+            ref_width=_opt_number(data, "ref_width"),
+            ref_height=_opt_number(data, "ref_height"),
             page_id=page_id,
         )
 
     def apply(self, page: Page) -> None:
         scale = _scale(page, self.scale_id)
+        if self.ref_width is not None:
+            target = scale.image_id if isinstance(self.image_id, _Unset) else self.image_id
+            if target is None or not isinstance(page.get(target), ImageObject):
+                raise DocumentError("ref_width/ref_height need a scale bound to an image")
         before = sk.frame_of(scale)
         bar_at = sk.to_page(before, (scale.x, scale.y))
         refs_at = sk.page_ref_points(scale)
         rebased = False
         if not isinstance(self.image_id, _Unset) and self.image_id != scale.image_id:
-            kept = sk.effective_px_per_m(scale)
+            kept = sk.kept_px_per_m(scale)
             if self.image_id is None:
                 scale.image_id = None
                 scale.ref_width = None
@@ -418,12 +438,16 @@ class SetScale:
         if self.px_per_m is not None:
             scale.px_per_m = self.px_per_m
             image = sk.bound_image(scale)
-            if image is not None and (scale.ref_width, scale.ref_height) != (
-                image.width,
-                image.height,
-            ):
-                scale.ref_width, scale.ref_height = image.width, image.height
-                rebased = True
+            if image is not None:
+                # At ref_width x ref_height when given (an exact state), else at its size now.
+                size = (
+                    (image.width, image.height)
+                    if self.ref_width is None or self.ref_height is None
+                    else (self.ref_width, self.ref_height)
+                )
+                if (scale.ref_width, scale.ref_height) != size:
+                    scale.ref_width, scale.ref_height = size
+                    rebased = True
         after = sk.frame_of(scale)
         if rebased or self.x is not None or self.y is not None:
             at = (bar_at[0] if self.x is None else self.x, bar_at[1] if self.y is None else self.y)

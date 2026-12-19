@@ -139,9 +139,11 @@ not cover adding or removing pages).
   commits, `release`, or `ttl` (default 120 s, at most 600).
 - **Show where you are.** `presence(x, y, label?)` puts your cursor on the
   board for about 5 seconds (`ttl` up to 30); send it again to move it or keep
-  it there (at most ten a second reach the boards), `presence(clear: true)`
-  ends it. It is not part of the board: it is never saved, exported or put in
-  the history. For an area use `claim`. A cursor is for the person watching;
+  it there (at most ten a second reach the boards; the last place you name
+  always does), `presence(clear: true)` ends it. The board shows your actor
+  beside the label (`claude#1 · reading the plan`): keep the label to what you
+  are doing; one that names an actor is refused. It is not part of the board:
+  it is never saved, exported or put in the history. For an area use `claim`. A cursor is for the person watching;
   never wait for one.
 - **Wait, do not poll.** `wait_for_change(rev, timeout<=60)` returns when the
   revision moves; then `changes_since(rev)` tells who touched what
@@ -355,9 +357,12 @@ resized and when a scale changes.
   default under the picture). Bound to a picture, the scale belongs to it:
   resizing the picture resizes the scale with it, so a length measured on a
   plan stays the same in metres. One scale per picture; erasing the picture
-  frees its scale at the value it had. `set_scale` changes any field
-  (`image_id: null` unbinds, keeping the value; giving `px_per_m` or a new
-  reference line on a bound scale recalibrates at the picture's size now).
+  frees its scale at the value it had (kept within 0.01 to 1e6 px per m).
+  `set_scale` changes any field (`image_id: null` unbinds, keeping the value;
+  giving `px_per_m` or a new reference line on a bound scale recalibrates at
+  the picture's size now; `px_per_m` with `ref_width` and `ref_height` sets it
+  at that picture size instead). A picture, like any box, is at least
+  0.001 px wide and high.
 - `add_dimension` (`dimension_id`; `start`, `end`: each `{object_id, u, v}`,
   the point at fractions `u` (left to right) and `v` (top to bottom) of the
   object's box, or `{x, y}` free; `offset` in px, positive above a dimension

@@ -14,6 +14,14 @@ if TYPE_CHECKING:
     from apeSketch.types import Page
 
 
+def _check_size(width: float, height: float) -> None:
+    """A picture's box: positive, and at least ``limits.SIZE_MIN`` (a scale divides by it)."""
+    if width <= 0 or height <= 0:
+        raise DocumentError("image width/height must be positive")
+    if width < limits.SIZE_MIN or height < limits.SIZE_MIN:
+        raise DocumentError(f"image width/height must be at least {limits.SIZE_MIN:g}")
+
+
 @register
 @dataclass(frozen=True, slots=True)
 class AddImage:
@@ -37,8 +45,7 @@ class AddImage:
         object.__setattr__(self, "layer", self.layer.strip() or "images")
         for name in ("x", "y", "width", "height"):
             limits.field(name, getattr(self, name))
-        if self.width <= 0 or self.height <= 0:
-            raise DocumentError("image width/height must be positive")
+        _check_size(self.width, self.height)
 
     def to_dict(self) -> dict[str, Any]:
         return {
@@ -124,8 +131,7 @@ class TransformImage:
         object.__setattr__(self, "page_id", require_id("page_id", self.page_id))
         for name in ("x", "y", "width", "height"):
             limits.field(name, getattr(self, name))
-        if self.width <= 0 or self.height <= 0:
-            raise DocumentError("image width/height must be positive")
+        _check_size(self.width, self.height)
 
     def to_dict(self) -> dict[str, Any]:
         return {

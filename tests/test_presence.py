@@ -9,6 +9,8 @@ The board's drawing of it is ``tests/test_agents_board.py``.
 from __future__ import annotations
 
 import json
+import shutil
+import subprocess
 import time
 from pathlib import Path
 from typing import Any
@@ -80,6 +82,95 @@ def test_a_position_sent_too_soon_is_kept_but_not_broadcast() -> None:
     clock.now += PRESENCE_MIN_INTERVAL
     assert store.put("agent:a#1", page_id="p0", x=3, y=3)[1] is True
     assert store.put("agent:b#1", page_id="p0", x=3, y=3)[1] is True  # per actor
+
+
+def test_a_kept_position_is_due_after_the_interval_and_delivered_once() -> None:
+    clock = Clock()
+    store = PresenceStore(clock)
+    assert store.due() is None
+    store.put("agent:a#1", page_id="p0", x=1, y=1)
+    assert store.due() is None  # sent at once: nothing waits
+    clock.now += 0.03
+    store.put("agent:a#1", page_id="p0", x=2, y=2)
+    assert store.due() == pytest.approx(PRESENCE_MIN_INTERVAL - 0.03)
+    clock.now += 0.5
+    assert store.due() == 0.0
+    store.delivered()
+    assert store.due() is None
+    # The flush counts as the actor's broadcast: the next position right after waits.
+    assert store.put("agent:a#1", page_id="p0", x=3, y=3)[1] is False
+
+
+def test_the_last_position_of_a_burst_reaches_the_boards() -> None:
+    """Two positions within the interval, then silence: the second still goes out, once,
+    with its own lease (boards do not drop a cursor the host still lists)."""
+    from apeSketch.session import SketchSession
+
+    session = SketchSession()
+    heard: list[dict[str, Any]] = []
+    session.attach(lambda m: heard.append(m) if m.get("type") == "presence" else None)
+    assert session.set_presence(A, x=10, y=10, label="working", ttl=1.0)["throttled"] is False
+    assert session.set_presence(A, x=500, y=500, label="here now", ttl=5.0)["throttled"] is True
+    for _ in range(40):  # a fair margin over PRESENCE_MIN_INTERVAL on a busy machine
+        if len(heard) >= 2:
+            break
+        time.sleep(0.025)
+    time.sleep(PRESENCE_MIN_INTERVAL * 2)
+    assert [[(c["x"], c["label"]) for c in m["cursors"]] for m in heard] == [
+        [(10.0, "working")],
+        [(500.0, "here now")],
+    ]
+    assert heard[1]["cursors"][0]["expires_in"] > 4.0
+    assert session._presence_timer is None  # pyright: ignore[reportPrivateUsage]
+
+
+def test_a_burst_runs_one_timer_at_a_time() -> None:
+    from apeSketch.session import SketchSession
+
+    session = SketchSession()
+    heard: list[dict[str, Any]] = []
+    session.attach(lambda m: heard.append(m) if m.get("type") == "presence" else None)
+    session.set_presence(A, x=0, y=0)
+    timers = set()
+    for i in range(50):
+        session.set_presence(A, x=i, y=i)
+        session.set_presence(B, x=i, y=i)
+        timer = session._presence_timer  # pyright: ignore[reportPrivateUsage]
+        if timer is not None:
+            timers.add(id(timer))
+    assert len(timers) == 1
+    time.sleep(PRESENCE_MIN_INTERVAL * 4)
+    last = heard[-1]["cursors"]
+    assert {c["actor"]: c["x"] for c in last} == {A: 49.0, B: 49.0}
+
+
+@pytest.mark.parametrize(
+    ("label", "shown"),
+    [
+        (None, A),
+        ("", A),
+        ("  reading  the\tplan ", "reading the plan"),
+        ("\u202enocin", "nocin"),  # a right-to-left override is stripped
+        ("a\u200bb\u2066c\u2069", "abc"),  # zero-width and isolate marks too
+        ("a#1", A),  # its own tag: the actor
+        (A, A),
+        ("nico", "nico"),  # a word: boards still show the actor beside it
+    ],
+)
+def test_a_label_is_cleaned(label: Any, shown: str) -> None:
+    store = PresenceStore(Clock())
+    cursor, _ = store.put(A, page_id="p0", x=1, y=1, label=label)
+    assert cursor.label == shown
+
+
+@pytest.mark.parametrize(
+    "label", ["agent:b#1", "b#1", "AGENT:B#1", "\uff41gent:b#1", "I am claude#2", "agent:"]
+)
+def test_a_label_that_names_another_actor_is_refused(label: str) -> None:
+    store = PresenceStore(Clock())
+    with pytest.raises(PresenceError, match="actor"):
+        store.put(A, page_id="p0", x=1, y=1, label=label)
+    assert store.live() == []
 
 
 @pytest.mark.parametrize(
@@ -174,13 +265,14 @@ def test_two_agents_each_have_a_cursor_and_a_burst_is_throttled(tmp_path: Path) 
             )
             sent = [client.recv(), client.recv()]
             assert [len(m["cursors"]) for m in sent] == [1, 2]
-            # The throttled position is kept: the next message shows it.
-            time.sleep(PRESENCE_MIN_INTERVAL + 0.05)
+            # The throttled position is not lost: it goes out once the interval is over.
+            flushed = client.recv(timeout=1.0)
+            assert {c["actor"]: c["x"] for c in flushed["cursors"]} == {A: 2.0, B: 9.0}
+            with pytest.raises(TimeoutError):  # one message for the burst, no more
+                client.recv(timeout=0.3)
             assert show(host, {"x": 3, "y": 3})[1]["throttled"] is False
             last = client.recv()
             assert {c["actor"]: c["x"] for c in last["cursors"]} == {A: 3.0, B: 9.0}
-            with pytest.raises(TimeoutError):  # nothing more was sent for the burst
-                client.recv(timeout=0.3)
 
 
 def test_presence_needs_a_token_and_an_attached_actor(tmp_path: Path) -> None:
@@ -259,3 +351,33 @@ def test_a_person_never_gets_a_cursor_through_the_agent_route(tmp_path: Path) ->
         status, _ = host.post("/api/presence", {"x": 1, "y": 2, "author": HUMAN})
         assert status in (400, 403)
         assert host.get("/api/presence")[1] == {"cursors": []}
+
+
+# ---------------------------------------------------------------- the board's pill
+
+
+def test_the_board_always_names_the_actor_beside_the_label() -> None:
+    node = shutil.which("node")
+    if node is None:
+        pytest.skip("node is not installed")
+    static = Path(__file__).resolve().parents[1] / "src" / "apeSketch" / "host" / "static"
+    script = Path(__file__).parent / "js" / "presence_board.mjs"
+    done = subprocess.run(
+        [node, str(script), str(static)],
+        capture_output=True,
+        encoding="utf-8",
+        timeout=60,
+        check=False,
+    )
+    assert done.returncode == 0, done.stderr
+    got = json.loads(done.stdout)
+    assert got["texts"] == [
+        "a#1",  # its own tag as the label: once
+        "b#2 \u00b7 nico",  # a person's name never shows alone
+        "c#3 \u00b7 nocin",  # the right-to-left override is gone
+        "d#4",
+        "e#5 \u00b7 ab",
+        "f#6 \u00b7 d#4",  # even an actor tag the host let through shows beside the actor
+    ]
+    assert got["drawn"] == ["z#9 \u00b7 nico"]
+    assert got["direction"] == ["ltr"]

@@ -20,10 +20,22 @@ with it. **Ops speak page coordinates**: ``add_scale`` / ``set_scale`` take
 agent summary gives them back on the page. One image takes one scale
 (``add_scale`` / ``set_scale`` refuse a second).
 
+A ``set_scale`` that gives ``px_per_m`` with ``ref_width`` and ``ref_height``
+sets all three as they are (the scale holds ``px_per_m`` at that image size, not
+the image's size now): the board's undo uses it to put back a scale exactly,
+a stretched one too.
+
 **Erasing the image frees the scale** (``KindSpec.pin`` / ``release``, as a
 connector's end): it becomes a page scale at the scale it had at that moment
-(the geometric mean of its x and y scales), its bar and reference points where
-they were drawn.
+(the geometric mean of its x and y scales, pulled into the range a scale
+stores, ``PX_PER_M_MIN`` to ``PX_PER_M_MAX``, so the saved file loads back with
+the same numbers), its bar and reference points where they were drawn.
+Unbinding or rebinding with ``set_scale`` keeps the value the same way.
+
+**Every number stays finite.** An image is at least ``limits.SIZE_MIN`` px wide
+and high, so the frame's factors stay in ``1e-9..1e9``; a frame that is not
+finite and positive anyway (an object built in code) counts as no frame. A
+position stored in the frame is held inside ``±limits.COORD_MAX``.
 
 Which scale governs a dimension is ``kinds/dimension.py``'s rule.
 """
@@ -55,10 +67,17 @@ BAR_COLOR = "#111111"
 
 
 def check_px_per_m(value: object, name: str = "px_per_m") -> float:
-    number = limits.finite(name, value, limits.SIZE_MAX)
+    number = limits.finite(name, value, measure.PX_PER_M_MAX)
     if number < measure.PX_PER_M_MIN:
         raise ValueError(f"{name} must be at least {measure.PX_PER_M_MIN:g}")
     return number
+
+
+def clamp_px_per_m(value: float) -> float:
+    """``value`` pulled into the range ``check_px_per_m`` accepts (``NaN`` to the least)."""
+    if value != value:  # NaN
+        return measure.PX_PER_M_MIN
+    return max(measure.PX_PER_M_MIN, min(measure.PX_PER_M_MAX, value))
 
 
 def check_units(value: object, *, auto: bool = False) -> str:
@@ -174,8 +193,8 @@ class ScaleObject:
         ref_width: float | None = None
         ref_height: float | None = None
         if image_id is not None:
-            ref_width = _positive("ref_width", data.get("ref_width"))
-            ref_height = _positive("ref_height", data.get("ref_height"))
+            ref_width = check_ref_size(data.get("ref_width"), "ref_width")
+            ref_height = check_ref_size(data.get("ref_height"), "ref_height")
         ref_length = data.get("ref_length")
         bar = data.get("bar", True)
         locked = data.get("locked", False)
@@ -213,6 +232,14 @@ def _positive(name: str, value: object) -> float:
     return number
 
 
+def check_ref_size(value: object, name: str) -> float:
+    """A reference width or height: ``limits.SIZE_MIN`` to ``limits.SIZE_MAX``."""
+    number = _positive(name, value)
+    if number < limits.SIZE_MIN:
+        raise ValueError(f"{name} must be at least {limits.SIZE_MIN:g}")
+    return number
+
+
 # ---------------------------------------------------------------- the frame
 
 
@@ -238,16 +265,18 @@ def bound_image(scale: ScaleObject) -> Any:
 
 
 def frame_of(scale: ScaleObject) -> Frame:
-    """Where the scale's frame sits now: the bound image's box at its reference size."""
+    """Where the scale's frame sits now: the bound image's box at its reference size.
+
+    No frame (the page's) when either factor is not a positive finite number.
+    """
     image = bound_image(scale)
-    if image is None or scale.ref_width is None or scale.ref_height is None:
+    if image is None or not scale.ref_width or not scale.ref_height:
         return Frame()
-    return Frame(
-        ox=image.x,
-        oy=image.y,
-        kx=image.width / scale.ref_width,
-        ky=image.height / scale.ref_height,
-    )
+    kx = image.width / scale.ref_width
+    ky = image.height / scale.ref_height
+    if not (0 < kx < math.inf and 0 < ky < math.inf):
+        return Frame()
+    return Frame(ox=image.x, oy=image.y, kx=kx, ky=ky)
 
 
 def frame_for_image(image: Any) -> Frame:
@@ -260,7 +289,11 @@ def to_page(frame: Frame, point: Point) -> Point:
 
 
 def to_frame(frame: Frame, point: Point) -> Point:
-    return ((point[0] - frame.ox) / frame.kx, (point[1] - frame.oy) / frame.ky)
+    """A page point in the frame, held inside ``±COORD_MAX`` (what a scale stores)."""
+    return (
+        limits.clamp_coord((point[0] - frame.ox) / frame.kx),
+        limits.clamp_coord((point[1] - frame.oy) / frame.ky),
+    )
 
 
 def factors(scale: ScaleObject) -> tuple[float, float]:
@@ -273,6 +306,11 @@ def effective_px_per_m(scale: ScaleObject) -> float:
     """One number for the scale now: the geometric mean of its x and y scales."""
     sx, sy = factors(scale)
     return sx if sx == sy else math.sqrt(sx * sy)
+
+
+def kept_px_per_m(scale: ScaleObject) -> float:
+    """The value a scale keeps when it is freed or rebound: its effective value, in range."""
+    return clamp_px_per_m(effective_px_per_m(scale))
 
 
 def bar_origin(scale: ScaleObject) -> Point:
@@ -396,11 +434,17 @@ def scale_pin(scale: ScaleObject) -> dict[str, Any]:
     """Where the bound scale is now on the page (``KindSpec.pin``); empty when unbound."""
     if scale.image_id is None:
         return {}
+    refs = page_ref_points(scale)
     return {
-        "px_per_m": effective_px_per_m(scale),
-        "bar": bar_origin(scale),
-        "ref_points": page_ref_points(scale),
+        "px_per_m": kept_px_per_m(scale),
+        "bar": _held(bar_origin(scale)),
+        "ref_points": None if refs is None else (_held(refs[0]), _held(refs[1])),
     }
+
+
+def _held(point: Point) -> Point:
+    """A page point a free scale stores: inside ``±COORD_MAX``."""
+    return (limits.clamp_coord(point[0]), limits.clamp_coord(point[1]))
 
 
 def unbind(scale: ScaleObject, pinned: Mapping[str, Any]) -> None:
@@ -426,8 +470,8 @@ def scale_release(scale: ScaleObject, pinned: Mapping[str, Any]) -> None:
 def move_scale(scale: ScaleObject, dx: float, dy: float) -> None:
     """The generic ``move``: the bar moves (in the frame: a bound bar stays on its image)."""
     frame = frame_of(scale)
-    scale.x += dx / frame.kx
-    scale.y += dy / frame.ky
+    scale.x = limits.clamp_coord(scale.x + dx / frame.kx)
+    scale.y = limits.clamp_coord(scale.y + dy / frame.ky)
 
 
 # ---------------------------------------------------------------- agents

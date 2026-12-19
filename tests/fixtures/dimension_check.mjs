@@ -71,4 +71,29 @@ for (const c of fixture.box_points) {
   const got = m.boxPoint({ minX, minY, maxX, maxY }, c.u, c.v);
   check(samePoint(got, c.point), "box point", c, got);
 }
+// The extremes: lengths no float shows digit for digit, non-numbers ("inf", "-inf", "nan"
+// in the JSON), and scales far out of range. Text exactly; numbers equal or both non-finite.
+const num = (v) => (v === "inf" ? Infinity : v === "-inf" ? -Infinity : v === "nan" ? NaN : v);
+const same = (a, b) => (Number.isFinite(a) && Number.isFinite(b) ? close(a, b) : Object.is(a, b));
+for (const c of fixture.extremes) {
+  const got = m.formatLength(num(c.metres), c.units, c.precision);
+  check(got === c.text, "extreme format", c, got);
+}
+for (const c of fixture.extremes_px) {
+  const got = m.formatPx(num(c.px), c.precision);
+  check(got === c.text, "extreme px", c, got);
+}
+for (const c of fixture.extreme_bars) {
+  const got = m.niceBar(num(c.px_per_m), c.units);
+  check(
+    got.label === c.label && same(got.lengthPx, num(c.length_px)) && same(got.value, num(c.value)),
+    "extreme bar",
+    c,
+    got
+  );
+}
+for (const c of fixture.extreme_lengths) {
+  const got = m.measuredText(c.p1, c.p2, c.factors, c.units, c.precision);
+  check(got.text === c.text && same(got.metres, num(c.metres)), "extreme length", c, got);
+}
 console.log(JSON.stringify({ checked, mismatches: bad.slice(0, 20), count: bad.length }));

@@ -113,4 +113,61 @@ for (const [name, steps] of Object.entries(cases)) {
   page.z_order = page.z_order.filter((id) => id !== "pg");
   out._tool.no_page_scale = tool.calibrationOp(page, [0, 900], [100, 900], 1, "m", "new", "p0");
 }
+// ---- calibration the host would refuse is said on the board, never sent (finding 8)
+{
+  out._calibration = {
+    ok: tool.calibrationProblem([0, 0], [100, 0], 1),
+    too_small: tool.calibrationProblem([0, 0], [100, 0], 1e6),
+    too_large: tool.calibrationProblem([0, 0], [1e6, 0], 1e-3),
+    too_long: tool.calibrationProblem([0, 0], [100, 0], 1e16),
+    not_a_length: tool.calibrationProblem([0, 0], [100, 0], Infinity),
+  };
+  // A board's copy never takes a scale the host refuses.
+  const b = harness.board();
+  await b.send([
+    { op: "add_scale", scale_id: "tiny", px_per_m: 0.001, page_id: "p0" },
+    { op: "add_scale", scale_id: "huge", ref_points: [[0, 0], [1e6, 0]], ref_length: 1e-3, page_id: "p0" },
+    { op: "add_scale", scale_id: "fine", px_per_m: 10, page_id: "p0" },
+  ]);
+  b.apply({ op: "set_scale", scale_id: "fine", px_per_m: 2e6, page_id: "p0" });
+  b.apply({ op: "set_scale", scale_id: "fine", px_per_m: 20, ref_width: 5, ref_height: 5, page_id: "p0" });
+  out._calibration.scales = Object.keys(b.page.scales).sort();
+  out._calibration.fine = b.page.scales.fine.px_per_m;
+}
+// ---- a dimension's scale is found without reading every object (finding 4)
+{
+  let reads = 0;
+  const order = [];
+  const page = { page_id: "p0", strokes: {}, images: {}, scales: {}, dimensions: {} };
+  // Count the z_order entries read (a whole index is ~1000 of them).
+  const counted = new Proxy(order, {
+    get(target, prop, receiver) {
+      if (typeof prop === "string" && /^\d+$/.test(prop)) reads += 1;
+      return Reflect.get(target, prop, receiver);
+    },
+  });
+  page.z_order = counted;
+  for (let i = 0; i < 1000; i++) { page.strokes["s" + i] = { stroke_id: "s" + i, points: [] }; order.push("s" + i); }
+  page.scales.sc = { scale_id: "sc", px_per_m: 100, image_id: null, x: 0, y: 0, units: "m", precision: 2 };
+  order.push("sc");
+  for (let i = 0; i < 50; i++) {
+    page.dimensions["d" + i] = { dimension_id: "d" + i, start: { x: 0, y: i }, end: { x: 100, y: i }, offset: 10 };
+    order.push("d" + i);
+  }
+  const texts = new Set();
+  for (const d of Object.values(page.dimensions)) {
+    dimension.dimensionBounds(d, page);
+    texts.add(dimension.measured(d, page).text);
+  }
+  const oneScale = reads;
+  // Two page scales: a tie, broken by the z_order, whose index is kept per version.
+  page.scales.sc2 = { scale_id: "sc2", px_per_m: 50, image_id: null, x: 0, y: 0, units: "m", precision: 2 };
+  order.unshift("sc2");
+  reads = 0;
+  dimension.useZVersion(() => 7);
+  for (const d of Object.values(page.dimensions)) texts.add(dimension.measured(d, page).text);
+  const cached = reads;
+  dimension.useZVersion(null);
+  out._lookup = { oneScale, cached, texts: [...texts] };
+}
 console.log(JSON.stringify(out));

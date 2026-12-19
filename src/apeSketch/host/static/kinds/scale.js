@@ -9,9 +9,14 @@
  * image's frame, so they move and stretch with it. Ops speak page
  * coordinates; the object stores the frame (as the host does).
  *
- * Erasing the image frees the scale at the value it had (pin / release, as a
- * connector's end: structure.js pinErased / releaseBindings). Undo re-creates
- * a scale free and binds it again (bindOps), like a connector.
+ * Erasing the image frees the scale at the value it had, pulled into the
+ * range a scale stores (pin / release, as a connector's end: structure.js
+ * pinErased / releaseBindings). Undo re-creates a scale free and binds it
+ * again (bindOps), like a connector: a set_scale with px_per_m, ref_width and
+ * ref_height, so the scale comes back exactly (a stretched plan's too).
+ *
+ * As the host: a frame that is not finite and positive counts as none, and a
+ * position stored in the frame stays inside ±COORD_MAX.
  *
  * With bar false the board draws a faint handle so it can still be selected;
  * exports draw nothing for it.
@@ -43,15 +48,19 @@ export function boundImage(scale, page) {
 export function frameOf(scale, page) {
   const image = boundImage(scale, page);
   if (!image || !scale.ref_width || !scale.ref_height) return { ox: 0, oy: 0, kx: 1, ky: 1 };
-  return { ox: image.x, oy: image.y, kx: image.width / scale.ref_width, ky: image.height / scale.ref_height };
+  const kx = image.width / scale.ref_width;
+  const ky = image.height / scale.ref_height;
+  if (!(kx > 0 && kx < Infinity && ky > 0 && ky < Infinity)) return { ox: 0, oy: 0, kx: 1, ky: 1 };
+  return { ox: image.x, oy: image.y, kx, ky };
 }
 
 export function toPage(frame, p) {
   return [frame.ox + p[0] * frame.kx, frame.oy + p[1] * frame.ky];
 }
 
+/** A page point in the frame, held inside ±COORD_MAX (what a scale stores). */
 export function toFrame(frame, p) {
-  return [(p[0] - frame.ox) / frame.kx, (p[1] - frame.oy) / frame.ky];
+  return [M.clampCoord((p[0] - frame.ox) / frame.kx), M.clampCoord((p[1] - frame.oy) / frame.ky)];
 }
 
 /** Page px per metre along x and y now. */
@@ -64,6 +73,11 @@ export function factors(scale, page) {
 export function effectivePxPerM(scale, page) {
   const [sx, sy] = factors(scale, page);
   return sx === sy ? sx : Math.sqrt(sx * sy);
+}
+
+/** The value a scale keeps when it is freed or rebound (kinds/scale.py kept_px_per_m). */
+export function keptPxPerM(scale, page) {
+  return M.clampPxPerM(effectivePxPerM(scale, page));
 }
 
 export function barOrigin(scale, page) {
@@ -152,7 +166,7 @@ export function opPxPerM(op) {
 function addScale(page, op, b) {
   if (b.pageObjectOf(page, op.scale_id)) return;
   const pxPerM = opPxPerM(op);
-  if (pxPerM == null) return;
+  if (pxPerM == null || !M.pxPerMOk(pxPerM)) return; // the host refuses it
   let frame = { ox: 0, oy: 0, kx: 1, ky: 1 };
   let refWidth = null;
   let refHeight = null;
@@ -203,7 +217,7 @@ function setScale(page, op) {
   let rebased = false;
   const pxPerM = opPxPerM(op);
   if (op.image_id !== undefined && (op.image_id || null) !== (scale.image_id || null)) {
-    const kept = effectivePxPerM(scale, page);
+    const kept = keptPxPerM(scale, page);
     if (op.image_id == null) {
       scale.image_id = null;
       scale.ref_width = null;
@@ -220,9 +234,13 @@ function setScale(page, op) {
   if (pxPerM != null) {
     scale.px_per_m = pxPerM;
     const image = boundImage(scale, page);
-    if (image && (scale.ref_width !== image.width || scale.ref_height !== image.height)) {
-      scale.ref_width = image.width;
-      scale.ref_height = image.height;
+    // ref_width / ref_height: the size px_per_m holds at (an undo's exact state); else now.
+    const exact = op.ref_width != null && op.ref_height != null;
+    const w = image && exact ? op.ref_width : image && image.width;
+    const h = image && exact ? op.ref_height : image && image.height;
+    if (image && (scale.ref_width !== w || scale.ref_height !== h)) {
+      scale.ref_width = w;
+      scale.ref_height = h;
       rebased = true;
     }
   }
@@ -245,6 +263,14 @@ function scaleApplicable(op, page) {
   const scale = scalesOf(page)[op.scale_id];
   if (!scale || scale.locked) return null;
   if (op.image_id != null && !imageFree(page, op.image_id, op.scale_id)) return null;
+  const pxPerM = opPxPerM(op);
+  if (pxPerM != null && !M.pxPerMOk(pxPerM)) return null;
+  if (op.ref_width != null || op.ref_height != null) {
+    // As the host: both, with px_per_m, on a scale bound to an image after the op.
+    const target = op.image_id !== undefined ? op.image_id : scale.image_id;
+    if (op.ref_width == null || op.ref_height == null || op.px_per_m == null) return null;
+    if (target == null || !(page.images && page.images[target])) return null;
+  }
   return op;
 }
 
@@ -258,7 +284,7 @@ function addOpFor(scale, pageId, page) {
   const op = {
     op: "add_scale",
     scale_id: scale.scale_id,
-    px_per_m: effectivePxPerM(scale, page),
+    px_per_m: keptPxPerM(scale, page),
     image_id: null,
     units: scale.units || "m",
     precision: scale.precision == null ? M.DEFAULT_PRECISION : scale.precision,
@@ -276,10 +302,19 @@ function addOpFor(scale, pageId, page) {
   return op;
 }
 
-/** Ops that bind `scale` to its image again (undo of an erase, or of a re-create). */
+/**
+ * Ops that bind `scale` to its image again (undo of an erase, or of a re-create),
+ * at the exact value it has now: px_per_m at ref_width x ref_height, so a scale
+ * on a plan stretched along one axis comes back stretched (not at the mean).
+ */
 export function bindOps(scale, pageId, recreated) {
   if (scale.image_id == null) return [];
   const op = { op: "set_scale", scale_id: scale.scale_id, image_id: scale.image_id, page_id: pageId };
+  if (scale.ref_width && scale.ref_height && M.pxPerMOk(scale.px_per_m)) {
+    op.px_per_m = scale.px_per_m;
+    op.ref_width = scale.ref_width;
+    op.ref_height = scale.ref_height;
+  }
   if (scale.locked && !recreated) {
     const ids = [scale.scale_id];
     return [
@@ -297,10 +332,16 @@ function invertSet(op, page, pageId) {
   if (!scale || scale.locked) return [];
   const back = { op: "set_scale", scale_id: op.scale_id, page_id: pageId };
   const image = boundImage(scale, page);
-  const exact = !image || (scale.ref_width === image.width && scale.ref_height === image.height);
   if (op.image_id !== undefined) back.image_id = scale.image_id == null ? null : scale.image_id;
   if (opPxPerM(op) != null || op.image_id !== undefined) {
-    back.px_per_m = exact ? scale.px_per_m : effectivePxPerM(scale, page);
+    if (image && scale.ref_width && scale.ref_height) {
+      // Bound: px_per_m at its reference size, exactly (a stretched plan's scale too).
+      back.px_per_m = scale.px_per_m;
+      back.ref_width = scale.ref_width;
+      back.ref_height = scale.ref_height;
+    } else {
+      back.px_per_m = keptPxPerM(scale, page);
+    }
   }
   if (op.x != null || op.y != null) {
     const [x, y] = barOrigin(scale, page);
@@ -317,8 +358,8 @@ function invertSet(op, page, pageId) {
 
 function translate(scale, dx, dy, page = pageOfScale(scale)) {
   const f = frameOf(scale, page);
-  scale.x += dx / f.kx;
-  scale.y += dy / f.ky;
+  scale.x = M.clampCoord(scale.x + dx / f.kx);
+  scale.y = M.clampCoord(scale.y + dy / f.ky);
 }
 
 export default {
@@ -376,10 +417,12 @@ export default {
   bindOps,
   pin(scale, page) {
     if (scale.image_id == null) return null;
+    const held = (p) => [M.clampCoord(p[0]), M.clampCoord(p[1])]; // what a free scale stores
+    const refs = pageRefPoints(scale, page);
     return {
-      px_per_m: effectivePxPerM(scale, page),
-      bar: barOrigin(scale, page),
-      ref_points: pageRefPoints(scale, page),
+      px_per_m: keptPxPerM(scale, page),
+      bar: held(barOrigin(scale, page)),
+      ref_points: refs ? refs.map(held) : null,
     };
   },
   release(scale, pinned, page) {

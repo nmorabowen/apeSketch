@@ -16,6 +16,10 @@
  * the page scale (the lowest scale bound to no image); else page px.
  *
  * Nothing here runs per ink point: a dimension is measured when it is drawn.
+ * Finding its scale reads the page's scales, never every object: the z_order
+ * is only consulted to break a tie (two page scales, two images holding both
+ * points), and its index is then kept per page until the board's z_order
+ * version changes (useZVersion), so bounds / hit / draw stay O(1) amortised.
  */
 
 import { prepareTextContext, textFontCss } from "../textwrap.js";
@@ -90,29 +94,56 @@ export function dimensionPoints(dim, page = pageOfDimension(dim)) {
   return [p1, p2];
 }
 
+// The board's z_order version (board.js zVersion: bumped by every z_order change),
+// or null where there is none (node tests): then an index is built per lookup.
+let zVersionSource = null;
+
+export function useZVersion(source) {
+  zVersionSource = source;
+}
+
+const zIndexCache = new WeakMap(); // page -> {version, order, index}
+
+/** id -> position in the page's z_order, kept while the z_order version holds. */
 function zIndex(page) {
-  const out = new Map();
-  ((page && page.z_order) || []).forEach((id, i) => out.set(id, i));
-  return out;
+  const order = (page && page.z_order) || [];
+  const version = zVersionSource ? zVersionSource() : null;
+  if (version != null && page) {
+    const hit = zIndexCache.get(page);
+    if (hit && hit.version === version && hit.order === order) return hit.index;
+  }
+  const index = new Map();
+  order.forEach((id, i) => index.set(id, i));
+  if (version != null && page) zIndexCache.set(page, { version, order, index });
+  return index;
+}
+
+/** A position lookup that reads the z_order only when first asked (a tie to break). */
+function zLookup(page) {
+  let index = null;
+  return (id) => {
+    if (!index) index = zIndex(page);
+    return index.get(id) ?? 0;
+  };
 }
 
 /** image id -> its scale (the lowest, should one have two). */
-export function imageScales(page, z = zIndex(page)) {
+export function imageScales(page, z = zLookup(page)) {
   const out = new Map();
   for (const scale of Object.values(scalesOf(page))) {
     if (scale.image_id == null || !boundImage(scale, page)) continue;
     const held = out.get(scale.image_id);
-    if (!held || (z.get(scale.scale_id) ?? 0) < (z.get(held.scale_id) ?? 0)) out.set(scale.image_id, scale);
+    if (!held || z(scale.scale_id) < z(held.scale_id)) out.set(scale.image_id, scale);
   }
   return out;
 }
 
 /** The page's own scale: the lowest bound to no image. */
-export function pageScale(page, z = zIndex(page)) {
+export function pageScale(page, z = zLookup(page)) {
   let found = null;
   for (const scale of Object.values(scalesOf(page))) {
     if (scale.image_id != null) continue;
-    if (!found || (z.get(scale.scale_id) ?? 0) < (z.get(found.scale_id) ?? 0)) found = scale;
+    if (!found || z(scale.scale_id) < z(found.scale_id)) found = scale;
   }
   return found;
 }
@@ -126,7 +157,7 @@ export function governingScale(dim, page = pageOfDimension(dim)) {
   const scales = scalesOf(page);
   if (!Object.keys(scales).length) return null;
   if (dim.scale_id != null && scales[dim.scale_id]) return scales[dim.scale_id];
-  const z = zIndex(page);
+  const z = zLookup(page);
   const byImage = imageScales(page, z);
   for (const end of [dim.start, dim.end]) {
     if (isBound(end) && byImage.has(end.object_id)) return byImage.get(end.object_id);
@@ -134,15 +165,14 @@ export function governingScale(dim, page = pageOfDimension(dim)) {
   if (byImage.size) {
     const [p1, p2] = dimensionPoints(dim, page);
     let best = null;
-    let bestZ = -1;
+    let bestId = null;
     for (const [imageId, scale] of byImage) {
       const image = page.images[imageId];
       const box = { minX: image.x, minY: image.y, maxX: image.x + image.width, maxY: image.y + image.height };
       if (!inside(box, p1) || !inside(box, p2)) continue;
-      const iz = z.get(imageId) ?? 0;
-      if (!best || iz > bestZ) {
+      if (!best || z(imageId) > z(bestId)) {
         best = scale;
-        bestZ = iz;
+        bestId = imageId;
       }
     }
     if (best) return best;
