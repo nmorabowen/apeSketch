@@ -20,6 +20,7 @@
         "erase_image",
         "transform_image",
         "set_image_lock",
+        "replace_image_source",
         "add_text",
         "set_text_content",
         "set_text_style",
@@ -44,6 +45,7 @@
     { "$ref": "#/$defs/erase_image" },
     { "$ref": "#/$defs/transform_image" },
     { "$ref": "#/$defs/set_image_lock" },
+    { "$ref": "#/$defs/replace_image_source" },
     { "$ref": "#/$defs/add_text" },
     { "$ref": "#/$defs/set_text_content" },
     { "$ref": "#/$defs/set_text_style" },
@@ -342,6 +344,21 @@
       "required": ["op", "image_id", "locked"],
       "additionalProperties": false,
       "examples": [{ "op": "set_image_lock", "image_id": "i-plan", "locked": true, "page_id": "p0" }]
+    },
+    "replace_image_source": {
+      "description": "Show another asset (raster or sanitised SVG) in the image; its id, box, z, lock and author stay. Refused on a locked image.",
+      "type": "object",
+      "properties": {
+        "op": { "const": "replace_image_source" },
+        "image_id": { "$ref": "#/$defs/object_id" },
+        "asset_id": { "type": "string", "pattern": "\\S" },
+        "page_id": { "$ref": "#/$defs/page_id" }
+      },
+      "required": ["op", "image_id", "asset_id"],
+      "additionalProperties": false,
+      "examples": [
+        { "op": "replace_image_source", "image_id": "i-plan", "asset_id": "a-fedcba9876543210", "page_id": "p0" }
+      ]
     },
     "add_text": {
       "description": "Place a text box on top of the z-order. blocks (rich runs, lists) win over content when both are given.",

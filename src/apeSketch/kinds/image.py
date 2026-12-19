@@ -1,4 +1,11 @@
-"""The ``image`` kind: a raster placed on the page, its bytes in the AssetStore."""
+"""The ``image`` kind: a picture placed on the page, its bytes in the AssetStore.
+
+A raster or a sanitised SVG (``svgsafe``). SVG export embeds an SVG picture as
+a ``data:image/svg+xml`` ``<image>``: still vector, and its ids and any
+``<style>`` stay inside it, so two pictures can never collide. PNG rasterises
+that. PDF draws it as vector paths (``svgpdf``) when it can, else as pixels at
+print density.
+"""
 
 from __future__ import annotations
 
@@ -17,6 +24,7 @@ from apeSketch.kinds._base import (
     register_kind,
 )
 from apeSketch.kinds._render import PdfOut, SvgOut, xml_escape
+from apeSketch.svgsafe import SVG_MIME
 
 
 @dataclass(slots=True)
@@ -127,8 +135,20 @@ def image_pdf(image: ImageObject, out: PdfOut) -> None:
     item = assets.get(image.asset_id) if assets is not None and hasattr(assets, "get") else None
     if item is None:
         return
+    data = item.data
+    if item.mime == SVG_MIME:
+        from apeSketch import svgpdf  # export only; kinds import low (ADR 0011)
+
+        if svgpdf.draw_svg(out.pdf, data, image.x, image.y, image.width, image.height):
+            return
+        # Not drawable as paths here: pixels at print density for this export.
+        px = 0.75 * out.scale * svgpdf.PDF_RASTER_PX_PER_PT
+        png = svgpdf.rasterise_svg(data, image.width * px, image.height * px)
+        if png is None:
+            return
+        data = png
     try:
-        reader = out.utils.ImageReader(io.BytesIO(item.data))
+        reader = out.utils.ImageReader(io.BytesIO(data))
     except Exception:  # an image reportlab/Pillow cannot decode is left out, not fatal
         return
     pdf = out.pdf

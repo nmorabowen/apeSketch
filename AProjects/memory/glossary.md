@@ -18,6 +18,7 @@
 | **Stroke** | Ordered points with id, time, pressure, optional tilt |
 | **Object envelope** | Fields every page object carries: `id`, `kind`, `author`, `layer`, `locked`, `z`, `group_id` (schema v1; [ADR 0016](../adrs/0016-shared-engineering-whiteboard.md), spec 0.1) |
 | **z_order** | A page's single draw order, bottom first: every object id of every kind once. New objects go on top; transforms keep z. Replaces v0's `stroke_order` / `image_order` / `text_order` |
+| **Sanitised SVG** | An SVG picture as `svgsafe.sanitize_svg` rewrites it: allowlisted elements and attributes only, references only to `#ids` inside it, no DOCTYPE. The asset store keeps only this form (its hash is the asset id) and re-sanitises one read from disk; Typst equations (spec 1.11) go through it too. Export embeds it as a `data:` `<image>`, so its ids and styles stay its own |
 | **Transport** | How Ops move (v0: LAN WebSocket); swappable behind Session |
 | **Agent bundle** | Structured ink + raster (+ bbox index) for model tools |
 | **Promote** | Optional mapping of ink into apeCAD entities |

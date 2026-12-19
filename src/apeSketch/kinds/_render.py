@@ -44,11 +44,14 @@ class PdfOut:
     """One PDF page being drawn: a reportlab canvas in page px, y down.
 
     ``utils`` is ``reportlab.lib.utils``; ``assets`` may provide ``get(asset_id)``.
+    ``scale`` is the export's scale (output size per page px, 1 = 0.75 pt): a
+    picture drawn as pixels sizes them from it.
     """
 
     pdf: Any
     utils: Any
     assets: Any | None = None
+    scale: float = 1.0
 
 
 def num(value: float) -> str:

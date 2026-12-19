@@ -12,7 +12,13 @@ from typing import Any
 
 from apeSketch.errors import DocumentError
 from apeSketch.ops._base import REGISTRY
-from apeSketch.ops.image import AddImage, EraseImage, SetImageLock, TransformImage
+from apeSketch.ops.image import (
+    AddImage,
+    EraseImage,
+    ReplaceImageSource,
+    SetImageLock,
+    TransformImage,
+)
 from apeSketch.ops.page import ClearPage, SetBackground
 from apeSketch.ops.stroke import (
     AddStroke,
@@ -63,6 +69,7 @@ Op = (
     | SetTextLock
     | MoveStrokes
     | SetStrokeStyle
+    | ReplaceImageSource
 )
 
 __all__ = [
@@ -82,6 +89,7 @@ __all__ = [
     "EraseText",
     "MoveStrokes",
     "Op",
+    "ReplaceImageSource",
     "ReplaceStrokePoints",
     "SetBackground",
     "SetImageLock",

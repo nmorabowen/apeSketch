@@ -89,7 +89,9 @@ def _image_asset_ids(data: dict[str, Any]) -> set[str]:
     if isinstance(ops, list):
         for op_raw in cast("list[object]", ops):
             op = _as_object(op_raw) or {}
-            if op.get("op") == "add_image" and isinstance(op.get("asset_id"), str):
+            if op.get("op") in ("add_image", "replace_image_source") and isinstance(
+                op.get("asset_id"), str
+            ):
                 found.add(op["asset_id"])
     return found
 

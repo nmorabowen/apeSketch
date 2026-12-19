@@ -1,4 +1,10 @@
-/** The "image" kind on the board: a raster placed in a box, its bytes an asset. */
+/**
+ * The "image" kind on the board: a picture placed in a box, its bytes an asset.
+ *
+ * A raster or a sanitised SVG (spec 1.12). Both are drawn from an <img> loaded
+ * from /api/asset/<id>, never put in the page's DOM, so an SVG draws in the
+ * browser's secure image mode: no script, no external loads.
+ */
 
 import { boxBounds, boxMove, pointInBox } from "./box.js";
 
@@ -119,6 +125,14 @@ export default {
       const image = page.images[op.image_id];
       if (image) image.locked = !!op.locked;
     },
+    replace_image_source(page, op, b) {
+      if (!page.images) page.images = {};
+      const image = page.images[op.image_id];
+      if (image && !image.locked) {
+        image.asset_id = op.asset_id;
+        b.ensureImageAsset(op.asset_id);
+      }
+    },
   },
 
   undo: {
@@ -146,12 +160,21 @@ export default {
         const im = imagesOf(page)[op.image_id];
         return im ? [{ op: "set_image_lock", image_id: op.image_id, locked: !!im.locked, page_id: pageId }] : [];
       },
+      replace_image_source(op, page, pageId) {
+        const im = imagesOf(page)[op.image_id];
+        if (!im || im.locked) return [];
+        return [{ op: "replace_image_source", image_id: op.image_id, asset_id: im.asset_id, page_id: pageId }];
+      },
     },
     applicable: {
       add_image: (op, page) => (imagesOf(page)[op.image_id] ? null : op),
       erase_image: (op, page) => (imagesOf(page)[op.image_id] ? op : null),
       set_image_lock: (op, page) => (imagesOf(page)[op.image_id] ? op : null),
       transform_image(op, page) {
+        const im = imagesOf(page)[op.image_id];
+        return im && !im.locked ? op : null;
+      },
+      replace_image_source(op, page) {
         const im = imagesOf(page)[op.image_id];
         return im && !im.locked ? op : null;
       },

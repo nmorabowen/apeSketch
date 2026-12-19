@@ -92,6 +92,10 @@ python -m apeSketch.agent --file <board.ape> --client <your name>
 `set_stroke_style` (`stroke_ids` plus any of `color`, `width`, `dash`, `head_start`,
 `head_end`, `closed`, `fill`; fields left out stay; `fill: "none"` clears it; a fill
 shows only while `closed`), `erase_stroke`,
-`add_image` (an `asset_id` from `POST /api/asset`; no tool uploads one yet), `transform_image`, `erase_image`.
+`add_image` (an `asset_id` from `POST /api/asset`; no tool uploads one yet), `transform_image`, `erase_image`,
+`replace_image_source` (`image_id`, `asset_id`: another picture in the same box, z and lock).
+A picture may be PNG, JPEG, GIF, WebP or SVG. An SVG is sanitised when it is stored: script,
+event attributes, external references and DOCTYPEs never survive, so draw with plain paths,
+groups, `<use href="#id">`, gradients and text; a refusal names what it could not accept.
 `page_id` defaults to `p0`. The full vocabulary and its JSON Schema are in
 `apeSketch/schema/ops.v1.json`.

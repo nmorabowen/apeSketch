@@ -56,6 +56,9 @@ AUTOSAVE_DELAY_S = 0.8
 PAIR_ROUTES = ("/api/pair/start", "/api/pair/stop")
 LOOPBACK_ONLY = ("/api/pair", "/api/pair/qr.svg", *PAIR_ROUTES)
 """Routes that answer loopback peers only: they hand out or open the room."""
+ASSET_CSP = "default-src 'none'; style-src 'unsafe-inline'; img-src data:; sandbox"
+"""``GET /api/asset/<id>``: an asset opened as a page runs no script and loads
+nothing from anywhere (``img-src data:`` lets an SVG's embedded rasters show)."""
 REFUSED_BODY_LIMIT = 8 * 1024 * 1024
 """A refused request's body is read (and dropped) up to this size."""
 
@@ -466,6 +469,10 @@ class SessionHttpHandler(BaseHTTPRequestHandler):
             self.send_header("Content-Type", item.mime)
             self.send_header("Content-Length", str(len(item.data)))
             self.send_header("Cache-Control", "private, max-age=3600")
+            # An asset opened on its own is a document: let it run nothing and
+            # load nothing (SVGs are sanitised too; this is the second wall).
+            self.send_header("Content-Security-Policy", ASSET_CSP)
+            self.send_header("X-Content-Type-Options", "nosniff")
             self.end_headers()
             self.wfile.write(item.data)
             return
