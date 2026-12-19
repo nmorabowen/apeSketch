@@ -420,6 +420,9 @@ class AttachBackend:
     def release(self, claim_id: str) -> dict[str, Any]:
         return self._call_json("POST", "/api/claims/release", {"claim_id": claim_id})
 
+    def presence(self, body: dict[str, Any]) -> dict[str, Any]:
+        return self._call_json("POST", "/api/presence", body)
+
     def reattach(self) -> dict[str, Any]:
         previous = self.actor
         found = self.attach()

@@ -26,7 +26,11 @@ ops that say the same thing where there are any (a rollback that only takes
 away what its revision created, the usual agent batch, is one ``erase``);
 ``Document.revert_batch`` proves them on a copy before it offers them
 (``RevertResult.wire``). For any other rollback the host sends the boards a
-snapshot.
+``rollback`` message, never a snapshot: :func:`rollback_patch` says what the
+rollback made of each page (the objects in their new state, the ids that went,
+the draw order), which a board applies in place (``static/rollback.js``) as it
+applies any remote change, leaving a stroke or edit in progress and the
+device's undo history alone.
 
 :func:`inverse_ops` builds the list and :func:`state_conflicts` says which of
 them no longer fit the page; ``Document.revert_batch`` adds the journal's
@@ -37,7 +41,7 @@ newest first.
 
 from __future__ import annotations
 
-from collections.abc import Mapping
+from collections.abc import Mapping, Sequence
 from dataclasses import dataclass
 from typing import Any, ClassVar
 
@@ -260,6 +264,70 @@ def wire_ops(ops: tuple[InverseOp, ...]) -> tuple[Erase | SetBackground, ...] | 
     except DocumentError:
         return None
     return (*out, *backgrounds)
+
+
+def rollback_patch(
+    before: Mapping[str, Page],
+    after: Mapping[str, Page],
+    changed: Mapping[str, Sequence[str]],
+) -> tuple[dict[str, Any], ...]:
+    """What a rollback made of each page it changed, as a board applies it.
+
+    ``before`` holds the pages as they were, ``after`` the pages the rollback
+    left, and ``changed`` the ids it changed per page (the objects its inverse
+    ops wrote, and those that came along: a frame letting go of a child, a
+    connector freed). One entry per page that differs, ``{"page_id", ...}``
+    with, as they apply:
+
+    ``set``
+        ``{id: object}``, each object as saved (``to_dict``), in the state the
+        rollback left it. A board puts it in the place of the object it has.
+    ``remove``
+        The ids that are no longer on the page.
+    ``z_order``
+        The page's draw order, when the rollback changed it, and ``z``: the
+        stacking key of every object *not* in ``set`` that the rollback
+        renumbered.
+    ``background``
+        The page's background, when the rollback changed it.
+
+    The patch is built from the result, not from the inverse ops, so a board
+    needs no rule of its own for putting a table's row back or an object back
+    in a group: the host has already done it.
+    """
+    out: list[dict[str, Any]] = []
+    for page_id, page in after.items():
+        was = before.get(page_id)
+        entry: dict[str, Any] = {"page_id": page_id}
+        put: dict[str, Any] = {}
+        gone: list[str] = []
+        for obj_id in changed.get(page_id, ()):
+            obj = page.get(obj_id)
+            if obj is None:
+                gone.append(obj_id)
+            else:
+                put[obj_id] = obj.to_dict()
+        if put:
+            entry["set"] = put
+        if gone:
+            entry["remove"] = gone
+        if was is None or was.z_order != page.z_order:
+            entry["z_order"] = list(page.z_order)
+            moved: dict[str, int] = {}
+            for obj_id in page.z_order:
+                if obj_id in put:
+                    continue
+                obj = page.get(obj_id)
+                old = was.get(obj_id) if was is not None else None
+                if obj is not None and (old is None or old.z != obj.z):
+                    moved[obj_id] = obj.z
+            if moved:
+                entry["z"] = moved
+        if was is None or was.background != page.background:
+            entry["background"] = page.background
+        if len(entry) > 1:
+            out.append(entry)
+    return tuple(out)
 
 
 def state_conflicts(

@@ -184,6 +184,8 @@ class Backend(Protocol):
 
     def release(self, claim_id: str) -> dict[str, Any]: ...
 
+    def presence(self, body: dict[str, Any]) -> dict[str, Any]: ...
+
     def reattach(self) -> dict[str, Any]: ...
 
 
@@ -724,6 +726,29 @@ def _release(backend: Backend, args: _Args) -> Envelope:
     return _ok(backend.release(args.required_str("claim_id")))
 
 
+def _presence(backend: Backend, args: _Args) -> Envelope:
+    if args.flag("clear"):
+        given = args.values
+        extra = sorted(name for name in given if name != "clear" and given[name] is not None)
+        if extra:
+            raise ToolError("INVALID_ARGUMENT", f"presence: clear takes no {', '.join(extra)}")
+        return _ok(backend.presence({"clear": True}))
+    x, y = args.number("x"), args.number("y")
+    if x is None or y is None:
+        raise ToolError("INVALID_ARGUMENT", "presence: x and y are required (or clear: true)")
+    body: dict[str, Any] = {"x": x, "y": y}
+    page = args.str_or_none("page")
+    if page is not None:
+        body["page_id"] = page
+    label = args.str_or_none("label")
+    if label is not None:
+        body["label"] = label
+    ttl = args.number("ttl")
+    if ttl is not None:
+        body["ttl"] = ttl
+    return _ok(backend.presence(body))
+
+
 def _reattach(backend: Backend, args: _Args) -> Envelope:
     del args
     return _ok(backend.reattach())
@@ -960,6 +985,26 @@ TOOLS: Final[tuple[ToolSpec, ...]] = (
         "End one of your claims.",
         _schema({"claim_id": {"type": "string"}}, ["claim_id"]),
         _release,
+    ),
+    ToolSpec(
+        "presence",
+        "Show where you are working: your cursor (a point and a short label) on the board, "
+        "for a few seconds. Send it again to keep it there or to move it (at most ten a "
+        "second reach the boards; more are kept, not sent). It is not part of the board: "
+        "nothing is saved, exported or put in the history. For an area use claim. "
+        "clear: true ends it now.",
+        _schema(
+            {
+                "page": _PAGE,
+                "x": {"type": "number", "description": "page px"},
+                "y": {"type": "number", "description": "page px"},
+                "label": {"type": "string", "maxLength": 40},
+                "ttl": {"type": "number", "exclusiveMinimum": 0, "maximum": 30},
+                "clear": {"type": "boolean"},
+            },
+            [],
+        ),
+        _presence,
     ),
     ToolSpec(
         "reattach",

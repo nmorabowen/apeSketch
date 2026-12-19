@@ -52,7 +52,7 @@ def test_every_spec_tool_is_listed_with_an_object_schema() -> None:
     listed = bodies.tools()
     names = {tool["name"] for tool in listed}
     assert SPEC_TOOLS <= names
-    assert names - SPEC_TOOLS == {"measure", "reattach"}
+    assert names - SPEC_TOOLS == {"measure", "reattach", "presence"}
     for tool in listed:
         assert tool["inputSchema"]["type"] == "object"
         assert tool["description"]

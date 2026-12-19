@@ -4,7 +4,7 @@ description: >
   How to work on an apeSketch board as an agent, beside a person drawing on a
   tablet and other agents: through the MCP server `python -m apeSketch.agent`
   (tools session_list/open/new/save/rename, page_get, render, apply, revert,
-  history, restore, find, changes_since, wait_for_change, measure, claim, release, reattach). Use
+  history, restore, find, changes_since, wait_for_change, measure, claim, release, presence, reattach). Use
   it to read a board, place text, ink and pictures without overlap, answer the
   person, wait for their ink, undo a batch, and handle STALE, REFUSED and
   DETACHED. Not for
@@ -92,9 +92,11 @@ erase by hand what a `revert` puts back exactly.
 - `reason: reverted`: it was already rolled back. To bring it back, `revert`
   the rollback (`error.reverted_by`).
 - A stroke drawn live is one revision: the one that ended it.
-- Undoing a batch that only added objects is quiet on the boards. One that
-  edited or erased makes every board reload the page, which cuts a stroke the
-  person is drawing at that moment: say so first, or wait until they pause.
+- A rollback never makes a board reload. A board applies it in place, like any
+  other change by someone else: a stroke or text the person is writing at that
+  moment, and their own undo history, stay as they are. (A person can also
+  undo your batch from the board's Agents panel, which calls the same
+  `revert`.)
 - Add a `note` saying why; history shows `revert r<rev>: <note>`.
 
 ## Reading the history, restoring a page
@@ -133,6 +135,12 @@ not cover adding or removing pages).
 - **Claims show, they do not block.** Avoid regions others claim; the person
   may still draw over yours. A claim lasts until your batch on that page
   commits, `release`, or `ttl` (default 120 s, at most 600).
+- **Show where you are.** `presence(x, y, label?)` puts your cursor on the
+  board for about 5 seconds (`ttl` up to 30); send it again to move it or keep
+  it there (at most ten a second reach the boards), `presence(clear: true)`
+  ends it. It is not part of the board: it is never saved, exported or put in
+  the history. For an area use `claim`. A cursor is for the person watching;
+  never wait for one.
 - **Wait, do not poll.** `wait_for_change(rev, timeout<=60)` returns when the
   revision moves; then `changes_since(rev)` tells who touched what
   (`authors`, `touched`, each revision's `note`). If `complete` is false,

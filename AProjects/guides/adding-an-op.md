@@ -61,6 +61,10 @@ edited (ADR 0011). Checklist:
      no inverse of its own on the host, but the records only watch what
      the footprint names: an object the op changes without naming it is
      not rolled back.
+     The boards need nothing for it: a rollback reaches them as the objects
+     in their new state (`revert.rollback_patch`, applied by
+     `static/rollback.js`), never as the inverse of your op, and never as a
+     snapshot.
 6. **Client**: mirror the op in its kind's board module
    (`static/kinds/<kind>.js`, `ops`), give it an undo inverse there
    (`undo.invert`, `undo.applicable`; ADR 0015), and emit it where the

@@ -506,5 +506,21 @@ class LocalBackend:
         except ClaimError as exc:
             raise ToolError("REFUSED" if exc.forbidden else "INVALID_ARGUMENT", str(exc)) from None
 
+    def presence(self, body: dict[str, Any]) -> dict[str, Any]:
+        """Local mode has no board to show it on: checked like any cursor, shown to nobody."""
+        try:
+            if body.get("clear"):
+                return self.session.clear_presence(self.actor)
+            return self.session.set_presence(
+                self.actor,
+                page_id=body.get("page_id"),
+                x=body.get("x"),
+                y=body.get("y"),
+                label=body.get("label"),
+                ttl=body.get("ttl"),
+            )
+        except DocumentError as exc:
+            raise ToolError("INVALID_ARGUMENT", str(exc)) from None
+
     def reattach(self) -> dict[str, Any]:
         raise ToolError("REFUSED", "local mode is attached to nothing")
