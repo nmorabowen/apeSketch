@@ -70,6 +70,7 @@ EVERY_OP: list[dict[str, Any]] = [
     {"op": "erase_image", "image_id": "i-a"},
     {"op": "transform_image", "image_id": "i-a", "x": 9, "y": 9, "width": 8, "height": 7},
     {"op": "set_image_lock", "image_id": "i-a", "locked": True},
+    {"op": "replace_image_source", "image_id": "i-a", "asset_id": "a2"},
     {"op": "add_text", "text_id": "n-t", "content": "new", "width": 100, "height": 30},
     {"op": "set_text_content", "text_id": "t-a", "content": "changed"},
     {"op": "set_text_style", "text_id": "t-a", "bold": True},

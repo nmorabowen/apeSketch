@@ -3220,13 +3220,16 @@ import { flattenBlocksPlain } from "./kinds/text.js";
     const normalized = normalizeImageBlob(blob, preferredMime);
     const uploaded = await uploadAssetBlob(normalized, preferredMime);
     ensureImageAsset(uploaded.asset_id);
-    const objectUrl = URL.createObjectURL(normalized);
+    // An SVG is sized from the stored copy: the sanitiser gives it a width and
+    // height, which the file as sent may lack (then a browser reports 0 x 0).
+    const isSvg = uploaded.mime === "image/svg+xml";
+    const objectUrl = isSvg ? null : URL.createObjectURL(normalized);
     let natural;
     try {
-      const decoded = await loadImageElement(objectUrl);
+      const decoded = await loadImageElement(objectUrl || assetUrl(uploaded.asset_id));
       natural = fitImageSize(decoded.naturalWidth, decoded.naturalHeight, 720);
     } finally {
-      URL.revokeObjectURL(objectUrl);
+      if (objectUrl) URL.revokeObjectURL(objectUrl);
     }
     const center = viewportCenterWorld();
     const imageId = `img-${Date.now().toString(36)}-${Math.random().toString(36).slice(2, 6)}`;

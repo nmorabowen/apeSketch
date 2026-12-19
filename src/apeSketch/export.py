@@ -347,7 +347,7 @@ def page_to_pdf(
     pdf.translate(-view.min_x, -view.min_y)
     pdf.setFillColorRGB(*rgb(page.background))
     pdf.rect(view.min_x, view.min_y, view.width, view.height, stroke=0, fill=1)
-    out = PdfOut(pdf=pdf, utils=utils, assets=assets)
+    out = PdfOut(pdf=pdf, utils=utils, assets=assets, scale=factor)
     for obj in page.objects():
         render = spec_of(obj).pdf
         if render is not None:
