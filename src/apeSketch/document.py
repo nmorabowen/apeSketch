@@ -271,7 +271,10 @@ class Document:
         A person's undo re-creates what they erased with its original author,
         which may be an agent; the host refuses a person who names an agent
         author except here: a creating op whose id is not on its page now and
-        whose author is the one that page recorded when it erased that id.
+        that, applied to a scratch copy of the page, makes exactly the object
+        that page erased (same kind, content, geometry and author; ``z`` aside).
+        So the exception restores an agent's work; it never puts new words
+        under an agent's name. The record goes once the id is back.
         """
         name: object = data.get("op")
         cls = REGISTRY.get(name) if isinstance(name, str) else None
@@ -284,10 +287,27 @@ class Document:
         if not isinstance(obj_id, str) or not obj_id or not isinstance(author, str):
             return False
         with self._lock:
-            page = self._pages.get(page_id if isinstance(page_id, str) and page_id else "p0")
+            pid = page_id if isinstance(page_id, str) and page_id else "p0"
+            page = self._pages.get(pid)
             if page is None or page.get(obj_id) is not None:
                 return False
-            return page.erased_authors.get(obj_id) == author
+            before = page.erased.get(obj_id)
+            if before is None or before.get("author") != author:
+                return False
+            scratch = Document()
+            scratch._pages = {pid: page.copy()}
+            scratch._active_page_id = pid
+        try:
+            scratch.apply_dict(dict(data))
+        except Exception:  # noqa: BLE001 - any refusal means "not a restore"
+            return False
+        made = scratch._pages[pid].get(obj_id)
+        if made is None:
+            return False
+        after = made.to_dict()
+        return {k: v for k, v in after.items() if k != "z"} == {
+            k: v for k, v in before.items() if k != "z"
+        }
 
     def apply_batch(
         self,

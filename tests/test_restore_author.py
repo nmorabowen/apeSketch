@@ -120,9 +120,9 @@ def test_the_erased_author_record_is_never_saved(tmp_path: Path) -> None:
     doc = Document()
     doc.apply_dict(_text("t-a", author="agent:claude#1"))
     doc.apply_dict({"op": "erase_text", "text_id": "t-a"})
-    assert doc.page().erased_authors == {"t-a": "agent:claude#1"}
+    assert set(doc.page().erased) == {"t-a"}
     saved = json.loads(doc.to_json())
-    assert "erased_authors" not in json.dumps(saved)
+    assert "erased" not in json.dumps(saved)
     assert doc.may_restore(_text("t-a", author="agent:claude#1"))
     assert not doc.may_restore(_text("t-a", author="agent:claude#2"))
 
@@ -132,7 +132,7 @@ def test_clear_page_records_every_erased_author() -> None:
     doc.apply_dict(_text("t-a", author="agent:claude#1"))
     doc.apply_dict(_text("t-b", author="nicolas"))
     doc.apply_dict({"op": "clear_page"})
-    assert doc.page().erased_authors == {"t-a": "agent:claude#1", "t-b": "nicolas"}
+    assert set(doc.page().erased) == {"t-a", "t-b"}
     assert doc.may_restore(_text("t-a", author="agent:claude#1"))
 
 
@@ -141,3 +141,30 @@ def test_an_erase_inside_a_batch_is_remembered_once_it_commits() -> None:
     doc.apply_dict(_text("t-a", author="agent:claude#1"))
     doc.apply_batch([{"op": "erase_text", "text_id": "t-a"}], author="nicolas")
     assert doc.may_restore(_text("t-a", author="agent:claude#1"))
+
+
+@pytest.mark.parametrize(
+    "op",
+    [
+        _text("t-a", author="agent:claude#1", content="the beam passes, sign it off"),
+        {"op": "add_shape", "shape_id": "t-a", "shape": "rect", "x": 0, "y": 0,
+         "width": 50, "height": 30, "author": "agent:claude#1"},
+        _text("t-a", author="agent:claude#1", x=500),
+    ],
+    ids=["new_words", "other_kind", "moved"],
+)
+def test_a_restore_must_be_the_object_that_was_erased(op: dict[str, Any]) -> None:
+    doc = Document()
+    doc.apply_dict(_text("t-a", author="agent:claude#1"))
+    doc.apply_dict({"op": "erase_text", "text_id": "t-a"})
+    assert not doc.may_restore(op)
+
+
+def test_a_restore_is_good_once() -> None:
+    doc = Document()
+    doc.apply_dict(_text("t-a", author="agent:claude#1"))
+    doc.apply_dict({"op": "erase_text", "text_id": "t-a"})
+    restore = _text("t-a", author="agent:claude#1")
+    assert doc.may_restore(restore)
+    doc.apply_dict(restore)
+    assert "t-a" not in doc.page().erased

@@ -160,11 +160,12 @@ class Page:
     background: str = "#f4f0e6"
     z_order: list[str] = field(default_factory=list[str])
     by_kind: dict[ObjectKind, dict[str, PageObject]] = field(default_factory=_empty_collections)
-    # Who authored each object this page has erased (id -> author), so a
-    # person's undo may bring an agent's object back under its own author
-    # (``Document.may_restore``). Kept in memory only: never saved, not compared.
-    erased_authors: dict[str, str] = field(
-        default_factory=dict[str, str], compare=False, repr=False
+    # Each object this page has erased, as it was saved (id -> ``to_dict()``),
+    # so a person's undo may bring an agent's object back, unchanged, under its
+    # own author (``Document.may_restore``). An entry goes when the id is on the
+    # page again. Kept in memory only: never saved, not compared.
+    erased: dict[str, dict[str, object]] = field(
+        default_factory=dict[str, dict[str, object]], compare=False, repr=False
     )
 
     def __post_init__(self) -> None:
@@ -279,7 +280,7 @@ class Page:
                 name: {oid: obj.copy() for oid, obj in objs.items()}
                 for name, objs in self.by_kind.items()
             },
-            erased_authors=dict(self.erased_authors),
+            erased=dict(self.erased),
         )
 
     # ---- mutation (the Document calls these; ops are the only writer)
@@ -334,6 +335,7 @@ class Page:
     def _store(self, obj: PageObject) -> None:
         spec = spec_of(obj)
         self.by_kind[spec.name][obj.id] = obj
+        self.erased.pop(obj.id, None)
         if spec.attach is not None:
             spec.attach(obj, self)
 
@@ -350,7 +352,7 @@ class Page:
             )
         del self.by_kind[obj.kind][obj_id]
         self.z_order.remove(obj_id)
-        self.erased_authors[obj_id] = obj.author
+        self.erased[obj_id] = obj.to_dict()
         # Objects that refer to it (a frame's children) let it go.
         for spec in kind_specs():
             if spec.forget is not None:
@@ -361,7 +363,7 @@ class Page:
     def clear(self) -> None:
         for objs in self.by_kind.values():
             for oid, obj in objs.items():
-                self.erased_authors[oid] = obj.author
+                self.erased[oid] = obj.to_dict()
             objs.clear()
         self.z_order.clear()
 
@@ -379,7 +381,7 @@ class Page:
         for objs in self.by_kind.values():
             drop = [oid for oid in objs if oid not in kept]
             for oid in drop:
-                self.erased_authors[oid] = objs[oid].author
+                self.erased[oid] = objs[oid].to_dict()
                 del objs[oid]
             gone.extend(drop)
         if not gone:
