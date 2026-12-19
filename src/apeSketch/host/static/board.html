@@ -139,6 +139,43 @@
       white-space: pre-wrap;
       word-break: break-word;
     }
+    #equation-editor {
+      position: fixed;
+      z-index: 7;
+      width: 320px;
+      padding: 8px;
+      border: 1.5px solid var(--accent);
+      border-radius: 6px;
+      background: rgba(252, 251, 247, 0.98);
+      box-shadow: 0 4px 18px rgba(0,0,0,0.15);
+      font: 13px/1.3 system-ui, sans-serif;
+      color: var(--ink);
+    }
+    #equation-editor[hidden] { display: none; }
+    #equation-editor .eq-head { display: flex; justify-content: space-between; align-items: center; margin-bottom: 4px; }
+    #equation-editor textarea {
+      width: 100%;
+      box-sizing: border-box;
+      min-height: 56px;
+      resize: vertical;
+      font: 14px/1.35 ui-monospace, "Cascadia Mono", Consolas, monospace;
+    }
+    #equation-editor .eq-row { display: flex; gap: 6px; align-items: center; margin-top: 6px; }
+    #equation-editor input[type=number] { width: 56px; }
+    #equation-editor .eq-preview {
+      margin-top: 6px;
+      min-height: 32px;
+      max-height: 160px;
+      overflow: auto;
+      background: #fff;
+      border: 1px solid rgba(0,0,0,0.1);
+      border-radius: 4px;
+      padding: 4px;
+    }
+    #equation-editor .eq-preview img { max-width: 100%; display: block; }
+    #equation-editor .eq-preview img[hidden] { display: none; }
+    #equation-editor .eq-error { color: #a11; white-space: pre-wrap; margin-top: 4px; min-height: 1em; }
+    #equation-editor .eq-hint { color: var(--muted); }
     #text-editor:empty:before {
       content: attr(data-placeholder);
       color: var(--muted);
@@ -890,6 +927,9 @@
     <button type="button" id="btn-connector" title="Connector (C) · drag from an object to another or to empty space · double-click a connector to label it">
       <svg viewBox="0 0 24 24" aria-hidden="true"><rect x="2.5" y="3.5" width="7" height="6" rx="1"/><rect x="14.5" y="14.5" width="7" height="6" rx="1"/><path d="M9.5 6.5h4v11h1"/><path d="M12.5 15l2 2.5-2 2.5"/></svg>
     </button>
+    <button type="button" id="btn-equation" title="Equation (Typst math) · click to place · double-click one to edit">
+      <svg viewBox="0 0 24 24" aria-hidden="true"><path d="M17 5H7l6 7-6 7h10"/></svg>
+    </button>
     <div class="sep" aria-hidden="true"></div>
     <button type="button" id="btn-undo" title="Undo (Ctrl+Z)" aria-label="Undo">
       <svg viewBox="0 0 24 24" aria-hidden="true"><path d="M9 7L4 12l5 5"/><path d="M4 12h10a5 5 0 0 1 0 10h-2"/></svg>
@@ -1203,6 +1243,18 @@
 
   <input type="file" id="file-image" accept="image/png,image/jpeg,image/webp,image/gif,image/svg+xml,.svg" hidden />
   <input type="file" id="file-open" accept=".ape,.ape.json,.apesketch.json,.json,application/json" hidden />
+  <div id="equation-editor" role="dialog" aria-label="Equation" hidden>
+    <div class="eq-head"><strong>Equation</strong><span class="eq-hint">Typst math, e.g. M_u &lt;= phi M_n</span></div>
+    <textarea id="equation-source" spellcheck="false" aria-label="Typst math source"></textarea>
+    <div class="eq-row">
+      <label>Size <input type="number" id="equation-size" min="8" max="200" step="1" value="28" /></label>
+      <span style="flex:1"></span>
+      <button type="button" id="equation-cancel">Cancel</button>
+      <button type="button" id="equation-ok">Place</button>
+    </div>
+    <div class="eq-preview"><img id="equation-preview" alt="preview" hidden /></div>
+    <div class="eq-error" id="equation-error" aria-live="polite"></div>
+  </div>
   <div id="text-editor" contenteditable="true" hidden spellcheck="true" role="textbox" aria-multiline="true" aria-label="Edit text" data-placeholder="Type here"></div>
 
   <div class="dock dock-view" aria-label="View">

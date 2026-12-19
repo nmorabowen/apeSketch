@@ -8,6 +8,7 @@ from apeSketch.errors import DocumentError
 from apeSketch.kinds.connector import ConnectorEnd
 from apeSketch.ops import (
     AddConnector,
+    AddEquation,
     AddFrame,
     AddImage,
     AddShape,
@@ -34,6 +35,7 @@ from apeSketch.ops import (
     SetBackground,
     SetConnectorEnds,
     SetConnectorStyle,
+    SetEquationSource,
     SetFrame,
     SetImageLock,
     SetLock,
@@ -114,6 +116,12 @@ SAMPLES: list[Op] = [
     SetShapeText(shape_id="sh1", content="adios", align="left", auto_grow=False),
     TransformShape(shape_id="sh1", x=1.0, y=2.0, width=90.0, height=35.0),
     EraseShape(shape_id="sh1"),
+    AddEquation(
+        equation_id="eq1", source="M_u <= phi M_n", x=4.0, y=5.0, width=120.0, height=26.0
+    ),
+    SetEquationSource(equation_id="eq1", source="frac(a, b)", font_size=20.0, width=30.0,
+                      height=40.0, color="#c64a1a"),
+    SetEquationSource(equation_id="eq1", x=7.0, y=8.0),
     AddConnector(
         connector_id="c1",
         start=ConnectorEnd(object_id="sh1", side="top", anchor=0.2),

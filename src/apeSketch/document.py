@@ -29,7 +29,7 @@ from dataclasses import dataclass, replace
 from pathlib import Path
 from typing import Any, cast
 
-from apeSketch import structure
+from apeSketch import mathrender, structure
 from apeSketch.errors import BatchError, DocumentError, StaleError
 from apeSketch.history import Changes, History, Revision, make_revision
 from apeSketch.ops import (
@@ -400,6 +400,7 @@ class Document:
 
     def _dispatch(self, op: Op) -> None:
         self._refuse_locked(op)
+        mathrender.require_op(op)  # inline math must render here (spec item 11)
         page_id: object = getattr(op, "page_id", None)
         # A connector end bound to an object the op erases is freed where it was
         # (kinds/connector.py): note the bound ends first. Live ink erases nothing.

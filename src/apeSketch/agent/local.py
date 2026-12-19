@@ -196,6 +196,8 @@ def document_error(exc: DocumentError) -> ToolError:
     detail: dict[str, Any] = {}
     if "index" in body:
         detail["index"] = body["index"]
+    if status == 501:
+        return ToolError("UNAVAILABLE", str(exc), **detail)
     if body.get("foreign"):
         return ToolError("REFUSED", str(exc), foreign=body["foreign"], **detail)
     return ToolError("INVALID_ARGUMENT", str(exc), **detail)

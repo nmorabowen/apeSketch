@@ -44,13 +44,22 @@ def check_run_color(value: object) -> str:
 
 @dataclass(slots=True)
 class TextRun:
-    """Styled span inside a text block. Missing fields inherit box defaults."""
+    """Styled span inside a text block. Missing fields inherit box defaults.
+
+    ``math`` true makes the run inline math (spec item 11): ``text`` is then a
+    Typst math source (what goes between the dollars of ``$...$``), laid out as
+    one unbreakable part the size of its render (``apeSketch.mathrender``) and
+    drawn from it; ``bold`` and ``italic`` do not apply. Without the ``[math]``
+    extra, or for a source that does not render, it is laid out and drawn as
+    its source text.
+    """
 
     text: str
     font_size: float | None = None
     bold: bool | None = None
     italic: bool | None = None
     color: str | None = None
+    math: bool | None = None
 
     def to_dict(self) -> dict[str, object]:
         payload: dict[str, object] = {"text": self.text}
@@ -62,6 +71,8 @@ class TextRun:
             payload["italic"] = self.italic
         if self.color is not None:
             payload["color"] = self.color
+        if self.math:
+            payload["math"] = True
         return payload
 
     @classmethod
@@ -86,12 +97,16 @@ class TextRun:
             raise ValueError("run italic must be a bool")
         if color is not None:
             color = check_run_color(color)
+        math = data.get("math")
+        if math is not None and not isinstance(math, bool):
+            raise ValueError("run math must be a bool")
         return cls(
             text=text,
             font_size=fs,
             bold=bold if isinstance(bold, bool) else None,
             italic=italic if isinstance(italic, bool) else None,
             color=color if isinstance(color, str) else None,
+            math=True if math else None,
         )
 
 
@@ -141,10 +156,20 @@ def blocks_from_plain_content(content: str) -> list[TextBlock]:
     return [TextBlock(kind="p", indent=0, runs=[TextRun(text=line)]) for line in lines]
 
 
+def run_plain(run: TextRun) -> str:
+    """A run as plain text: its text, or ``$source$`` for inline math."""
+    return f"${run.text}$" if run.math else run.text
+
+
+def math_sources(blocks: Sequence[TextBlock]) -> list[str]:
+    """The source of every inline-math run in ``blocks``, in order."""
+    return [run.text for block in blocks for run in block.runs if run.math]
+
+
 def flatten_blocks(blocks: list[TextBlock]) -> str:
     lines: list[str] = []
     for block in blocks:
-        lines.append("".join(run.text for run in block.runs))
+        lines.append("".join(run_plain(run) for run in block.runs))
     return "\n".join(lines)
 
 
@@ -315,7 +340,12 @@ def lines_svg(lines: Sequence[Any], out: SvgOut) -> list[str]:
             if not head.text.strip():
                 continue
             marked = ' data-marker="1"' if head is line.marker else ""
-            baseline = line.top + BASELINE_RATIO * head.font_size
+            baseline = line.top + getattr(line, "rise", 0.0) + BASELINE_RATIO * head.font_size
+            if getattr(head, "math", False):
+                image = math_image_svg(head, baseline, line_no)
+                if image is not None:
+                    body.append(image)
+                    continue
             # One element per word and font stretch, each at its layout x, as the board
             # draws it. Not one per line: resvg kerns (it ignores font-kerning) and falls
             # back for a whole element, so a long element would drift from the layout
@@ -360,8 +390,37 @@ def text_svg(text: TextObject, out: SvgOut) -> None:
     out.parts.append("</g>")
 
 
+def _math_render(run: Any) -> Any:
+    """The render of an inline-math part (``PlacedRun.math``), or ``None`` (then: text)."""
+    from apeSketch import mathrender
+
+    return mathrender.metrics(run.text, run.font_size, color=run.color)
+
+
+def math_image_svg(run: Any, baseline: float, line_no: int) -> str | None:
+    """An inline-math part as an SVG ``<image>`` of its render, its baseline on ``baseline``.
+
+    Vector: the render's SVG as a ``data:`` URI, as pictures are embedded
+    (``kinds.image``), so its glyph ids stay inside it. ``None`` when it does
+    not render here (it is then drawn as its source text).
+    """
+    import base64
+
+    out = _math_render(run)
+    if out is None:
+        return None
+    data = base64.b64encode(out.svg).decode("ascii")
+    return (
+        f'<image data-line="{line_no}" data-math="1" data-asset-id="{out.asset_id}" '
+        f'x="{num(run.x)}" y="{num(baseline - run.math_baseline)}" '
+        f'width="{num(run.width)}" height="{num(run.math_height)}" '
+        f'preserveAspectRatio="none" href="data:image/svg+xml;base64,{data}"/>'
+    )
+
+
 def lines_pdf(lines: Sequence[Any], pdf: Any) -> None:
     """Draw laid-out lines (``textlayout.DrawnLine``) on a reportlab canvas, y down."""
+    from apeSketch import svgpdf
     from apeSketch.textlayout import BASELINE_RATIO, font_segments
 
     for line in lines:
@@ -371,8 +430,14 @@ def lines_pdf(lines: Sequence[Any], pdf: Any) -> None:
         for run in placed:
             if not run.text.strip():
                 continue
+            baseline = line.top + getattr(line, "rise", 0.0) + BASELINE_RATIO * run.font_size
+            if getattr(run, "math", False):
+                out = _math_render(run)
+                if out is not None and svgpdf.draw_svg(
+                    pdf, out.svg, run.x, baseline - run.math_baseline, run.width, run.math_height
+                ):
+                    continue
             pdf.setFillColorRGB(*rgb(run.color))
-            baseline = line.top + BASELINE_RATIO * run.font_size
             x = run.x
             for name, segment in font_segments(run.text, bold=run.bold, italic=run.italic):
                 reg = pdf_font_name(name)

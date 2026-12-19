@@ -24,7 +24,7 @@ from pathlib import Path
 from typing import Any, cast
 from urllib.parse import parse_qs, urlparse
 
-from apeSketch import export
+from apeSketch import export, mathrender
 from apeSketch.assets import is_asset_id
 from apeSketch.claims import ClaimError
 from apeSketch.document import Document
@@ -762,6 +762,21 @@ class SessionHttpHandler(BaseHTTPRequestHandler):
             try:
                 layout = measure_request(self._read_json_object())
                 self._send_json(200, layout.to_dict())
+            except (DocumentError, ValueError) as exc:
+                self._send_json(400, {"error": str(exc)})
+            return
+        if parsed.path == "/api/math/render":
+            # Typst math to metrics + an SVG asset (spec 11). A write: the SVGs
+            # go into the asset store, so it needs a token like the others.
+            try:
+                answer = mathrender.render_request(
+                    self._read_json_object(), self.server.session.assets
+                )
+                self._send_json(200, answer)
+            except json.JSONDecodeError:
+                self._send_json(400, {"error": "invalid JSON"})
+            except mathrender.MathUnavailableError as exc:
+                self._send_json(501, {"error": str(exc), "code": "UNAVAILABLE"})
             except (DocumentError, ValueError) as exc:
                 self._send_json(400, {"error": str(exc)})
             return

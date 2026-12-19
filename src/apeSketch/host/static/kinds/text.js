@@ -7,6 +7,7 @@
 
 import {
   DEFAULT_TEXT_FONT,
+  drawLineRuns,
   ensureTextBlocks,
   prepareTextContext,
   textFontCss,
@@ -15,8 +16,11 @@ import {
 import { boxBounds, boxMove, pointInBox } from "./box.js";
 import { erasable } from "./structure.js";
 
+/** Blocks as plain text (textlayout's flatten_blocks): inline math as `$source$`. */
 export function flattenBlocksPlain(blocks) {
-  return (blocks || []).map((b) => (b.runs || []).map((r) => r.text || "").join("")).join("\n");
+  return (blocks || [])
+    .map((b) => (b.runs || []).map((r) => (r.math ? "$" + (r.text || "") + "$" : r.text || "")).join(""))
+    .join("\n");
 }
 
 function clone(value) {
@@ -99,17 +103,11 @@ function drawText(ctx, text, b) {
         ctx.font = textFontCss(fs * 0.9, false, false);
         ctx.fillStyle = text.color || "#111111";
         ctx.textBaseline = "top";
-        ctx.fillText(marker, x, y);
+        ctx.fillText(marker, x, y + (line.rise || 0));
         x += markerW;
         marker = ""; // only first line of block
       }
-      for (const run of line.runs) {
-        ctx.font = textFontCss(run.font_size, run.bold, run.italic);
-        ctx.fillStyle = run.color;
-        ctx.textBaseline = "top";
-        ctx.fillText(run.text, x, y);
-        x += ctx.measureText(run.text).width;
-      }
+      drawLineRuns(ctx, line.runs, x, y, line.rise, b.mathImage);
       y += line.height;
     }
     y += 2;

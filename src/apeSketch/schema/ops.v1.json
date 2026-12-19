@@ -43,6 +43,8 @@
         "set_lock",
         "group",
         "ungroup",
+        "add_equation",
+        "set_equation_source",
         "add_connector",
         "set_connector_ends",
         "set_connector_style",
@@ -77,6 +79,8 @@
     { "$ref": "#/$defs/set_shape_text" },
     { "$ref": "#/$defs/transform_shape" },
     { "$ref": "#/$defs/erase_shape" },
+    { "$ref": "#/$defs/add_equation" },
+    { "$ref": "#/$defs/set_equation_source" },
     { "$ref": "#/$defs/add_frame" },
     { "$ref": "#/$defs/set_frame" },
     { "$ref": "#/$defs/erase_frame" },
@@ -150,8 +154,18 @@
         "font_size": { "$ref": "#/$defs/positive" },
         "bold": { "type": "boolean" },
         "italic": { "type": "boolean" },
-        "color": { "$ref": "#/$defs/color" }
+        "color": { "$ref": "#/$defs/color" },
+        "math": {
+          "type": "boolean",
+          "description": "Inline math (spec 11): text is a Typst math source (what goes between the dollars of $...$), laid out as one unbreakable part the size of its render. Refused as UNAVAILABLE without the [math] extra; a source that is not math only (#, a bare $, std, comments) or does not compile is refused with the reason."
+        }
       }
+    },
+    "math_source": {
+      "description": "Typst math, without the dollars: no code (#), no bare $ (write \\$), no std, no comments or backticks; at most 2000 characters. Escape with a backslash; strings (\"...\") are text.",
+      "type": "string",
+      "minLength": 1,
+      "maxLength": 2000
     },
     "text_block": {
       "description": "Paragraph or list item. Ops keep blocks as sent, so unknown keys are tolerated here (the stored text object is strict).",
@@ -980,6 +994,54 @@
       "required": ["op", "ids"],
       "additionalProperties": false,
       "examples": [{ "op": "ungroup", "ids": ["g-legend"], "page_id": "p0" }]
+    },
+    "add_equation": {
+      "description": "Place a display equation (Typst math rendered by the host) on top of the z-order. width and height (together) default to the render's size at font_size. Refused as UNAVAILABLE without the [math] extra; a source Typst cannot compile is refused with the compiler's message.",
+      "type": "object",
+      "properties": {
+        "op": { "const": "add_equation" },
+        "equation_id": { "$ref": "#/$defs/object_id" },
+        "source": { "$ref": "#/$defs/math_source" },
+        "x": { "type": "number", "default": 0 },
+        "y": { "type": "number", "default": 0 },
+        "font_size": { "type": "number", "minimum": 1, "maximum": 400, "default": 28 },
+        "color": { "$ref": "#/$defs/color" },
+        "width": { "$ref": "#/$defs/positive" },
+        "height": { "$ref": "#/$defs/positive" },
+        "author": { "$ref": "#/$defs/author" },
+        "layer": { "$ref": "#/$defs/layer" },
+        "page_id": { "$ref": "#/$defs/page_id" }
+      },
+      "required": ["op", "equation_id", "source"],
+      "dependentRequired": { "width": ["height"], "height": ["width"] },
+      "additionalProperties": false,
+      "examples": [
+        { "op": "add_equation", "equation_id": "eq-flex", "source": "M_u <= phi M_n", "x": 120, "y": 80, "font_size": 28, "page_id": "p0" },
+        { "op": "add_equation", "equation_id": "eq-k", "source": "K = mat(k, -k; -k, k)", "x": 40, "y": 300, "font_size": 24, "color": "#1a4f8a", "width": 180, "height": 70, "author": "agent:mcp#1", "layer": "equations", "page_id": "p0" }
+      ]
+    },
+    "set_equation_source": {
+      "description": "Change an equation's source, font size, colour, place or box; absent fields stay. A new source or font_size without width/height sets the box to the new render's size; width and height (together) scale it. Refused on a locked equation, and as UNAVAILABLE without the [math] extra.",
+      "type": "object",
+      "properties": {
+        "op": { "const": "set_equation_source" },
+        "equation_id": { "$ref": "#/$defs/object_id" },
+        "source": { "$ref": "#/$defs/math_source" },
+        "font_size": { "type": "number", "minimum": 1, "maximum": 400 },
+        "color": { "$ref": "#/$defs/color" },
+        "x": { "type": "number" },
+        "y": { "type": "number" },
+        "width": { "$ref": "#/$defs/positive" },
+        "height": { "$ref": "#/$defs/positive" },
+        "page_id": { "$ref": "#/$defs/page_id" }
+      },
+      "required": ["op", "equation_id"],
+      "dependentRequired": { "width": ["height"], "height": ["width"] },
+      "additionalProperties": false,
+      "examples": [
+        { "op": "set_equation_source", "equation_id": "eq-flex", "source": "V_u <= phi V_n", "page_id": "p0" },
+        { "op": "set_equation_source", "equation_id": "eq-flex", "x": 100, "y": 60, "width": 280, "height": 52, "page_id": "p0" }
+      ]
     },
     "add_connector": {
       "description": "Place a connector on top of the z-order: a line between start and end, each bound to an object (it follows the object's box) or free. route straight or elbow; heads none, arrow, triangle, dot or bar; dash as strokes. An optional label (label, or rich label_blocks that win over it) wraps at label_width and sits centred on the route's midpoint on a knock-out of the page background. The routed points and the label box are in the snapshot layout, never stored.",

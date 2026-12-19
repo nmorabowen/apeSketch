@@ -27,7 +27,13 @@ from typing import Any, cast
 from apeSketch.assets import AssetStore
 from apeSketch.claims import ClaimStore
 from apeSketch.document import Document, DocumentSnapshot
-from apeSketch.errors import BatchError, DocumentError, IdempotencyConflict, StaleError
+from apeSketch.errors import (
+    BatchError,
+    DocumentError,
+    IdempotencyConflict,
+    RenderUnavailableError,
+    StaleError,
+)
 from apeSketch.ops import Op, op_from_dict, op_to_dict
 from apeSketch.textlayout import pages_layout
 
@@ -55,6 +61,8 @@ def error_response(exc: DocumentError) -> tuple[int, dict[str, Any]]:
       used for another batch.
     - ``400 {"error": <message>}``, with ``index`` when one op of a batch is at
       fault and ``foreign`` when the batch needs ``allow_foreign``.
+    - ``501 {"error", "code": "UNAVAILABLE", "index"?}``: the op needs an extra
+      this host lacks (inline math or an equation without ``[math]``).
     """
     if isinstance(exc, StaleError):
         return 409, {
@@ -76,6 +84,12 @@ def error_response(exc: DocumentError) -> tuple[int, dict[str, Any]]:
             body["index"] = exc.index
         if exc.foreign:
             body["foreign"] = list(exc.foreign)
+    if isinstance(exc, RenderUnavailableError) or isinstance(
+        exc.__cause__, RenderUnavailableError
+    ):
+        # A renderer extra is missing (math without [math]): not the caller's fault.
+        body["code"] = "UNAVAILABLE"
+        return 501, body
     return 400, body
 
 

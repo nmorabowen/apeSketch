@@ -18,6 +18,7 @@ from apeSketch.ops.connector import (
     SetConnectorEnds,
     SetConnectorStyle,
 )
+from apeSketch.ops.equation import AddEquation, SetEquationSource
 from apeSketch.ops.frame import AddFrame, EraseFrame, SetFrame
 from apeSketch.ops.image import (
     AddImage,
@@ -93,6 +94,8 @@ Op = (
     | SetShapeText
     | TransformShape
     | EraseShape
+    | AddEquation
+    | SetEquationSource
     | AddConnector
     | SetConnectorEnds
     | SetConnectorStyle
@@ -100,6 +103,8 @@ Op = (
 )
 
 __all__ = [
+    "AddEquation",
+    "SetEquationSource",
     "OP_NAMES",
     "SCHEMA_ID",
     "SCHEMA_V0",

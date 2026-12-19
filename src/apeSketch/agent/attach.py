@@ -107,7 +107,8 @@ def http_error(status: int, body: dict[str, Any] | None, what: str) -> ToolError
     if status in (401, 403):
         return ToolError("REFUSED", f"{what}: the host refused ({status}): {message}")
     if status == 501:
-        return ToolError("UNAVAILABLE", f"{what}: {message}")
+        extra: dict[str, Any] = {"index": data["index"]} if "index" in data else {}
+        return ToolError("UNAVAILABLE", f"{what}: {message}", **extra)
     detail: dict[str, Any] = {}
     if "index" in data:
         detail["index"] = data["index"]

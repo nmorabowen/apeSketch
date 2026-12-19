@@ -8,6 +8,15 @@
  *
  * Pure functions over a 2D context: no board state, no DOM besides the probe
  * canvas `measureContentHeight` creates when it is given none.
+ *
+ * Inline math (a run with `math: true`, spec item 11): the run's text is a
+ * Typst math source, one part that never breaks, as wide as the host's render.
+ * The board fills the math table (`setMathInfo`) from `POST /api/math/render`;
+ * a source not in it yet asks the requester (`setMathRequester`) and is laid
+ * out, and drawn, as its source text until the answer comes (as is one the host
+ * cannot render). A line holding math rises by `rise` (how far its tallest math
+ * reaches above the text top) and is `rise + max(1.25 x font size, deepest
+ * math bottom)` tall, exactly as textlayout.py computes it.
  */
 
 export const FONT_STACK = '"Archivo Narrow", "DejaVu Sans"';
@@ -17,6 +26,55 @@ export const MIN_TEXT_SIZE = 40;
 export const LINE_HEIGHT = 1.25;
 export const INDENT_PX = 18;
 export const MARKER_PX = 18;
+/**
+ * Baseline below a part's top, in font sizes, with textBaseline "top"
+ * (textlayout.py BASELINE_RATIO: Archivo Narrow's typo ascender share).
+ */
+export const BASELINE_RATIO = 1035 / 1347;
+
+// ---------------------------------------------------------------- inline math
+
+/** key -> {asset_id, width, height, baseline} | {error}: the host's renders. */
+const MATH = new Map();
+let mathGen = 0;
+let mathRequester = null;
+
+/** The key a render is filed under (mathrender.math_key on the host). */
+export function mathKey(source, fontSize, color, display = false) {
+  return `${display ? "display" : "inline"}|${Number(fontSize)}|${color || ""}|${source}`;
+}
+
+/** The host's answer for `key`: metrics, `{error}`, or undefined (not asked yet). */
+export function mathInfo(key) {
+  return MATH.get(key);
+}
+
+/** File the host's answer for `key`; layouts cached against `mathGeneration()` go stale. */
+export function setMathInfo(key, info) {
+  MATH.set(key, info);
+  mathGen += 1;
+}
+
+/** Bumps whenever the math table changes: part of every cached layout's key. */
+export function mathGeneration() {
+  return mathGen;
+}
+
+/** `fn({key, source, font_size, color, display})` is called for each source not in the table. */
+export function setMathRequester(fn) {
+  mathRequester = fn;
+}
+
+/** The render's metrics for a source, or null (unknown yet, or it does not render). */
+export function lookupMath(source, fontSize, color, display = false) {
+  const key = mathKey(source, fontSize, color, display);
+  const info = MATH.get(key);
+  if (info === undefined) {
+    if (mathRequester) mathRequester({ key, source, font_size: fontSize, color, display });
+    return null;
+  }
+  return info && !info.error ? info : null;
+}
 
 /** The eight font faces `board.html` declares, as `document.fonts.load` specs. */
 const FACE_SPECS = [];
@@ -67,6 +125,7 @@ export function resolveRunStyle(run, text) {
     bold: run.bold != null ? !!run.bold : !!text.bold,
     italic: run.italic != null ? !!run.italic : !!text.italic,
     color: run.color != null ? run.color : text.color || "#111111",
+    math: !!run.math,
   };
 }
 
@@ -80,31 +139,72 @@ export function blockMaxWidth(block, boxWidth) {
   return Math.max(8, boxWidth - 8 - indentPx - blockMarkerWidth(block));
 }
 
-/** Wrap a block's runs into visual lines of {runs, width, height}. */
+/**
+ * Wrap a block's runs into visual lines of {runs, width, height, rise}. Each
+ * run carries its `width`; an inline-math run that renders carries `math`
+ * (the host's metrics) and is drawn from them (`drawLineRuns`).
+ */
 export function wrapBlockRuns(targetCtx, block, text, maxWidth) {
   const lines = [];
   let lineRuns = [];
   let lineWidth = 0;
   let lineHeight = text.font_size || DEFAULT_TEXT_FONT;
+  let rise = 0;
+  let below = 0;
 
   function pushLine() {
+    const height = rise + Math.max(lineHeight * LINE_HEIGHT, below);
     if (!lineRuns.length) {
       lines.push({
-        runs: [{ text: "", font_size: lineHeight, bold: false, italic: false, color: text.color }],
+        runs: [{ text: "", font_size: lineHeight, bold: false, italic: false, color: text.color, width: 0 }],
         width: 0,
-        height: lineHeight * LINE_HEIGHT,
+        height,
+        rise,
       });
     } else {
-      lines.push({ runs: lineRuns, width: lineWidth, height: lineHeight * LINE_HEIGHT });
+      lines.push({ runs: lineRuns, width: lineWidth, height, rise });
     }
     lineRuns = [];
     lineWidth = 0;
     lineHeight = text.font_size || DEFAULT_TEXT_FONT;
+    rise = 0;
+    below = 0;
   }
 
   const allRuns = block.runs && block.runs.length ? block.runs : [{ text: "" }];
   for (const raw of allRuns) {
     const style = resolveRunStyle(raw, text);
+    if (style.math) {
+      // One unbreakable part: the render, or (none) the source as text.
+      const part = style.text;
+      if (!part) continue;
+      const info = lookupMath(part, style.font_size, style.color);
+      let partW;
+      if (info) {
+        partW = info.width;
+      } else {
+        targetCtx.font = textFontCss(style.font_size, false, false);
+        partW = targetCtx.measureText(part).width;
+      }
+      if (lineRuns.length && lineWidth + partW > maxWidth) pushLine();
+      if (info) {
+        const textBase = BASELINE_RATIO * style.font_size;
+        rise = Math.max(rise, info.baseline - textBase);
+        below = Math.max(below, textBase + (info.height - info.baseline));
+      }
+      lineRuns.push({
+        text: part,
+        font_size: style.font_size,
+        bold: false,
+        italic: false,
+        color: style.color,
+        width: partW,
+        math: info || null,
+      });
+      lineWidth += partW;
+      lineHeight = Math.max(lineHeight, style.font_size);
+      continue;
+    }
     const parts = style.text.split(/(\s+)/);
     for (const part of parts) {
       if (!part) continue;
@@ -119,6 +219,7 @@ export function wrapBlockRuns(targetCtx, block, text, maxWidth) {
         bold: style.bold,
         italic: style.italic,
         color: style.color,
+        width: partW,
       });
       lineWidth += partW;
       lineHeight = Math.max(lineHeight, style.font_size);
@@ -126,6 +227,32 @@ export function wrapBlockRuns(targetCtx, block, text, maxWidth) {
   }
   pushLine();
   return lines;
+}
+
+/**
+ * Paint one wrapped line's runs from `x`, the line's top at `top` (textBaseline
+ * "top" is set here). Text parts and math parts sit `rise` lower; a math part's
+ * baseline is where a text part of its size has its own. `mathImage(assetId)`
+ * returns a loaded <img> or null (then nothing is drawn for it yet).
+ */
+export function drawLineRuns(ctx, runs, x, top, rise, mathImage) {
+  ctx.textBaseline = "top";
+  const y = top + (rise || 0);
+  for (const run of runs) {
+    if (run.math) {
+      const img = mathImage ? mathImage(run.math.asset_id) : null;
+      if (img) {
+        const mathTop = y + BASELINE_RATIO * run.font_size - run.math.baseline;
+        ctx.drawImage(img, x, mathTop, run.math.width, run.math.height);
+      }
+      x += run.width;
+      continue;
+    }
+    ctx.font = textFontCss(run.font_size, run.bold, run.italic);
+    ctx.fillStyle = run.color;
+    ctx.fillText(run.text, x, y);
+    x += run.width != null ? run.width : ctx.measureText(run.text).width;
+  }
 }
 
 let probeCtx = null;

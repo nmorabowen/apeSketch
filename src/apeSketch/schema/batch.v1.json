@@ -152,6 +152,13 @@
             "group_id": { "const": "" }
           },
           "required": ["group_id"]
+        },
+        {
+          "properties": {
+            "op": { "const": "add_equation" },
+            "equation_id": { "const": "" }
+          },
+          "required": ["equation_id"]
         }
       ]
     },
@@ -207,7 +214,7 @@
       "additionalProperties": false
     },
     "refusal": {
-      "description": "400: the batch was refused and nothing was applied. index is the position of the failing op, absent when the batch as a whole is at fault. foreign lists other actors' objects an agent touched without naming them in allow_foreign.",
+      "description": "400: the batch was refused and nothing was applied. index is the position of the failing op, absent when the batch as a whole is at fault. foreign lists other actors' objects an agent touched without naming them in allow_foreign. 501 has the same body with code UNAVAILABLE: an op needs an extra this host lacks (math without [math]).",
       "type": "object",
       "properties": {
         "error": {
@@ -215,7 +222,8 @@
           "not": { "enum": ["stale", "idempotency_conflict"] }
         },
         "index": { "type": "integer", "minimum": 0 },
-        "foreign": { "type": "array", "items": { "type": "string" }, "minItems": 1 }
+        "foreign": { "type": "array", "items": { "type": "string" }, "minItems": 1 },
+        "code": { "const": "UNAVAILABLE" }
       },
       "required": ["error"],
       "additionalProperties": false,

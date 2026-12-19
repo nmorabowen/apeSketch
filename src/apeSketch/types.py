@@ -42,6 +42,7 @@ from apeSketch.kinds import (
     spec_of,
 )
 from apeSketch.kinds.connector import ConnectorEnd, ConnectorObject
+from apeSketch.kinds.equation import EquationObject
 from apeSketch.kinds.frame import FrameObject
 from apeSketch.kinds.image import ImageObject
 from apeSketch.kinds.shape import ShapeObject
@@ -59,6 +60,7 @@ __all__ = [
     "OBJECT_KINDS",
     "ConnectorEnd",
     "ConnectorObject",
+    "EquationObject",
     "ImageObject",
     "InkPoint",
     "ObjectKind",
@@ -195,6 +197,10 @@ class Page:
     @property
     def frames(self) -> dict[str, FrameObject]:
         return self.of_kind(FrameObject)
+
+    @property
+    def equations(self) -> dict[str, EquationObject]:
+        return self.of_kind(EquationObject)
 
     @property
     def connectors(self) -> dict[str, ConnectorObject]:

@@ -44,6 +44,7 @@
  */
 
 import connector from "./connector.js";
+import equation from "./equation.js";
 import frame from "./frame.js";
 import image from "./image.js";
 import shape from "./shape.js";
@@ -52,7 +53,7 @@ import structure, * as Structure from "./structure.js";
 import text from "./text.js";
 
 /** Every kind, in the order of the Python registry (and of saved page maps). */
-export const KINDS = Object.freeze([stroke, image, text, shape, frame, connector]);
+export const KINDS = Object.freeze([stroke, image, text, shape, frame, equation, connector]);
 
 export const KIND_BY_NAME = new Map();
 /** op name -> (page, op, b) => void: the board's mirror of each kind's ops. */

@@ -6,6 +6,15 @@ import {
   measureContentHeight,
   textFontCss,
 } from "./textwrap.js";
+import {
+  blocksForEditor,
+  blocksFromEditor,
+  createMathClient,
+  demoteFailedMath,
+  mathRunsOf,
+} from "./mathclient.js";
+import { createEquationEditor } from "./equationeditor.js";
+import { equationMath } from "./kinds/equation.js";
 import { pointInBox as pointInImage, setBox } from "./kinds/box.js";
 import Kinds from "./kinds/index.js";
 import { dashArray, drawHeads, endDirection, headParts, isDecorated, styleExtras } from "./kinds/linestyle.js";
@@ -47,6 +56,7 @@ import { midpoint as routeMidpoint } from "./kinds/routing.js";
   const btnRule = document.getElementById("btn-rule");
   const btnText = document.getElementById("btn-text");
   const btnShape = document.getElementById("btn-shape");
+  const btnEquation = document.getElementById("btn-equation");
   const dockShape = document.getElementById("dock-shape");
   const btnConnector = document.getElementById("btn-connector");
   const dockConnector = document.getElementById("dock-connector");
@@ -590,6 +600,8 @@ import { midpoint as routeMidpoint } from "./kinds/routing.js";
     if (btnText) btnText.classList.toggle("active", tool === "text");
     if (btnShape) btnShape.classList.toggle("active", tool === "shape");
     if (btnConnector) btnConnector.classList.toggle("active", tool === "connector");
+    if (btnEquation) btnEquation.classList.toggle("active", tool === "equation");
+    if (equationEditor && equationEditor.isOpen) equationEditor.close();
     if (tool === "select") setSelectDockOpen(true);
     else setSelectDockOpen(false);
     if (tool === "text") setTextDockOpen(true);
@@ -1930,6 +1942,88 @@ import { midpoint as routeMidpoint } from "./kinds/routing.js";
     return img;
   }
 
+  /** A math render's <img> once it has loaded, else null (and its download starts). */
+  function mathImage(assetId) {
+    const img = ensureImageAsset(assetId);
+    return img && img.complete && img.naturalWidth ? img : null;
+  }
+
+  // Math is rendered by the host (spec 11): renders the layout and the kinds
+  // need are asked for in batches; their answers repaint the page.
+  const math = createMathClient({
+    authHeaders: (extra) => authHeaders(extra),
+    onChange: () => scheduleRedraw(),
+  });
+  const equationPanel = document.getElementById("equation-editor");
+  const equationEditor = equationPanel
+    ? createEquationEditor({ panel: equationPanel, math, assetUrl: (id) => assetUrl(id) })
+    : null;
+
+  /** Open the equation editor on a new equation at (worldX, worldY). */
+  function placeEquationAt(worldX, worldY) {
+    if (!equationEditor) return;
+    const at = worldToScreen(worldX, worldY);
+    const color = inkColor || "#111111";
+    equationEditor.open({
+      sx: at.sx,
+      sy: at.sy,
+      font_size: textFontSize || DEFAULT_TEXT_FONT,
+      color,
+      onCommit({ source, font_size, info }) {
+        const equationId = `eq-${Date.now().toString(36)}-${Math.random().toString(36).slice(2, 6)}`;
+        sendOp({
+          op: "add_equation",
+          equation_id: equationId,
+          source,
+          x: worldX,
+          y: worldY,
+          font_size,
+          color,
+          width: info.width,
+          height: info.height,
+          author,
+          page_id: "p0",
+        });
+        setTool("select");
+        setSelection([Sel.refKey("equation", equationId)]);
+        scheduleOverlay();
+      },
+    });
+  }
+
+  /** Open the equation editor on equation `id`; a new source keeps its scale. */
+  function editEquation(id) {
+    const eq = getObject("equation", id);
+    if (!eq || !equationEditor) return;
+    if (eq.locked) {
+      setStatus("equation locked");
+      return;
+    }
+    const at = worldToScreen(eq.x, eq.y + eq.height + 6 / view.scale);
+    const before = equationMath(eq);
+    const scale = before ? eq.width / before.width : 1;
+    equationEditor.open({
+      sx: at.sx,
+      sy: at.sy,
+      source: eq.source,
+      font_size: eq.font_size,
+      color: eq.color,
+      onCommit({ source, font_size, info }) {
+        const now = getObject("equation", id);
+        if (!now || (source === now.source && font_size === now.font_size)) return;
+        sendOp({
+          op: "set_equation_source",
+          equation_id: id,
+          source,
+          font_size,
+          width: info.width * scale,
+          height: info.height * scale,
+          page_id: "p0",
+        });
+      },
+    });
+  }
+
   // Text waits for its fonts: no frame is painted in a fallback font.
   let textFontsReady = false;
   loadTextFonts().then(() => {
@@ -2690,12 +2784,12 @@ import { midpoint as routeMidpoint } from "./kinds/routing.js";
     editingKind = kind;
     editingTextId = textId;
     const blocks = ensureTextBlocks(text);
-    editingTextBaseline = JSON.stringify(blocks);
+    editingTextBaseline = canonicalJson(blocks);
     loadTextStyleFromObject(text);
     const topLeft = worldToScreen(text.x, text.y);
     textEditor.removeAttribute("hidden");
     textEditor.hidden = false;
-    textEditor.replaceChildren(blocksToFragment(document, blocks, text));
+    textEditor.replaceChildren(blocksToFragment(document, blocksForEditor(blocks), text));
     textEditor.style.left = `${Math.max(8, topLeft.sx)}px`;
     textEditor.style.top = `${Math.max(8, topLeft.sy)}px`;
     textEditor.style.width = `${Math.max(80, text.width * view.scale)}px`;
@@ -2748,9 +2842,33 @@ import { midpoint as routeMidpoint } from "./kinds/routing.js";
     const kind = editingKind;
     const text =
       kind === "shape" || kind === "connector" ? getObject(kind, textId) : getText(textId);
-    const blocks = htmlToBlocks(textEditor, text || {});
-    const content = flattenBlocksPlain(blocks);
+    const edited = blocksFromEditor(htmlToBlocks(textEditor, text || {}));
     const baseline = editingTextBaseline;
+    const view =
+      kind === "shape" ? shapeTextView(text) : kind === "connector" ? connectorTextView(text) : text;
+    const needs = text ? mathRunsOf(edited, view) : [];
+    if (!needs.length) {
+      finishTextCommit(textId, kind, text, edited, baseline);
+      return;
+    }
+    // Inline math: its renders size the layout, so they come before the ops.
+    closeTextEditorDom(kind);
+    math.ensure(needs).then((infos) => {
+      const failed = new Set();
+      const reasons = [];
+      infos.forEach((info, i) => {
+        if (!info || info.error) {
+          failed.add(needs[i].run);
+          reasons.push((info && info.error) || "no render");
+        }
+      });
+      if (reasons.length) setStatus(`math kept as text: ${reasons[0]}`);
+      finishTextCommit(textId, kind, text, demoteFailedMath(edited, failed), baseline, true);
+    });
+  }
+
+  /** Hide and empty the editor (the commit may finish later). */
+  function closeTextEditorDom(kind) {
     editingTextId = null;
     editingKind = "text";
     editingTextBaseline = "";
@@ -2759,9 +2877,18 @@ import { midpoint as routeMidpoint } from "./kinds/routing.js";
     textEditor.innerHTML = "";
     textEditor.style.textAlign = "";
     textEditor.style.paddingTop = "";
+    if ((kind === "shape" || kind === "connector") && tool === "select") setSelectDockOpen(true);
+  }
+
+  function finishTextCommit(textId, kind, text, blocks, baseline, closed = false) {
+    const content = flattenBlocksPlain(blocks);
+    if (closed) {
+      // The object may have changed or gone while the renders came.
+      text = kind === "shape" || kind === "connector" ? getObject(kind, textId) : getText(textId);
+    }
+    if (!closed) closeTextEditorDom(kind);
     if (kind === "connector") {
-      if (tool === "select") setSelectDockOpen(true);
-      if (text && JSON.stringify(blocks) !== baseline) {
+      if (text && canonicalJson(blocks) !== baseline) {
         sendOp({ op: "set_connector_style", connector_id: textId, label: content, label_blocks: blocks, page_id: "p0" });
       } else {
         scheduleRedraw();
@@ -2769,9 +2896,8 @@ import { midpoint as routeMidpoint } from "./kinds/routing.js";
       return;
     }
     if (kind === "shape") {
-      if (tool === "select") setSelectDockOpen(true);
       // The host (and this board's mirror) grow the shape to fit; only the text is sent.
-      if (text && JSON.stringify(blocks) !== baseline) {
+      if (text && canonicalJson(blocks) !== baseline) {
         sendOp({ op: "set_shape_text", shape_id: textId, content, blocks, page_id: "p0" });
       } else {
         scheduleRedraw();
@@ -2794,7 +2920,7 @@ import { midpoint as routeMidpoint } from "./kinds/routing.js";
         page_id: "p0",
       });
     }
-    const serialized = JSON.stringify(blocks);
+    const serialized = canonicalJson(blocks);
     if (serialized !== baseline) {
       sendOp({
         op: "set_text_content",
@@ -2806,6 +2932,15 @@ import { midpoint as routeMidpoint } from "./kinds/routing.js";
     } else {
       scheduleRedraw();
     }
+  }
+
+  /** JSON with sorted keys: an edit that only reorders a run's keys is no edit. */
+  function canonicalJson(value) {
+    return JSON.stringify(value, (key, v) =>
+      v && typeof v === "object" && !Array.isArray(v)
+        ? Object.fromEntries(Object.keys(v).sort().map((k) => [k, v[k]]))
+        : v
+    );
   }
 
   function applyTextBoxLocal(textId, box) {
@@ -5232,6 +5367,8 @@ import { midpoint as routeMidpoint } from "./kinds/routing.js";
     touchZ,
     pageObjectOf,
     ensureImageAsset: (assetId) => ensureImageAsset(assetId),
+    /** A math render's loaded <img>, or null (textwrap.drawLineRuns, kinds/equation.js). */
+    mathImage: (assetId) => mathImage(assetId),
     /** An object left the page: drop it from the selection and the editor. */
     objectErased(kindName, id) {
       if (selectedImageId === id) setSelectedImage(null);
@@ -5998,6 +6135,16 @@ import { midpoint as routeMidpoint } from "./kinds/routing.js";
       return;
     }
 
+    // Equation tool: a click opens the equation editor there (on an equation: edits it).
+    if (tool === "equation") {
+      const hit = pickTopObjectAt(p.x, p.y);
+      const ref = hit ? Sel.parseRef(hit) : null;
+      if (ref && ref.kind === "equation") editEquation(ref.id);
+      else placeEquationAt(p.x, p.y);
+      ev.preventDefault();
+      return;
+    }
+
     // Shape tool: drag to size a new shape (a click makes a default one).
     if (tool === "shape") {
       try {
@@ -6045,6 +6192,16 @@ import { midpoint as routeMidpoint } from "./kinds/routing.js";
         now - prev.t < DOUBLE_TAP_MS &&
         Math.hypot(p.x - prev.x, p.y - prev.y) < 10 / view.scale
       ) {
+        const top = pickTopObjectAt(p.x, p.y);
+        const topRef = top ? Sel.parseRef(top) : null;
+        if (topRef && topRef.kind === "equation") {
+          lastSelectPress = null;
+          if (selectDrag) selectDrag = null;
+          setSelection([top]);
+          editEquation(topRef.id);
+          ev.preventDefault();
+          return;
+        }
         const hit = pickShapeToEditAt(p.x, p.y);
         const ref = hit ? Sel.parseRef(hit) : null;
         if (ref) {
@@ -6817,6 +6974,10 @@ import { midpoint as routeMidpoint } from "./kinds/routing.js";
       setTool("connector");
       ev.preventDefault();
     }
+    if (key === "m") {
+      setTool("equation");
+      ev.preventDefault();
+    }
     if (key === "p") {
       Perf.setHud(!Perf.hud);
       ev.preventDefault();
@@ -7100,6 +7261,7 @@ import { midpoint as routeMidpoint } from "./kinds/routing.js";
   }
   if (btnShape) btnShape.onclick = () => setTool("shape");
   if (btnConnector) btnConnector.onclick = () => setTool("connector");
+  if (btnEquation) btnEquation.onclick = () => setTool("equation");
   if (textSizeInput) {
     textSizeInput.oninput = () => {
       const next = Math.max(12, Math.min(96, Number(textSizeInput.value) || DEFAULT_TEXT_FONT));

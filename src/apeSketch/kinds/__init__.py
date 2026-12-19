@@ -23,10 +23,11 @@ from apeSketch.kinds._base import (
 
 # The registration line: importing a kind module registers it. The order is
 # the order of the per-kind maps in a saved page.
-from apeSketch.kinds import stroke, image, text, shape, frame, connector  # noqa: E402, I001  # isort: skip
+from apeSketch.kinds import stroke, image, text, shape, frame, equation, connector  # noqa: E402, I001  # isort: skip
 
 __all__ = [
     "BBox",
+    "equation",
     "KindSpec",
     "ObjectKind",
     "PageObject",
