@@ -28,6 +28,8 @@ classifiers = [
 dependencies = [
     "websockets>=12",
     "segno>=1.6",
+    # Font metrics for text layout (textlayout.py, ADR 0016 §4). MIT.
+    "fonttools>=4.40",
 ]
 
 [project.optional-dependencies]
@@ -36,6 +38,26 @@ dev = [
     "ruff>=0.5",
     "pytest>=8",
     "pytest-cov>=5",
+    # Validates the shipped v1 JSON Schemas in tests (MIT). Not a runtime dependency.
+    "jsonschema>=4.18",
+    # PNG/PDF render and the tests that exercise it (see [render]).
+    "resvg-py>=0.2",
+    "reportlab>=4.0",
+    # The MCP server's tests (tests/agent/test_server.py skips without it).
+    "mcp>=2.0,<3",
+]
+# The MCP door, `python -m apeSketch.agent` (ADR 0016 §5, spec 0.7). MIT. Only
+# `apeSketch.agent.server` imports it. 2.x: its low-level server API (handlers passed
+# to the constructor, snake_case types) is not 1.x's, and 2.0.0 is what the shared
+# venv runs; apeSection's `<2` pin is for its Starlette TestClient, not a need here.
+mcp = [
+    "mcp>=2.0,<3",
+]
+# PNG and PDF export (spec 0.4): resvg-py rasterises the SVG (MIT; resvg is MIT/Apache-2.0),
+# reportlab draws the vector PDF (BSD). Both ship Windows wheels; no system libraries.
+render = [
+    "resvg-py>=0.2",
+    "reportlab>=4.0",
 ]
 # Kept as an alias: host extras are now the default install.
 host = [
@@ -59,6 +81,8 @@ where = ["src"]
 
 [tool.setuptools.package-data]
 "apeSketch" = ["py.typed"]
+"apeSketch.schema" = ["*.json"]
+"apeSketch.agent" = ["SKILL.md"]
 "apeSketch.host" = ["static/*", "static/fonts/*"]
 
 [tool.pytest.ini_options]

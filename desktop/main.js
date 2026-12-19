@@ -4,7 +4,7 @@
 const { app, BrowserWindow, Menu, dialog, ipcMain, screen, shell } = require("electron");
 const fs = require("node:fs");
 const path = require("node:path");
-const { checkDocument, fileKey, startHost, stopHost } = require("./host");
+const { checkDocument, fileKey, setPairing, startHost, stopHost } = require("./host");
 
 const ICON = path.join(__dirname, "resources", "icon.png");
 const DEV_SRC = app.isPackaged ? null : path.resolve(__dirname, "..", "src");
@@ -17,7 +17,7 @@ if (process.env.APESKETCH_USER_DATA) {
   app.setPath("userData", path.resolve(process.env.APESKETCH_USER_DATA));
 }
 
-/** fileKey -> { win, child, file, port } */
+/** fileKey -> { win, child, file, port, root, pairWin } */
 const boards = new Map();
 /** fileKey -> Promise, so a double-click opens one window, not two. */
 const opening = new Map();
@@ -102,7 +102,7 @@ async function openNewBoard(abs, key) {
     return;
   }
   const win = createBoardWindow(abs, host.port);
-  const board = { win, child: host.child, file: abs, port: host.port };
+  const board = { win, child: host.child, file: abs, port: host.port, root: host.root, pairWin: null };
   boards.set(key, board);
   host.child.on("exit", (code) => {
     if (!quitting && boards.get(key) === board && !win.isDestroyed()) {
@@ -163,7 +163,7 @@ function createBoardWindow(file, port) {
 
 function focusedBoard() {
   const win = BrowserWindow.getFocusedWindow();
-  for (const board of boards.values()) if (board.win === win) return board;
+  for (const board of boards.values()) if (board.win === win || board.pairWin === win) return board;
   return null;
 }
 
@@ -207,9 +207,26 @@ async function showNewDialog() {
   await openFile(file);
 }
 
-function openPairWindow() {
+/**
+ * File → Pair a Tablet: turn pairing on for this window's host (it listens on
+ * loopback only until then; ADR 0016 decision 6), then show its QR code.
+ * Pairing stays on when the pair window closes, so the tablet stays joined;
+ * File → Stop Pairing (or the page's Stop pairing button) ends it.
+ */
+async function openPairWindow() {
   const board = focusedBoard();
   if (!board) return;
+  try {
+    await setPairing(board, true);
+  } catch (err) {
+    dialog.showErrorBox("apeSketch cannot pair", `${err.message}`);
+    return;
+  }
+  if (board.pairWin && !board.pairWin.isDestroyed()) {
+    board.pairWin.reload();
+    board.pairWin.focus();
+    return;
+  }
   // The pair page is about 840 px tall; give it that much content height so the
   // QR and the buttons show without scrolling, but stay within the work area.
   const workArea = screen.getDisplayMatching(board.win.getBounds()).workArea;
@@ -225,7 +242,24 @@ function openPairWindow() {
     webPreferences: { contextIsolation: true, sandbox: true },
   });
   pair.on("page-title-updated", (ev) => ev.preventDefault());
+  pair.on("closed", () => {
+    if (board.pairWin === pair) board.pairWin = null;
+  });
+  board.pairWin = pair;
   pair.loadURL(`http://127.0.0.1:${board.port}/pair`);
+}
+
+async function stopPairing() {
+  const board = focusedBoard();
+  if (!board) return;
+  try {
+    await setPairing(board, false);
+  } catch (err) {
+    dialog.showErrorBox("apeSketch cannot stop pairing", `${err.message}`);
+    return;
+  }
+  // Not a reload: the pair page turns pairing on when it opens.
+  if (board.pairWin && !board.pairWin.isDestroyed()) board.pairWin.close();
 }
 
 // ---------------------------------------------------------------- start window
@@ -292,6 +326,7 @@ function buildMenu() {
         },
         { type: "separator" },
         { label: "Pair a Tablet…", enabled: true, click: () => openPairWindow() },
+        { label: "Stop Pairing", enabled: true, click: () => stopPairing() },
         {
           label: IS_MAC ? "Reveal in Finder" : "Show in Folder",
           click: () => {

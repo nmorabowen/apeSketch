@@ -1,20 +1,36 @@
-"""Ink Document. Mutate only through Ops; JSON replays the log.
+"""Ink Document. Mutate only through Ops.
+
+A saved v1 file is the page state plus a compact revision log (the newest
+``history_save_limit`` journal records, ADR 0016 §7), not the ops: loading
+restores pages and the journal. A v1 file of the 0.1/0.2 era that still
+carries ``ops`` loads (the ops are ignored) and its next save drops them. v0
+JSON is replayed (or its pages read) and restacked into one z-order.
 
 Each op kind ``<kind>`` is handled by a ``_<kind>`` method on Document;
-``_apply_op`` dispatches by that naming convention. Adding an op means
+``_dispatch`` finds it by that naming convention. Adding an op means
 one op class (in ``apeSketch.ops``) plus one handler method here.
+
+``apply`` commits one op as one revision. ``apply_batch`` commits several
+ops as one revision, all or none (ADR 0016 §3, §9). A handler reaches its
+page only through ``_ensure_page``: inside a batch that is a private copy
+of the page, swapped in when every op has succeeded.
 """
 
 from __future__ import annotations
 
 import json
 import os
+import threading
+from collections.abc import Collection, Mapping, Sequence
+from dataclasses import dataclass
 from pathlib import Path
-from typing import Any
+from typing import Any, cast
 
-from apeSketch.errors import DocumentError
+from apeSketch.errors import BatchError, DocumentError, StaleError
+from apeSketch.history import Changes, History, Revision, make_revision
 from apeSketch.ops import (
     SCHEMA_ID,
+    SCHEMA_V0,
     UNITS,
     AddImage,
     AddStroke,
@@ -40,6 +56,8 @@ from apeSketch.ops import (
     op_from_dict,
     op_to_dict,
 )
+from apeSketch.ops._base import OpIds, actor_tag, is_agent, op_ids, resolve_batch
+from apeSketch.substrate import canonical_json, write_text_atomic
 from apeSketch.types import (
     ImageObject,
     InkPoint,
@@ -52,20 +70,127 @@ from apeSketch.types import (
 )
 
 
-class Document:
-    """In-memory ink scratchpad. The ops log is the only writer."""
+def _history_records(raw: object) -> list[Revision]:
+    if raw is None:
+        return []
+    if not isinstance(raw, list):
+        raise DocumentError("history must be a list")
+    records: list[Revision] = []
+    for item in cast("list[object]", raw):
+        fields = _str_keyed(item)
+        if fields is None:
+            raise DocumentError("history entries must be objects")
+        try:
+            records.append(Revision.from_dict(fields))
+        except (KeyError, TypeError, ValueError) as exc:
+            raise DocumentError(f"invalid history entry: {exc}") from exc
+    return records
 
-    def __init__(self, *, page_width: float = 1280.0, page_height: float = 800.0) -> None:
-        self._ops: list[Op] = []
+
+def _str_keyed(value: object) -> dict[str, Any] | None:
+    """A JSON object with its keys as strings; ``None`` when ``value`` is not one."""
+    if not isinstance(value, dict):
+        return None
+    return {str(k): v for k, v in cast("dict[object, Any]", value).items()}
+
+
+NOTE_MAX = 200
+"""Longest batch note, in characters. A note is one line."""
+
+HISTORY_SAVE_LIMIT = 2000
+"""Journal records a save keeps (the newest). ``APESKETCH_HISTORY_LIMIT`` overrides it."""
+
+
+def default_history_save_limit() -> int:
+    raw = os.environ.get("APESKETCH_HISTORY_LIMIT", "").strip()
+    try:
+        value = int(raw)
+    except ValueError:
+        return HISTORY_SAVE_LIMIT
+    return max(0, value)
+
+
+@dataclass(frozen=True, slots=True)
+class DocumentSnapshot:
+    """A private copy of a Document's state; reading it needs no lock."""
+
+    revision: int
+    active_page_id: str
+    pages: Mapping[str, Page]
+    history: tuple[Revision, ...]
+
+    def to_dict(self, *, history: bool = True) -> dict[str, Any]:
+        data: dict[str, Any] = {
+            "schema": SCHEMA_ID,
+            "units": UNITS,
+            "revision": self.revision,
+            "active_page_id": self.active_page_id,
+            "pages": {pid: page.to_dict() for pid, page in self.pages.items()},
+        }
+        if history:
+            data["history"] = [record.to_dict() for record in self.history]
+        return data
+
+
+@dataclass(frozen=True, slots=True)
+class BatchResult:
+    """What ``Document.apply_batch`` committed.
+
+    ``ops`` are the ops as applied: host-assigned ids filled in, ``$<index>``
+    references resolved, the batch author stamped on new objects. ``ids`` maps
+    the index of each op that asked for an id (``""``) to the id it got.
+    ``rebased`` says the batch named a base revision older than the one it
+    landed on.
+    """
+
+    revision: Revision
+    ops: tuple[Op, ...]
+    ids: Mapping[int, str]
+    rebased: bool
+
+    @property
+    def rev(self) -> int:
+        return self.revision.rev
+
+
+class Document:
+    """In-memory ink scratchpad. Ops are the only writer."""
+
+    def __init__(
+        self,
+        *,
+        page_width: float = 1280.0,
+        page_height: float = 800.0,
+        history_save_limit: int | None = None,
+    ) -> None:
+        # Journal records a save keeps; 0 saves none (a later reload then answers stale).
+        self._history_save_limit = (
+            default_history_save_limit() if history_save_limit is None else history_save_limit
+        )
         self._pages: dict[str, Page] = {
             "p0": Page(page_id="p0", width=page_width, height=page_height),
         }
         self._active_page_id: str = "p0"
         self._revision: int = 0
+        # Guards a whole revision: writers commit under it, to_dict reads under it.
+        self._lock = threading.RLock()
+        self._history = History()
+        # Pages a batch in progress works on (copies); None outside a batch.
+        self._staged: dict[str, Page] | None = None
+        # Last number handed out per actor tag for host-assigned ids.
+        self._id_counters: dict[str, int] = {}
 
     @property
     def revision(self) -> int:
         return self._revision
+
+    @property
+    def history_save_limit(self) -> int:
+        return self._history_save_limit
+
+    @history_save_limit.setter
+    def history_save_limit(self, value: int) -> None:
+        self._history_save_limit = max(0, value)
 
     @property
     def active_page_id(self) -> str:
@@ -78,27 +203,230 @@ class Document:
         except KeyError as exc:
             raise DocumentError(f"unknown page {pid!r}") from exc
 
+    def pages(self) -> list[Page]:
+        """Every page, in the order they were created."""
+        return list(self._pages.values())
+
     def strokes(self, page_id: str | None = None) -> list[Stroke]:
         page = self.page(page_id)
         return [page.strokes[sid] for sid in page.stroke_order if sid in page.strokes]
 
     def apply(self, op: Op) -> None:
-        self._apply_op(op, record=True)
+        """Apply one op as one revision. Never refused as stale."""
+        with self._lock:
+            ids = op_ids(op)
+            self._dispatch(op)
+            self._revision += 1
+            author: object = getattr(op, "author", None)
+            if author is None and ids.pen and ids.targets:
+                # Live ink continues a stroke: the actor is whoever began it.
+                stroke = self._pages[ids.page_id].get(ids.targets[0])
+                author = stroke.author if stroke is not None else ""
+            self._history.record(
+                make_revision(
+                    self._revision,
+                    "op",
+                    (ids,),
+                    author=author if isinstance(author, str) else "",
+                )
+            )
 
     def apply_dict(self, data: dict[str, Any]) -> None:
         self.apply(op_from_dict(data))
 
-    def _apply_op(self, op: Op, *, record: bool) -> None:
+    def apply_batch(
+        self,
+        ops: Sequence[Op | Mapping[str, Any]],
+        *,
+        base_revision: int | None = None,
+        author: str = "",
+        note: str = "",
+        allow_foreign: Collection[str] = (),
+    ) -> BatchResult:
+        """Apply ``ops`` as one revision, all or none.
+
+        Each op is an ``Op`` or its wire dict. Two id forms exist only here:
+        a creating op whose id is ``""`` gets ``<actor tag>-<n>`` from the
+        host, and a target id ``"$<k>"`` names the object op ``k`` of this
+        batch created. ``author`` is stamped on every new object.
+
+        ``base_revision`` is the revision the caller read. When later
+        revisions touched nothing the batch reads or writes, the batch is
+        rebased and commits; otherwise :class:`StaleError` names the current
+        revision and what changed. ``None`` skips the check. Pen ops never
+        make a batch stale.
+
+        An ``agent:`` author may edit, move or erase another actor's object
+        only when its id is in ``allow_foreign``.
+
+        A refusal is a :class:`BatchError` naming the failing op's index, and
+        leaves the Document exactly as it was.
+
+        Atomicity is copy-on-write per page, not an undo journal: the ops run
+        on a copy of each page they name (``_ensure_page``), and the copies
+        replace the live pages in one step at the end. A reader holding a live
+        page never sees half a batch, a failed batch has nothing to undo, and a
+        new op needs no inverse. The cost is one page copy per batch
+        (``Page.copy``: every object once, the points themselves shared).
+        """
+        with self._lock:
+            if self._staged is not None:
+                raise DocumentError("a batch is already being applied")
+            if isinstance(base_revision, bool) or (
+                base_revision is not None and base_revision < 0
+            ):
+                raise BatchError("base_revision must be a non-negative int")
+            note = note.strip()
+            if "\n" in note or "\r" in note or len(note) > NOTE_MAX:
+                raise BatchError(f"note must be one line of at most {NOTE_MAX} characters")
+            if len(ops) == 0:
+                raise BatchError("a batch needs at least one op")
+
+            resolved, assigned, counters = self._resolve_batch(ops, author)
+            footprints = [op_ids(op) for op in resolved]
+            if base_revision is not None:
+                self._refuse_stale(base_revision, footprints)
+            self._refuse_foreign(footprints, author, allow_foreign)
+
+            staged: dict[str, Page] = {}
+            self._staged = staged
+            try:
+                for index, op in enumerate(resolved):
+                    try:
+                        self._dispatch(op)
+                    except BatchError:
+                        raise
+                    except DocumentError as exc:
+                        raise BatchError(str(exc), index=index) from exc
+            finally:
+                self._staged = None
+
+            self._pages.update(staged)
+            self._id_counters.update(counters)
+            rebased = base_revision is not None and base_revision < self._revision
+            self._revision += 1
+            revision = make_revision(
+                self._revision, "batch", footprints, author=author, note=note
+            )
+            self._history.record(revision)
+            return BatchResult(
+                revision=revision, ops=tuple(resolved), ids=assigned, rebased=rebased
+            )
+
+    def changes_since(self, rev: int) -> Changes:
+        """The revisions committed after ``rev``, oldest first, and the current revision.
+
+        The journal is in memory: it starts when this Document is made or
+        loaded. ``Changes.complete`` is false when it does not reach back to
+        ``rev``.
+        """
+        with self._lock:
+            return self._history.since(rev, current=self._revision)
+
+    def _dispatch(self, op: Op) -> None:
         kind = getattr(op, "kind", None)
         handler = getattr(self, f"_{kind}", None) if isinstance(kind, str) else None
         if handler is None or not callable(handler):
             raise DocumentError(f"unknown op type {type(op)!r}")
         handler(op)
-        if record:
-            self._ops.append(op)
-            self._revision += 1
+
+    def _resolve_batch(
+        self, ops: Sequence[Op | Mapping[str, Any]], author: str
+    ) -> tuple[list[Op], dict[int, str], dict[str, int]]:
+        """Parse a batch: assign ids, resolve references, stamp the author."""
+        items: list[Mapping[str, Any]] = []
+        for index, op in enumerate(ops):
+            if isinstance(op, Mapping):
+                items.append(op)
+                continue
+            try:
+                items.append(op_to_dict(op))
+            except DocumentError as exc:
+                raise BatchError(str(exc), index=index) from exc
+
+        tag = actor_tag(author)
+        counters = {tag: self._id_counters.get(tag, 0)}
+
+        def assign(taken: Collection[str]) -> str:
+            # Never an id the batch names, one on any page, or one erased earlier.
+            while True:
+                counters[tag] += 1
+                candidate = f"{tag}-{counters[tag]}"
+                if candidate in taken or self._history.knows(candidate):
+                    continue
+                if any(page.get(candidate) is not None for page in self._pages.values()):
+                    continue
+                return candidate
+
+        wire, assigned = resolve_batch(items, author=author, assign=assign)
+        resolved: list[Op] = []
+        for index, item in enumerate(wire):
+            try:
+                resolved.append(op_from_dict(item))
+            except DocumentError as exc:
+                raise BatchError(str(exc), index=index) from exc
+        return resolved, assigned, counters
+
+    def _refuse_stale(self, base_revision: int, footprints: Sequence[OpIds]) -> None:
+        if base_revision > self._revision:
+            raise StaleError(
+                f"base_revision {base_revision} is ahead of revision {self._revision}; "
+                "read the page again",
+                revision=self._revision,
+            )
+        if base_revision == self._revision:
+            return
+        changed, pages = self._history.changed_since(base_revision, footprints)
+        if changed or pages:
+            what = ", ".join([*changed, *(f"page {page_id}" for page_id in pages)])
+            raise StaleError(
+                f"changed since revision {base_revision}: {what}",
+                revision=self._revision,
+                changed=changed,
+                pages=pages,
+            )
+
+    def _refuse_foreign(
+        self, footprints: Sequence[OpIds], author: str, allow_foreign: Collection[str]
+    ) -> None:
+        """An agent may change another actor's object only when the batch lists its id."""
+        if not is_agent(author):
+            return
+        allowed = frozenset(allow_foreign)
+        foreign: dict[str, None] = {}
+        first: int | None = None
+        made: set[tuple[str, str]] = set()
+        for index, ids in enumerate(footprints):
+            page = self._pages.get(ids.page_id)
+            if page is not None:
+                names = page.z_order if ids.every_object else ids.targets
+                for obj_id in names:
+                    if (ids.page_id, obj_id) in made or obj_id in allowed:
+                        continue
+                    obj = page.get(obj_id)
+                    if obj is not None and obj.author != author:
+                        foreign[obj_id] = None
+                        first = index if first is None else first
+            if ids.created is not None:
+                made.add((ids.page_id, ids.created))
+        if foreign:
+            raise BatchError(
+                f"{author} did not create {', '.join(foreign)}; "
+                "name them in allow_foreign to change them",
+                index=first,
+                foreign=foreign,
+            )
 
     def _ensure_page(self, page_id: str) -> Page:
+        staged = self._staged
+        if staged is not None:
+            # Inside a batch: hand out a copy, made on first use.
+            page = staged.get(page_id)
+            if page is None:
+                live = self._pages.get(page_id)
+                page = live.copy() if live is not None else Page(page_id=page_id)
+                staged[page_id] = page
+            return page
         page = self._pages.get(page_id)
         if page is None:
             page = Page(page_id=page_id)
@@ -107,8 +435,6 @@ class Document:
 
     def _begin_stroke(self, op: BeginStroke) -> None:
         page = self._ensure_page(op.page_id)
-        if op.stroke_id in page.strokes:
-            raise DocumentError(f"stroke {op.stroke_id!r} already exists")
         style = op.style if op.style is not None else StrokeStyle()
         stroke = Stroke(
             stroke_id=op.stroke_id,
@@ -117,38 +443,40 @@ class Document:
             author=op.author,
             open=True,
         )
-        page.strokes[op.stroke_id] = stroke
-        page.stroke_order.append(op.stroke_id)
+        page.add(stroke)
+
+    @staticmethod
+    def _stroke(page: Page, stroke_id: str, *, edit: bool = False) -> Stroke:
+        """The stroke ``stroke_id``; ``edit`` refuses a locked one."""
+        stroke = page.strokes.get(stroke_id)
+        if stroke is None:
+            raise DocumentError(f"unknown stroke {stroke_id!r}")
+        if edit and stroke.locked:
+            raise DocumentError(f"stroke {stroke_id!r} is locked")
+        return stroke
 
     def _append_points(self, op: AppendPoints) -> None:
         page = self._ensure_page(op.page_id)
-        stroke = page.strokes.get(op.stroke_id)
-        if stroke is None:
-            raise DocumentError(f"unknown stroke {op.stroke_id!r}")
+        stroke = self._stroke(page, op.stroke_id, edit=True)
         if not stroke.open:
             raise DocumentError(f"stroke {op.stroke_id!r} is already ended")
         stroke.points.extend(op.points)
 
     def _end_stroke(self, op: EndStroke) -> None:
         page = self._ensure_page(op.page_id)
-        stroke = page.strokes.get(op.stroke_id)
-        if stroke is None:
-            raise DocumentError(f"unknown stroke {op.stroke_id!r}")
+        stroke = self._stroke(page, op.stroke_id)
         stroke.open = False
 
     def _erase_stroke(self, op: EraseStroke) -> None:
+        # Like images and text, a lock stops edits and moves, not a whole erase.
         page = self._ensure_page(op.page_id)
-        if op.stroke_id not in page.strokes:
-            raise DocumentError(f"unknown stroke {op.stroke_id!r}")
-        del page.strokes[op.stroke_id]
-        page.stroke_order = [sid for sid in page.stroke_order if sid != op.stroke_id]
+        self._stroke(page, op.stroke_id)
+        page.remove(op.stroke_id)
 
     def _add_stroke(self, op: AddStroke) -> None:
         page = self._ensure_page(op.page_id)
-        if op.stroke_id in page.strokes:
-            raise DocumentError(f"stroke {op.stroke_id!r} already exists")
         style = op.style if op.style is not None else StrokeStyle()
-        page.strokes[op.stroke_id] = Stroke(
+        stroke = Stroke(
             stroke_id=op.stroke_id,
             points=list(op.points),
             style=style,
@@ -156,28 +484,23 @@ class Document:
             author=op.author,
             open=False,
         )
-        page.stroke_order.append(op.stroke_id)
+        if op.above is None:
+            page.add(stroke)
+        else:
+            page.insert_above(stroke, op.above)
 
     def _replace_stroke_points(self, op: ReplaceStrokePoints) -> None:
         page = self._ensure_page(op.page_id)
-        stroke = page.strokes.get(op.stroke_id)
-        if stroke is None:
-            raise DocumentError(f"unknown stroke {op.stroke_id!r}")
+        stroke = self._stroke(page, op.stroke_id, edit=True)
         if len(op.points) == 0:
-            del page.strokes[op.stroke_id]
-            page.stroke_order = [sid for sid in page.stroke_order if sid != op.stroke_id]
+            page.remove(op.stroke_id)
             return
         stroke.points = list(op.points)
         stroke.open = False
 
     def _clear_page(self, op: ClearPage) -> None:
         page = self._ensure_page(op.page_id)
-        page.strokes.clear()
-        page.stroke_order.clear()
-        page.images.clear()
-        page.image_order.clear()
-        page.texts.clear()
-        page.text_order.clear()
+        page.clear()
 
     def _set_background(self, op: SetBackground) -> None:
         page = self._ensure_page(op.page_id)
@@ -185,26 +508,24 @@ class Document:
 
     def _add_image(self, op: AddImage) -> None:
         page = self._ensure_page(op.page_id)
-        if op.image_id in page.images:
-            raise DocumentError(f"image {op.image_id!r} already exists")
-        page.images[op.image_id] = ImageObject(
-            image_id=op.image_id,
-            asset_id=op.asset_id,
-            x=op.x,
-            y=op.y,
-            width=op.width,
-            height=op.height,
-            author=op.author,
-            layer=op.layer,
+        page.add(
+            ImageObject(
+                image_id=op.image_id,
+                asset_id=op.asset_id,
+                x=op.x,
+                y=op.y,
+                width=op.width,
+                height=op.height,
+                author=op.author,
+                layer=op.layer,
+            )
         )
-        page.image_order.append(op.image_id)
 
     def _erase_image(self, op: EraseImage) -> None:
         page = self._ensure_page(op.page_id)
         if op.image_id not in page.images:
             raise DocumentError(f"unknown image {op.image_id!r}")
-        del page.images[op.image_id]
-        page.image_order = [iid for iid in page.image_order if iid != op.image_id]
+        page.remove(op.image_id)
 
     def _transform_image(self, op: TransformImage) -> None:
         page = self._ensure_page(op.page_id)
@@ -227,8 +548,6 @@ class Document:
 
     def _add_text(self, op: AddText) -> None:
         page = self._ensure_page(op.page_id)
-        if op.text_id in page.texts:
-            raise DocumentError(f"text {op.text_id!r} already exists")
         try:
             blocks = parse_blocks(
                 list(op.blocks) if op.blocks is not None else None,
@@ -237,22 +556,23 @@ class Document:
         except ValueError as exc:
             raise DocumentError(str(exc)) from exc
         content = op.content if op.content else flatten_blocks(blocks)
-        page.texts[op.text_id] = TextObject(
-            text_id=op.text_id,
-            content=content,
-            x=op.x,
-            y=op.y,
-            width=op.width,
-            height=op.height,
-            font_size=op.font_size,
-            color=op.color,
-            bold=op.bold,
-            italic=op.italic,
-            author=op.author,
-            layer=op.layer,
-            blocks=blocks,
+        page.add(
+            TextObject(
+                text_id=op.text_id,
+                content=content,
+                x=op.x,
+                y=op.y,
+                width=op.width,
+                height=op.height,
+                font_size=op.font_size,
+                color=op.color,
+                bold=op.bold,
+                italic=op.italic,
+                author=op.author,
+                layer=op.layer,
+                blocks=blocks,
+            )
         )
-        page.text_order.append(op.text_id)
 
     def _set_text_content(self, op: SetTextContent) -> None:
         page = self._ensure_page(op.page_id)
@@ -305,8 +625,7 @@ class Document:
         page = self._ensure_page(op.page_id)
         if op.text_id not in page.texts:
             raise DocumentError(f"unknown text {op.text_id!r}")
-        del page.texts[op.text_id]
-        page.text_order = [tid for tid in page.text_order if tid != op.text_id]
+        page.remove(op.text_id)
 
     def _set_text_lock(self, op: SetTextLock) -> None:
         page = self._ensure_page(op.page_id)
@@ -316,21 +635,19 @@ class Document:
         text.locked = op.locked
 
     def _move_strokes(self, op: MoveStrokes) -> None:
+        # Check every id first: a refusal leaves no stroke moved. z is kept.
         page = self._ensure_page(op.page_id)
-        for stroke_id in op.stroke_ids:
-            stroke = page.strokes.get(stroke_id)
-            if stroke is None:
-                raise DocumentError(f"unknown stroke {stroke_id!r}")
+        strokes = [self._stroke(page, sid, edit=True) for sid in op.stroke_ids]
+        for stroke in strokes:
             stroke.points = [
                 InkPoint(p.x + op.dx, p.y + op.dy, p.t, p.pressure) for p in stroke.points
             ]
 
     def _set_stroke_style(self, op: SetStrokeStyle) -> None:
+        # Check every id first: a refusal leaves no stroke restyled. z is kept.
         page = self._ensure_page(op.page_id)
-        for stroke_id in op.stroke_ids:
-            stroke = page.strokes.get(stroke_id)
-            if stroke is None:
-                raise DocumentError(f"unknown stroke {stroke_id!r}")
+        strokes = [self._stroke(page, sid, edit=True) for sid in op.stroke_ids]
+        for stroke in strokes:
             old = stroke.style
             stroke.style = StrokeStyle(
                 color=op.color if op.color is not None else old.color,
@@ -339,39 +656,95 @@ class Document:
                 tip=old.tip,
             )
 
-    def to_dict(self) -> dict[str, Any]:
-        return {
-            "schema": SCHEMA_ID,
-            "units": UNITS,
-            "revision": self._revision,
-            "active_page_id": self._active_page_id,
-            "pages": {pid: page.to_dict() for pid, page in self._pages.items()},
-            "ops": [op_to_dict(op) for op in self._ops],
-        }
+    def snapshot(self) -> DocumentSnapshot:
+        """A consistent copy of the state, taken under the lock and cheap to take.
+
+        Pages are copied (``Page.copy``: every object once, the points lists
+        copied, the points shared); the journal is a tuple of immutable
+        records. Everything slow (building dicts, JSON, SVG, text layout)
+        reads the copy outside the lock, so a writer waits for the copy only,
+        not for the serialisation.
+        """
+        with self._lock:
+            return DocumentSnapshot(
+                revision=self._revision,
+                active_page_id=self._active_page_id,
+                pages={pid: page.copy() for pid, page in self._pages.items()},
+                history=self._history.records(self._history_save_limit),
+            )
+
+    def page_snapshot(self, page_id: str | None = None) -> tuple[int, Page]:
+        """``(revision, copy of one page)``, for an export that must not hold the lock."""
+        with self._lock:
+            return self._revision, self.page(page_id).copy()
+
+    def to_dict(self, *, history: bool = True) -> dict[str, Any]:
+        """The saved form. Built from a snapshot: the lock is held for the copy only.
+
+        ``history`` is the compact journal (the newest ``history_save_limit``
+        revisions); a snapshot message for a board client leaves it out.
+        """
+        return self.snapshot().to_dict(history=history)
 
     @classmethod
     def from_dict(cls, data: dict[str, Any]) -> Document:
+        """Load a saved Document. Accepts schema v1 and v0 (and no schema, read as v0).
+
+        v1: ``pages`` is the state and ``history`` the compact journal, both
+        restored. A v1 file that still carries ``ops`` loads the same way and
+        the ops are dropped; with ops but no pages it is rebuilt by replaying
+        them. After a reload ``changes_since`` and the rebase check are exact
+        for a base at or after the oldest saved record's predecessor; an
+        older base stays stale (see ``History.restore``).
+
+        v0: the op log is replayed when present (as v0 did), else pages are
+        read. Either way each page's draw order is then the v0 one: images,
+        then text, then strokes. An id shared by two kinds is refused.
+        """
         schema = data.get("schema")
-        if schema is not None and schema != SCHEMA_ID:
+        if schema is not None and schema not in (SCHEMA_ID, SCHEMA_V0):
             raise DocumentError(f"unsupported schema {schema!r}")
-        doc = cls()
-        ops_raw = data.get("ops")
-        if isinstance(ops_raw, list) and ops_raw:
-            for item in ops_raw:
-                if not isinstance(item, dict):
-                    raise DocumentError("ops entries must be objects")
-                doc.apply(op_from_dict({str(k): v for k, v in item.items()}))
+        is_v1 = schema == SCHEMA_ID
+        ops_raw: object = data.get("ops")
+        if ops_raw is None:
+            ops_raw = []
+        if not isinstance(ops_raw, list):
+            raise DocumentError("ops must be a list")
+        ops_items: list[dict[str, Any]] = []
+        for item in cast("list[object]", ops_raw):
+            fields = _str_keyed(item)
+            if fields is None:
+                raise DocumentError("ops entries must be objects")
+            ops_items.append(fields)
+        pages_raw: object = data.get("pages")
+
+        if ops_items and not (is_v1 and pages_raw is not None):
+            doc = cls()
+            for item in ops_items:
+                doc.apply(op_from_dict(item))
+            if not is_v1:
+                for page in doc._pages.values():
+                    page.restack([*page.image_order, *page.text_order, *page.stroke_order])
+            # The journal starts at load: a replayed log is not this host's history.
+            doc._history = History(floor=doc._revision)
             return doc
 
-        # Snapshot without ops log: restore pages directly.
-        pages_raw = data.get("pages")
         if not isinstance(pages_raw, dict):
             raise DocumentError("document needs ops or pages")
+        doc = cls()
         doc._pages = {}
-        for pid, page_data in pages_raw.items():
-            if not isinstance(pid, str) or not isinstance(page_data, dict):
+        for pid, page_data in cast("dict[object, object]", pages_raw).items():
+            fields = _str_keyed(page_data)
+            if not isinstance(pid, str) or fields is None:
                 raise DocumentError("invalid page entry")
-            page = Page.from_dict({str(k): v for k, v in page_data.items()})
+            try:
+                page = Page.from_dict(fields) if is_v1 else Page.from_v0_dict(fields)
+            except DocumentError:
+                raise
+            except ValueError as exc:
+                raise DocumentError(f"page {pid!r}: {exc}") from exc
+            if page.page_id != pid:
+                raise DocumentError(f"page keyed {pid!r} has page_id {page.page_id!r}")
             doc._pages[pid] = page
         active = data.get("active_page_id", "p0")
         if not isinstance(active, str):
@@ -383,25 +756,27 @@ class Document:
         if not isinstance(rev, int) or rev < 0:
             raise DocumentError("revision must be a non-negative int")
         doc._revision = rev
-        doc._ops = []
+        # The saved ops (0.1/0.2 era) are not kept: the pages are the state.
+        doc._history = History.restore(_history_records(data.get("history")), revision=rev)
         return doc
 
     def to_json(self, *, indent: int | None = 2) -> str:
-        return json.dumps(self.to_dict(), indent=indent)
+        return json.dumps(self.to_dict(), indent=indent, sort_keys=True)
 
     @classmethod
     def from_json(cls, text: str) -> Document:
-        parsed: object = json.loads(text)
-        if not isinstance(parsed, dict):
+        fields = _str_keyed(json.loads(text))
+        if fields is None:
             raise DocumentError("JSON root must be an object")
-        return cls.from_dict({str(k): v for k, v in parsed.items()})
+        return cls.from_dict(fields)
 
     def save(self, path: str | Path) -> None:
-        """Write the document atomically: a reader never sees half a file."""
-        target = Path(path)
-        tmp = target.with_name(f".{target.name}.tmp")
-        tmp.write_text(self.to_json(), encoding="utf-8")
-        os.replace(tmp, target)
+        """Write the document atomically and deterministically.
+
+        A reader never sees half a file, and saving an unchanged document
+        twice gives identical bytes (see ``substrate.canonical_json``).
+        """
+        write_text_atomic(path, canonical_json(self.to_dict()))
 
     @classmethod
     def load(cls, path: str | Path) -> Document:

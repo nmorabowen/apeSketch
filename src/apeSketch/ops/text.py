@@ -6,7 +6,7 @@ from dataclasses import dataclass
 from typing import Any, ClassVar
 
 from apeSketch.errors import DocumentError
-from apeSketch.ops._base import blocks_tuple, register, require_id, require_str
+from apeSketch.ops._base import Footprint, blocks_tuple, register, require_id, require_str
 
 
 def _validate_blocks(blocks: tuple[dict[str, Any], ...] | None, content: str) -> None:
@@ -33,6 +33,7 @@ def _optional_font_size(data: dict[str, Any]) -> float | None:
 @dataclass(frozen=True, slots=True)
 class AddText:
     kind: ClassVar[str] = "add_text"
+    footprint: ClassVar[Footprint] = Footprint(creates="text_id")
 
     text_id: str
     content: str
@@ -136,6 +137,7 @@ class AddText:
 @dataclass(frozen=True, slots=True)
 class SetTextContent:
     kind: ClassVar[str] = "set_text_content"
+    footprint: ClassVar[Footprint] = Footprint(targets=("text_id",))
 
     text_id: str
     content: str
@@ -178,6 +180,7 @@ class SetTextContent:
 @dataclass(frozen=True, slots=True)
 class SetTextStyle:
     kind: ClassVar[str] = "set_text_style"
+    footprint: ClassVar[Footprint] = Footprint(targets=("text_id",))
 
     text_id: str
     font_size: float | None = None
@@ -250,6 +253,7 @@ class SetTextStyle:
 @dataclass(frozen=True, slots=True)
 class TransformText:
     kind: ClassVar[str] = "transform_text"
+    footprint: ClassVar[Footprint] = Footprint(targets=("text_id",))
 
     text_id: str
     x: float
@@ -310,6 +314,7 @@ class TransformText:
 @dataclass(frozen=True, slots=True)
 class EraseText:
     kind: ClassVar[str] = "erase_text"
+    footprint: ClassVar[Footprint] = Footprint(targets=("text_id",))
 
     text_id: str
     page_id: str = "p0"
@@ -330,6 +335,7 @@ class EraseText:
 @dataclass(frozen=True, slots=True)
 class SetTextLock:
     kind: ClassVar[str] = "set_text_lock"
+    footprint: ClassVar[Footprint] = Footprint(targets=("text_id",))
 
     text_id: str
     locked: bool

@@ -1,0 +1,169 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "https://nmorabowen.github.io/apeSketch/schema/document.v1.json",
+  "title": "apeSketch Document, schema v1",
+  "description": "A saved Document (Document.to_dict; the `document` of a snapshot message, which leaves `history` out). Pages hold the state. `history` is the compact revision log: the newest records of the host's journal (default 2000), contiguous and ending at `revision`, restored on load so changes_since answers across a restart; a base older than the oldest record stays stale. `ops` is the deprecated log of applied ops that 0.1/0.2 files carried: it is accepted and ignored on load (read only when a file has no `pages`), and the next save drops it. Rules JSON Schema cannot state, which Document.from_dict enforces: each map key equals its object's id and <kind>_id; ids are unique across strokes, images and texts on a page; z_order lists every object of the page exactly once; z increases strictly along z_order.",
+  "type": "object",
+  "properties": {
+    "schema": { "const": "apeSketch.document.v1" },
+    "units": { "const": "css_px" },
+    "revision": { "type": "integer", "minimum": 0 },
+    "active_page_id": { "type": "string", "pattern": "\\S" },
+    "pages": {
+      "type": "object",
+      "minProperties": 1,
+      "additionalProperties": { "$ref": "#/$defs/page" }
+    },
+    "history": {
+      "type": "array",
+      "items": { "$ref": "batch.v1.json#/$defs/revision" }
+    },
+    "ops": {
+      "description": "Deprecated: the 0.1/0.2 ops log. Never written now.",
+      "deprecated": true,
+      "type": "array",
+      "items": { "$ref": "ops.v1.json" }
+    }
+  },
+  "required": ["schema", "units", "revision", "active_page_id", "pages"],
+  "additionalProperties": false,
+  "$defs": {
+    "object_id": { "type": "string", "pattern": "\\S" },
+    "color": { "type": "string", "pattern": "\\S" },
+    "positive": { "type": "number", "exclusiveMinimum": 0 },
+
+    "page": {
+      "description": "One page. z_order is the draw order of every object, bottom first; per-kind maps are keyed by object id.",
+      "type": "object",
+      "properties": {
+        "page_id": { "type": "string", "pattern": "\\S" },
+        "width": { "type": "number" },
+        "height": { "type": "number" },
+        "background": { "$ref": "#/$defs/color" },
+        "z_order": {
+          "type": "array",
+          "items": { "$ref": "#/$defs/object_id" },
+          "uniqueItems": true
+        },
+        "strokes": { "type": "object", "additionalProperties": { "$ref": "#/$defs/stroke" } },
+        "images": { "type": "object", "additionalProperties": { "$ref": "#/$defs/image" } },
+        "texts": { "type": "object", "additionalProperties": { "$ref": "#/$defs/text" } }
+      },
+      "required": ["page_id", "width", "height", "background", "z_order", "strokes", "images", "texts"],
+      "additionalProperties": false
+    },
+
+    "envelope": {
+      "description": "Fields every page object carries (ADR 0016, decision 2; spec 0.1).",
+      "type": "object",
+      "properties": {
+        "id": { "$ref": "#/$defs/object_id" },
+        "kind": { "enum": ["stroke", "image", "text"] },
+        "author": { "type": "string" },
+        "layer": { "type": "string" },
+        "locked": { "type": "boolean" },
+        "z": { "type": "integer" },
+        "group_id": { "type": ["string", "null"], "pattern": "\\S" }
+      },
+      "required": ["id", "kind", "author", "layer", "locked", "z", "group_id"]
+    },
+
+    "point": {
+      "type": "array",
+      "items": { "type": "number" },
+      "minItems": 3,
+      "maxItems": 4
+    },
+    "stroke_style": {
+      "type": "object",
+      "properties": {
+        "color": { "type": "string" },
+        "width": { "type": "number" },
+        "kind": { "enum": ["pen", "fountain", "chalk"] },
+        "tip": { "enum": ["round", "square", "chisel"] }
+      },
+      "required": ["color", "width", "kind", "tip"],
+      "additionalProperties": false
+    },
+    "stroke": {
+      "allOf": [{ "$ref": "#/$defs/envelope" }],
+      "properties": {
+        "kind": { "const": "stroke" },
+        "stroke_id": { "$ref": "#/$defs/object_id" },
+        "points": { "type": "array", "items": { "$ref": "#/$defs/point" } },
+        "style": { "$ref": "#/$defs/stroke_style" },
+        "open": { "type": "boolean" }
+      },
+      "required": ["stroke_id", "points", "style", "open"],
+      "unevaluatedProperties": false
+    },
+    "image": {
+      "allOf": [{ "$ref": "#/$defs/envelope" }],
+      "properties": {
+        "kind": { "const": "image" },
+        "image_id": { "$ref": "#/$defs/object_id" },
+        "asset_id": { "type": "string", "pattern": "\\S" },
+        "x": { "type": "number" },
+        "y": { "type": "number" },
+        "width": { "$ref": "#/$defs/positive" },
+        "height": { "$ref": "#/$defs/positive" }
+      },
+      "required": ["image_id", "asset_id", "x", "y", "width", "height"],
+      "unevaluatedProperties": false
+    },
+    "text_run": {
+      "type": "object",
+      "properties": {
+        "text": { "type": "string" },
+        "font_size": { "$ref": "#/$defs/positive" },
+        "bold": { "type": "boolean" },
+        "italic": { "type": "boolean" },
+        "color": { "$ref": "#/$defs/color" }
+      },
+      "required": ["text"],
+      "additionalProperties": false
+    },
+    "text_block": {
+      "type": "object",
+      "properties": {
+        "kind": { "enum": ["p", "ul", "ol"] },
+        "indent": { "type": "integer", "minimum": 0, "maximum": 6 },
+        "runs": { "type": "array", "items": { "$ref": "#/$defs/text_run" }, "minItems": 1 }
+      },
+      "required": ["kind", "indent", "runs"],
+      "additionalProperties": false
+    },
+    "text": {
+      "description": "Text box. x, y, width, height are the stored window; measured layout (spec 0.3) is reported separately.",
+      "allOf": [{ "$ref": "#/$defs/envelope" }],
+      "properties": {
+        "kind": { "const": "text" },
+        "text_id": { "$ref": "#/$defs/object_id" },
+        "content": { "type": "string" },
+        "x": { "type": "number" },
+        "y": { "type": "number" },
+        "width": { "$ref": "#/$defs/positive" },
+        "height": { "$ref": "#/$defs/positive" },
+        "font_size": { "$ref": "#/$defs/positive" },
+        "color": { "$ref": "#/$defs/color" },
+        "bold": { "type": "boolean" },
+        "italic": { "type": "boolean" },
+        "blocks": { "type": "array", "items": { "$ref": "#/$defs/text_block" } }
+      },
+      "required": [
+        "text_id",
+        "content",
+        "x",
+        "y",
+        "width",
+        "height",
+        "font_size",
+        "color",
+        "bold",
+        "italic",
+        "blocks"
+      ],
+      "unevaluatedProperties": false
+    }
+  }
+}

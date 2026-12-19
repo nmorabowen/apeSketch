@@ -11,7 +11,7 @@ Status: `Proposed` → `Accepted` → `Amended` / `Superseded`.
 | # | Title | Status |
 |---|---|---|
 | [0001](0001-record-architecture-decisions.md) | Record architecture decisions in AProjects | Accepted |
-| [0002](0002-ink-bridge-scratchpad.md) | apeSketch is an ink bridge, not a whiteboard product | Accepted |
+| [0002](0002-ink-bridge-scratchpad.md) | apeSketch is an ink bridge, not a whiteboard product | Amended by [0016](0016-shared-engineering-whiteboard.md) |
 | [0003](0003-python-document-clients.md) | Python Document is the language; Android and desktop are clients | Accepted |
 | [0004](0004-lan-session-host.md) | Workstation hosts the session over LAN WebSocket; Wi-Fi Direct deferred | Accepted |
 | [0005](0005-own-core-adopt-patterns.md) | Own core; adopt patterns / small MIT deps | Accepted |
@@ -25,6 +25,7 @@ Status: `Proposed` → `Accepted` → `Amended` / `Superseded`.
 | [0013](0013-desktop-shell-file-bound-host.md) | Desktop shell: an Electron window per file, a file-bound host | Proposed |
 | [0014](0014-single-suffix-ape-extension.md) | Single-suffix `.ape` extension, so ape* files open on double-click (amends 0008, 0013) | Proposed |
 | [0015](0015-per-device-undo-redo.md) | Per-device undo and redo, built from inverse ops | Proposed |
+| [0016](0016-shared-engineering-whiteboard.md) | apeSketch grows into the shared engineering whiteboard (amends 0002, 0004 §3, 0013 §5) | Accepted |
 
 ## Template
 

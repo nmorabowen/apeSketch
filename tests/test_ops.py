@@ -44,6 +44,7 @@ SAMPLES: list[Op] = [
     ClearPage(),
     SetBackground(color="#101820"),
     AddStroke(stroke_id="s2", points=POINTS, author="pc", style=STYLE),
+    AddStroke(stroke_id="s3", points=POINTS, above="s2"),
     ReplaceStrokePoints(stroke_id="s2", points=POINTS),
     AddImage(image_id="i1", asset_id="a1", x=10.0, y=20.0, width=30.0, height=40.0),
     EraseImage(image_id="i1"),

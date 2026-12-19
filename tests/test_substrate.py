@@ -2,7 +2,7 @@
 
 from __future__ import annotations
 
-from apeSketch.ops import SCHEMA_ID
+from apeSketch.ops import SCHEMA_ID, SCHEMA_V0
 from apeSketch.substrate import (
     APE_FILE_EXTENSION,
     export_filename,
@@ -34,6 +34,15 @@ def test_envelope_helpers():
     assert is_ape_envelope(payload) is True
     assert product_from_schema(SCHEMA_ID) == "apeSketch"
     assert product_from_schema("not-a-schema") is None
+
+
+def test_both_apesketch_schemas_route_to_apesketch():
+    # ADR 0016 decision 2: v1 sits in the same envelope; v0 files still route here.
+    assert SCHEMA_ID == "apeSketch.document.v1"
+    for schema in (SCHEMA_V0, SCHEMA_ID):
+        assert is_ape_envelope({"schema": schema, "pages": {}}) is True
+        assert product_from_schema(schema) == "apeSketch"
+    assert product_from_schema("apeCAD.document.v1") == "apeCAD"
 
 
 def test_export_filename():

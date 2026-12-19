@@ -33,8 +33,14 @@ from apeSketch.ops.text import (
     TransformText,
 )
 
-SCHEMA_ID = "apeSketch.document.v0"
+SCHEMA_ID = "apeSketch.document.v1"
+"""Schema ``Document.to_dict`` writes. ``Document.from_dict`` also reads v0."""
+SCHEMA_V0 = "apeSketch.document.v0"
+"""The schema before the object envelope and single z-order (spec 0.1)."""
 UNITS = "css_px"
+
+OP_NAMES: tuple[str, ...] = tuple(REGISTRY)
+"""Every registered op name: what ``op_from_dict`` accepts and ``schema/ops.v1.json`` describes."""
 
 Op = (
     BeginStroke
@@ -60,7 +66,9 @@ Op = (
 )
 
 __all__ = [
+    "OP_NAMES",
     "SCHEMA_ID",
+    "SCHEMA_V0",
     "UNITS",
     "AddImage",
     "AddStroke",

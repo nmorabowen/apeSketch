@@ -1,0 +1,286 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "https://nmorabowen.github.io/apeSketch/schema/batch.v1.json",
+  "title": "apeSketch batch, schema v1",
+  "description": "An atomic batch of ops (ADR 0016 decisions 3 and 9). The root is the request: the body of POST /api/ops, and of the WebSocket message {\"type\": \"batch\", ...}. The batch commits as one revision with one broadcast, or not at all. $defs hold the other shapes: result (200), stale and idempotency_conflict (409), refusal (400), broadcast (what every client receives), ws_result and ws_error (what the WebSocket sender receives), and revision / changes (Document.changes_since). Ops inside a batch are ops.v1.json ops plus two id forms that exist only in a batch: \"\" for a new object's id (the host assigns one) and \"$<k>\" for the id op k of the same batch created.",
+  "$ref": "#/$defs/request",
+  "$defs": {
+    "revision_number": {
+      "type": "integer",
+      "minimum": 0
+    },
+    "request": {
+      "description": "One batch. base_revision is the revision the sender read (the rev of a snapshot, or of its last result). When later revisions touched none of the objects the batch reads or writes, the host rebases the batch and commits it; otherwise the answer is stale. clear_page and set_background touch the whole page: a batch that works on that page and is based on an earlier revision is stale. A batch holding a clear_page is stale when anything on that page changed. Pen ops (begin_stroke, append_points, end_stroke) are never refused as stale.",
+      "type": "object",
+      "properties": {
+        "base_revision": {
+          "$ref": "#/$defs/revision_number"
+        },
+        "ops": {
+          "type": "array",
+          "items": { "$ref": "#/$defs/batch_op" },
+          "minItems": 1
+        },
+        "idempotency_key": {
+          "description": "Chosen by the sender, unique per batch. Sending the same key with the same body again returns the first result and applies nothing; the same key with another body is an idempotency_conflict. Only committed batches are remembered (the newest 256), so a batch refused as stale may be retried under its key with a new base_revision.",
+          "type": "string",
+          "pattern": "\\S",
+          "maxLength": 200
+        },
+        "author": {
+          "description": "The actor: a person (any string, or empty) or an agent, \"agent:<client>#<n>\". It is stamped on every object the batch creates; a creating op naming another author is refused. It is recorded on the revision.",
+          "type": "string",
+          "maxLength": 120,
+          "default": ""
+        },
+        "note": {
+          "description": "One line saying what the batch does; recorded on the revision.",
+          "type": "string",
+          "maxLength": 200,
+          "pattern": "^[^\\r\\n]*$",
+          "default": ""
+        },
+        "allow_foreign": {
+          "description": "Ids of objects created by another actor that this batch may edit, move, restyle or erase. Only an agent author needs it: without it such a batch is refused, naming the ids. A person is not restricted.",
+          "type": "array",
+          "items": { "type": "string" },
+          "default": []
+        }
+      },
+      "required": ["base_revision", "ops", "idempotency_key"],
+      "additionalProperties": false,
+      "examples": [
+        {
+          "base_revision": 41,
+          "idempotency_key": "b-7f3a",
+          "author": "agent:bot#2",
+          "note": "Wall W3: title and shear check",
+          "ops": [
+            {
+              "op": "add_text",
+              "text_id": "",
+              "content": "Wall W3",
+              "x": 100,
+              "y": 40,
+              "width": 600,
+              "height": 48
+            },
+            {
+              "op": "set_text_style",
+              "text_id": "$0",
+              "bold": true
+            },
+            {
+              "op": "add_stroke",
+              "stroke_id": "agent-bot-2-underline",
+              "points": [[100, 92, 0, 0.5], [700, 92, 1, 0.5]]
+            }
+          ]
+        },
+        {
+          "base_revision": 44,
+          "idempotency_key": "b-7f3b",
+          "author": "agent:bot#2",
+          "allow_foreign": ["t-question"],
+          "ops": [
+            {
+              "op": "set_text_content",
+              "text_id": "t-question",
+              "content": "Answered below."
+            }
+          ]
+        }
+      ]
+    },
+    "batch_op": {
+      "description": "An op of ops.v1.json, or a creating op that leaves its id to the host. In any op, an id of an existing object (stroke_id, image_id, text_id, an entry of stroke_ids) may be written \"$<k>\": the id that op k created, k being an earlier index in this batch. A new object's id may not have that form.",
+      "anyOf": [
+        { "$ref": "ops.v1.json" },
+        { "$ref": "#/$defs/host_assigned" }
+      ]
+    },
+    "host_assigned": {
+      "description": "A creating op whose id field is \"\": the host assigns \"<tag>-<n>\", where tag is the batch author with every run of other characters turned into \"-\" (\"agent:bot#2\" gives \"agent-bot-2\"; a person gives \"h\") and n counts up per tag, skipping ids already used. The result's ids map returns it under the op's index. The op's other fields are those of ops.v1.json; the host checks them once the id is in place.",
+      "type": "object",
+      "required": ["op"],
+      "oneOf": [
+        {
+          "properties": {
+            "op": { "enum": ["begin_stroke", "add_stroke"] },
+            "stroke_id": { "const": "" }
+          },
+          "required": ["stroke_id"]
+        },
+        {
+          "properties": {
+            "op": { "const": "add_image" },
+            "image_id": { "const": "" }
+          },
+          "required": ["image_id"]
+        },
+        {
+          "properties": {
+            "op": { "const": "add_text" },
+            "text_id": { "const": "" }
+          },
+          "required": ["text_id"]
+        }
+      ]
+    },
+    "result": {
+      "description": "200: the batch committed as revision rev. ids maps the index (as a string) of each op that sent \"\" to the id the host assigned. applied is the number of ops.",
+      "type": "object",
+      "properties": {
+        "rev": { "$ref": "#/$defs/revision_number" },
+        "ids": {
+          "type": "object",
+          "propertyNames": { "pattern": "^[0-9]+$" },
+          "additionalProperties": { "type": "string", "pattern": "\\S" }
+        },
+        "applied": { "type": "integer", "minimum": 1 }
+      },
+      "required": ["rev", "ids", "applied"],
+      "additionalProperties": false,
+      "examples": [
+        { "rev": 45, "ids": { "0": "agent-bot-2-1" }, "applied": 3 }
+      ]
+    },
+    "stale": {
+      "description": "409: something the batch reads or writes changed after base_revision; nothing was applied. revision is the current revision. changed lists the object ids the batch touches that changed; pages lists the pages it works on that changed as a whole. Read those again and retry with the new revision. Both lists are empty when base_revision is ahead of revision: read the whole page again.",
+      "type": "object",
+      "properties": {
+        "error": { "const": "stale" },
+        "revision": { "$ref": "#/$defs/revision_number" },
+        "changed": { "type": "array", "items": { "type": "string" } },
+        "pages": { "type": "array", "items": { "type": "string" } },
+        "message": { "type": "string" }
+      },
+      "required": ["error", "revision", "changed", "pages"],
+      "additionalProperties": false,
+      "examples": [
+        {
+          "error": "stale",
+          "revision": 47,
+          "changed": ["t-question"],
+          "pages": [],
+          "message": "changed since revision 44: t-question"
+        }
+      ]
+    },
+    "idempotency_conflict": {
+      "description": "409: the idempotency_key was already used for a batch with another body; nothing was applied.",
+      "type": "object",
+      "properties": {
+        "error": { "const": "idempotency_conflict" },
+        "idempotency_key": { "type": "string" },
+        "message": { "type": "string" }
+      },
+      "required": ["error", "idempotency_key"],
+      "additionalProperties": false
+    },
+    "refusal": {
+      "description": "400: the batch was refused and nothing was applied. index is the position of the failing op, absent when the batch as a whole is at fault. foreign lists other actors' objects an agent touched without naming them in allow_foreign.",
+      "type": "object",
+      "properties": {
+        "error": {
+          "type": "string",
+          "not": { "enum": ["stale", "idempotency_conflict"] }
+        },
+        "index": { "type": "integer", "minimum": 0 },
+        "foreign": { "type": "array", "items": { "type": "string" }, "minItems": 1 }
+      },
+      "required": ["error"],
+      "additionalProperties": false,
+      "examples": [
+        { "error": "unknown text 't-gone'", "index": 2 },
+        {
+          "error": "agent:bot#2 did not create t-question; name them in allow_foreign to change them",
+          "index": 0,
+          "foreign": ["t-question"]
+        }
+      ]
+    },
+    "broadcast": {
+      "description": "What every client receives once per committed batch, over the WebSocket. ops are the ops as applied, each a full ops.v1.json op: ids assigned, references resolved, the batch author on new objects. A client applies them in order as one step. A single op still arrives as {\"type\": \"op\", \"rev\", \"op\"}.",
+      "type": "object",
+      "properties": {
+        "type": { "const": "batch" },
+        "rev": { "$ref": "#/$defs/revision_number" },
+        "author": { "type": "string" },
+        "note": { "type": "string" },
+        "ops": {
+          "type": "array",
+          "items": { "$ref": "ops.v1.json" },
+          "minItems": 1
+        }
+      },
+      "required": ["type", "rev", "author", "note", "ops"],
+      "additionalProperties": false
+    },
+    "ws_result": {
+      "description": "What the sender of a WebSocket {\"type\": \"batch\"} message receives after the broadcast: the result, with its idempotency_key.",
+      "type": "object",
+      "properties": {
+        "type": { "const": "batch_result" },
+        "idempotency_key": { "type": "string" },
+        "rev": { "$ref": "#/$defs/revision_number" },
+        "ids": { "$ref": "#/$defs/result/properties/ids" },
+        "applied": { "type": "integer", "minimum": 1 }
+      },
+      "required": ["type", "rev", "ids", "applied"],
+      "additionalProperties": false
+    },
+    "ws_error": {
+      "description": "What a WebSocket sender receives when its ops or batch message is refused: the HTTP status and body of the same refusal, plus message (the text older clients read). A refused {\"type\": \"ops\"} message carries no idempotency_key.",
+      "type": "object",
+      "properties": {
+        "type": { "const": "error" },
+        "message": { "type": "string" },
+        "status": { "enum": [400, 409] },
+        "error": { "type": "string" },
+        "idempotency_key": {},
+        "index": { "type": "integer", "minimum": 0 },
+        "foreign": { "type": "array", "items": { "type": "string" } },
+        "revision": { "$ref": "#/$defs/revision_number" },
+        "changed": { "type": "array", "items": { "type": "string" } },
+        "pages": { "type": "array", "items": { "type": "string" } }
+      },
+      "required": ["type", "message", "status", "error"],
+      "additionalProperties": false
+    },
+    "revision": {
+      "description": "One committed revision in the host's journal (in memory; the newest are saved as the document's `history`): a single op (kind \"op\") or a whole batch (kind \"batch\"). touched maps a page id to the ids the revision created, edited or erased there; pages lists the pages it changed as a whole. A single op has no note, and its author is the op's own author field.",
+      "type": "object",
+      "properties": {
+        "rev": { "type": "integer", "minimum": 1 },
+        "kind": { "enum": ["op", "batch"] },
+        "author": { "type": "string" },
+        "note": { "type": "string" },
+        "ops": { "type": "integer", "minimum": 1 },
+        "touched": {
+          "type": "object",
+          "additionalProperties": {
+            "type": "array",
+            "items": { "type": "string" },
+            "uniqueItems": true
+          }
+        },
+        "pages": { "type": "array", "items": { "type": "string" }, "uniqueItems": true }
+      },
+      "required": ["rev", "kind", "author", "note", "ops", "touched", "pages"],
+      "additionalProperties": false
+    },
+    "changes": {
+      "description": "Document.changes_since(since): the revisions after since, oldest first, and the current revision. complete is false when the journal does not reach back to since (it starts when the host loads the board and keeps the newest 20000 revisions): read the page again.",
+      "type": "object",
+      "properties": {
+        "revision": { "$ref": "#/$defs/revision_number" },
+        "since": { "type": "integer" },
+        "complete": { "type": "boolean" },
+        "revisions": { "type": "array", "items": { "$ref": "#/$defs/revision" } }
+      },
+      "required": ["revision", "since", "complete", "revisions"],
+      "additionalProperties": false
+    }
+  }
+}

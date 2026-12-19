@@ -1,0 +1,182 @@
+<!doctype html>
+<meta charset="utf-8">
+<title>apeSketch wrap check</title>
+<!--
+  Runs the board's real wrap code (static/textwrap.js) over the cases of
+  wrap_cases.json and compares: line texts identical, widths within 0.01 px,
+  line heights, max widths and content_height exact. tests/test_textlayout.py
+  holds Python's textlayout.py to the same file.
+
+  Serve the repository root over HTTP and open this page (file:// cannot fetch):
+
+    python -m http.server 8000 --directory <repo>
+    http://127.0.0.1:8000/tests/fixtures/wrap_harness.html
+
+  Add ?host=http://127.0.0.1:<port> to check what a running apeSketch host
+  serves instead of this tree's static/ (the host answers static files with
+  CORS, so the import and the fonts load cross-origin).
+
+  The page also captures a fresh fixture from the same code: window.CAPTURE
+  (and the "capture" box) is wrap_cases.json as the board computes it. To add
+  a case, add it to CASES below, open the page, and save CAPTURE over the
+  fixture once the existing cases still pass.
+-->
+<style>
+  body { font: 13px/1.4 system-ui, sans-serif; margin: 16px; }
+  #status { font-weight: 700; }
+  .fail { color: #a11; }
+  .pass { color: #161; }
+  pre { white-space: pre-wrap; max-height: 40vh; overflow: auto; background: #f4f4f0; padding: 8px; }
+</style>
+<p id="status">loading</p>
+<pre id="out"></pre>
+<details><summary>capture (wrap_cases.json from this code)</summary><pre id="capture"></pre></details>
+<script type="module">
+const params = new URLSearchParams(location.search);
+const host = params.get("host");
+const STATIC = (host || new URL("../../src/apeSketch/host/static", location.href).href).replace(/\/$/, "");
+const FIXTURE = new URL("wrap_cases.json", location.href).href;
+
+const P = (t) => ({ kind: "p", indent: 0, runs: [{ text: t }] });
+const LOREM = "Muro de corte M1 en eje 4: espesor 30 cm, f'c 280 kg/cm2, refuerzo vertical 2 capas de 16 mm a 20 cm.";
+const CASES = [];
+let n = 0;
+const add = (name, text) => CASES.push({ id: `w${String(++n).padStart(2, "0")}`, name, text });
+for (const w of [120, 200, 320, 480, 800]) add(`para width ${w}`, { width: w, font_size: 28, bold: false, italic: false, blocks: [P(LOREM)] });
+for (const fs of [12, 16, 20, 36, 48]) add(`para fs ${fs}`, { width: 300, font_size: fs, bold: false, italic: false, blocks: [P(LOREM)] });
+add("bold box", { width: 300, font_size: 22, bold: true, italic: false, blocks: [P(LOREM)] });
+add("italic box", { width: 300, font_size: 22, bold: false, italic: true, blocks: [P(LOREM)] });
+add("bold italic box", { width: 300, font_size: 22, bold: true, italic: true, blocks: [P(LOREM)] });
+add("mixed runs", { width: 260, font_size: 20, bold: false, italic: false, blocks: [{ kind: "p", indent: 0, runs: [{ text: "Cortante " }, { text: "Vu = 85 t", bold: true }, { text: " en la base del muro, " }, { text: "verificar", italic: true }, { text: " con " }, { text: "phi Vn", font_size: 28, bold: true }, { text: " segun ACI 318-25." }] }] });
+add("long word overflow", { width: 120, font_size: 24, bold: false, italic: false, blocks: [P("Supercalifragilisticoespialidoso y otra")] });
+add("multiple spaces", { width: 200, font_size: 20, bold: false, italic: false, blocks: [P("a    b     c      d       e        f         g")] });
+add("tabs and trailing space", { width: 180, font_size: 20, bold: false, italic: false, blocks: [P("col1\tcol2\tcol3 fin   ")] });
+add("empty block", { width: 200, font_size: 20, bold: false, italic: false, blocks: [P(""), P("despues")] });
+add("ul list", { width: 260, font_size: 20, bold: false, italic: false, blocks: [{ kind: "ul", indent: 0, runs: [{ text: LOREM }] }, { kind: "ul", indent: 1, runs: [{ text: "sub item con texto largo que envuelve" }] }] });
+add("ol list deep", { width: 260, font_size: 18, bold: false, italic: false, blocks: [{ kind: "ol", indent: 0, runs: [{ text: "primero" }] }, { kind: "ol", indent: 2, runs: [{ text: LOREM }] }, { kind: "p", indent: 3, runs: [{ text: LOREM }] }] });
+add("narrow min width", { width: 10, font_size: 20, bold: false, italic: false, blocks: [P("uno dos tres")] });
+add("accents es", { width: 220, font_size: 22, bold: false, italic: false, blocks: [P("Cimentación, losa de cimentación, función, año, pequeño, ÁÉÍÓÚ ñÑ ü")] });
+add("digits punct", { width: 200, font_size: 20, bold: false, italic: false, blocks: [P("0.85·f'c = 238 kg/cm², ρ=0.0025; (1/2)·b·h³ ≈ 1.2e6 [mm⁴]")] });
+add("engineering unicode", { width: 240, font_size: 22, bold: false, italic: false, blocks: [P("φVn ≥ Ve; Vn = Acv(αc λ √f'c + ρt fy); C = Φᵀ ρ Φ")] });
+add("many paragraphs", { width: 340, font_size: 16, bold: false, italic: false, blocks: [P(LOREM), P(LOREM), P("corto"), P(LOREM)] });
+add("run size grows line", { width: 300, font_size: 16, bold: false, italic: false, blocks: [{ kind: "p", indent: 0, runs: [{ text: "pequeno " }, { text: "GRANDE", font_size: 40 }, { text: " pequeno otra vez y sigue el texto para envolver" }] }] });
+add("fractional width", { width: 233.7, font_size: 21.5, bold: false, italic: false, blocks: [P(LOREM)] });
+add("default font size", { width: 400, bold: false, italic: false, blocks: [P(LOREM)] });
+add("exact fit edge", { width: 8 + 0, font_size: 20, bold: false, italic: false, blocks: [P("x")] });
+add("question prompt", { width: 520, font_size: 24, bold: true, italic: false, blocks: [P("Q3: ¿El muro M4 trabaja como muro estructural especial o como muro ordinario?")] });
+
+const FACES = [
+  ["ArchivoNarrow-Regular", "DejaVuSans", "normal", "400"],
+  ["ArchivoNarrow-Italic", "DejaVuSans-Oblique", "italic", "400"],
+  ["ArchivoNarrow-Bold", "DejaVuSans-Bold", "normal", "700"],
+  ["ArchivoNarrow-BoldItalic", "DejaVuSans-BoldOblique", "italic", "700"],
+];
+
+/** JSON with sorted keys: the fixture is written that way. */
+function canonical(value) {
+  if (Array.isArray(value)) return `[${value.map(canonical).join(",")}]`;
+  if (value && typeof value === "object") {
+    return `{${Object.keys(value).sort().map((k) => `${JSON.stringify(k)}:${canonical(value[k])}`).join(",")}}`;
+  }
+  return JSON.stringify(value);
+}
+
+function compare(expected, got) {
+  const problems = [];
+  if (got.content_height !== expected.content_height) {
+    problems.push(`content_height ${got.content_height} != ${expected.content_height}`);
+  }
+  if (got.blocks.length !== expected.blocks.length) {
+    problems.push(`blocks ${got.blocks.length} != ${expected.blocks.length}`);
+    return { problems, maxDiff: NaN };
+  }
+  let maxDiff = 0;
+  got.blocks.forEach((b, i) => {
+    const e = expected.blocks[i];
+    if (b.max_width !== e.max_width) problems.push(`block ${i} max_width ${b.max_width} != ${e.max_width}`);
+    const gt = b.lines.map((l) => l.text);
+    const et = e.lines.map((l) => l.text);
+    if (JSON.stringify(gt) !== JSON.stringify(et)) {
+      problems.push(`block ${i} lines ${JSON.stringify(gt)} != ${JSON.stringify(et)}`);
+      return;
+    }
+    b.lines.forEach((l, j) => {
+      const el = e.lines[j];
+      maxDiff = Math.max(maxDiff, Math.abs(l.width - el.width));
+      if (l.height !== el.height) problems.push(`block ${i} line ${j} height ${l.height} != ${el.height}`);
+    });
+  });
+  if (maxDiff > 0.01) problems.push(`width off by ${maxDiff}`);
+  return { problems, maxDiff };
+}
+
+async function main() {
+  for (const [archivo, dejavu, style, weight] of FACES) {
+    for (const [family, file] of [["Archivo Narrow", archivo], ["DejaVu Sans", dejavu]]) {
+      const face = new FontFace(family, `url(${STATIC}/fonts/${file}.ttf)`, { style, weight });
+      await face.load();
+      document.fonts.add(face);
+    }
+  }
+  await document.fonts.ready;
+  const tw = await import(`${STATIC}/textwrap.js`);
+  const fixture = await (await fetch(FIXTURE, { cache: "no-store" })).json();
+  const ctx = tw.prepareTextContext(document.createElement("canvas").getContext("2d"));
+
+  const byId = new Map(fixture.cases.map((c) => [c.id, c]));
+  const results = [];
+  for (const c of CASES) {
+    const ref = byId.get(c.id);
+    const got = tw.layoutText(c.text, ctx);
+    if (!ref) {
+      results.push({ id: c.id, name: c.name, ok: false, problems: ["not in wrap_cases.json"] });
+      continue;
+    }
+    if (canonical(ref.text) !== canonical(c.text)) {
+      results.push({ id: c.id, name: c.name, ok: false, problems: ["input differs from wrap_cases.json"] });
+      continue;
+    }
+    const { problems, maxDiff } = compare(ref.expected, got);
+    results.push({ id: c.id, name: c.name, ok: problems.length === 0, max_width_diff: maxDiff, problems });
+  }
+  const failed = results.filter((r) => !r.ok);
+  const summary = {
+    static: STATIC,
+    cases: results.length,
+    fixture_cases: fixture.cases.length,
+    passed: results.length - failed.length,
+    failed: failed.length,
+    max_width_diff: Math.max(...results.map((r) => r.max_width_diff || 0)),
+    failures: failed,
+  };
+
+  const probes = {};
+  for (const [archivo, , style, weight] of FACES) {
+    const key = archivo.replace("ArchivoNarrow-", "");
+    ctx.font = `${style} ${weight} 100px ${tw.FONT_STACK}`;
+    probes[key] = Object.fromEntries(["Muro", "φ", "AV"].map((s) => [s, ctx.measureText(s).width]));
+  }
+  window.CAPTURE = {
+    generator: "tests/fixtures/wrap_harness.html over static/textwrap.js (font stack \"Archivo Narrow\", \"DejaVu Sans\", fontKerning none)",
+    user_agent: navigator.userAgent,
+    probes_100px: probes,
+    cases: CASES.map((c) => ({ ...c, expected: tw.layoutText(c.text, ctx) })),
+  };
+  window.RESULT = summary;
+  const ok = failed.length === 0 && results.length === fixture.cases.length;
+  const status = document.getElementById("status");
+  status.textContent = ok
+    ? `PASS ${summary.passed}/${summary.cases} cases (max width diff ${summary.max_width_diff.toExponential(2)} px)`
+    : `FAIL ${summary.failed} of ${summary.cases} cases`;
+  status.className = ok ? "pass" : "fail";
+  document.getElementById("out").textContent = JSON.stringify(summary, null, 2);
+  document.getElementById("capture").textContent = JSON.stringify(window.CAPTURE, null, 2);
+}
+
+main().catch((err) => {
+  window.RESULT = { error: String(err && err.stack || err) };
+  const status = document.getElementById("status");
+  status.textContent = `ERROR ${err}`;
+  status.className = "fail";
+});
+</script>

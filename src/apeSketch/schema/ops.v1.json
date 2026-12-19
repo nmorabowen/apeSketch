@@ -1,0 +1,528 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "https://nmorabowen.github.io/apeSketch/schema/ops.v1.json",
+  "title": "apeSketch op, schema v1",
+  "description": "One Op as JSON (ops.op_to_dict / ops.op_from_dict). Optional fields take the defaults op_from_dict uses; page_id defaults to \"p0\". Every op definition carries examples; tests validate each one and round-trip it through op_from_dict and op_to_dict.",
+  "type": "object",
+  "required": ["op"],
+  "properties": {
+    "op": {
+      "enum": [
+        "begin_stroke",
+        "append_points",
+        "end_stroke",
+        "erase_stroke",
+        "clear_page",
+        "set_background",
+        "add_stroke",
+        "replace_stroke_points",
+        "add_image",
+        "erase_image",
+        "transform_image",
+        "set_image_lock",
+        "add_text",
+        "set_text_content",
+        "set_text_style",
+        "transform_text",
+        "erase_text",
+        "set_text_lock",
+        "move_strokes",
+        "set_stroke_style"
+      ]
+    }
+  },
+  "oneOf": [
+    { "$ref": "#/$defs/begin_stroke" },
+    { "$ref": "#/$defs/append_points" },
+    { "$ref": "#/$defs/end_stroke" },
+    { "$ref": "#/$defs/erase_stroke" },
+    { "$ref": "#/$defs/clear_page" },
+    { "$ref": "#/$defs/set_background" },
+    { "$ref": "#/$defs/add_stroke" },
+    { "$ref": "#/$defs/replace_stroke_points" },
+    { "$ref": "#/$defs/add_image" },
+    { "$ref": "#/$defs/erase_image" },
+    { "$ref": "#/$defs/transform_image" },
+    { "$ref": "#/$defs/set_image_lock" },
+    { "$ref": "#/$defs/add_text" },
+    { "$ref": "#/$defs/set_text_content" },
+    { "$ref": "#/$defs/set_text_style" },
+    { "$ref": "#/$defs/transform_text" },
+    { "$ref": "#/$defs/erase_text" },
+    { "$ref": "#/$defs/set_text_lock" },
+    { "$ref": "#/$defs/move_strokes" },
+    { "$ref": "#/$defs/set_stroke_style" }
+  ],
+  "$defs": {
+    "object_id": {
+      "description": "Object id: non-empty, unique on its page across every kind. An add with an id already on the page is refused.",
+      "type": "string",
+      "pattern": "\\S"
+    },
+    "page_id": { "type": "string", "pattern": "\\S", "default": "p0" },
+    "author": { "type": "string", "default": "" },
+    "layer": { "type": "string" },
+    "color": { "type": "string", "pattern": "\\S" },
+    "positive": { "type": "number", "exclusiveMinimum": 0 },
+    "point": {
+      "description": "[x, y, t] or [x, y, t, pressure] in page CSS px; pressure defaults to 0.5.",
+      "type": "array",
+      "items": { "type": "number" },
+      "minItems": 3,
+      "maxItems": 4
+    },
+    "points": { "type": "array", "items": { "$ref": "#/$defs/point" } },
+    "stroke_ids": {
+      "description": "Strokes the op acts on; every one must exist (and be unlocked) or nothing changes.",
+      "type": "array",
+      "items": { "$ref": "#/$defs/object_id" },
+      "minItems": 1
+    },
+    "stroke_style": {
+      "type": "object",
+      "properties": {
+        "color": { "type": "string" },
+        "width": { "type": "number" },
+        "kind": { "enum": ["pen", "fountain", "chalk"] },
+        "tip": { "enum": ["round", "square", "chisel"] }
+      },
+      "additionalProperties": false
+    },
+    "text_run": {
+      "description": "Styled span; a missing style field inherits the text box default.",
+      "type": "object",
+      "properties": {
+        "text": { "type": "string" },
+        "font_size": { "$ref": "#/$defs/positive" },
+        "bold": { "type": "boolean" },
+        "italic": { "type": "boolean" },
+        "color": { "$ref": "#/$defs/color" }
+      }
+    },
+    "text_block": {
+      "description": "Paragraph or list item. Ops keep blocks as sent, so unknown keys are tolerated here (the stored text object is strict).",
+      "type": "object",
+      "properties": {
+        "kind": { "enum": ["p", "ul", "ol"] },
+        "indent": { "type": "integer", "minimum": 0, "maximum": 6 },
+        "runs": { "type": "array", "items": { "$ref": "#/$defs/text_run" } }
+      }
+    },
+    "blocks": { "type": "array", "items": { "$ref": "#/$defs/text_block" } },
+
+    "begin_stroke": {
+      "description": "Open a new stroke on top of the page's z-order.",
+      "type": "object",
+      "properties": {
+        "op": { "const": "begin_stroke" },
+        "stroke_id": { "$ref": "#/$defs/object_id" },
+        "author": { "$ref": "#/$defs/author" },
+        "layer": { "$ref": "#/$defs/layer", "default": "default" },
+        "page_id": { "$ref": "#/$defs/page_id" },
+        "style": { "$ref": "#/$defs/stroke_style" }
+      },
+      "required": ["op", "stroke_id"],
+      "additionalProperties": false,
+      "examples": [
+        {
+          "op": "begin_stroke",
+          "stroke_id": "s-1",
+          "author": "human",
+          "layer": "default",
+          "page_id": "p0",
+          "style": { "color": "#111111", "width": 2.5, "kind": "pen", "tip": "round" }
+        }
+      ]
+    },
+    "append_points": {
+      "description": "Add samples to an open stroke. Refused on a locked or ended stroke.",
+      "type": "object",
+      "properties": {
+        "op": { "const": "append_points" },
+        "stroke_id": { "$ref": "#/$defs/object_id" },
+        "page_id": { "$ref": "#/$defs/page_id" },
+        "points": { "$ref": "#/$defs/points", "minItems": 1 }
+      },
+      "required": ["op", "stroke_id", "points"],
+      "additionalProperties": false,
+      "examples": [
+        {
+          "op": "append_points",
+          "stroke_id": "s-1",
+          "page_id": "p0",
+          "points": [[10, 20, 0, 0.5], [14, 22, 16, 0.6]]
+        }
+      ]
+    },
+    "end_stroke": {
+      "type": "object",
+      "properties": {
+        "op": { "const": "end_stroke" },
+        "stroke_id": { "$ref": "#/$defs/object_id" },
+        "page_id": { "$ref": "#/$defs/page_id" }
+      },
+      "required": ["op", "stroke_id"],
+      "additionalProperties": false,
+      "examples": [{ "op": "end_stroke", "stroke_id": "s-1", "page_id": "p0" }]
+    },
+    "erase_stroke": {
+      "description": "Remove a whole stroke (a lock stops edits, not a whole erase).",
+      "type": "object",
+      "properties": {
+        "op": { "const": "erase_stroke" },
+        "stroke_id": { "$ref": "#/$defs/object_id" },
+        "page_id": { "$ref": "#/$defs/page_id" }
+      },
+      "required": ["op", "stroke_id"],
+      "additionalProperties": false,
+      "examples": [{ "op": "erase_stroke", "stroke_id": "s-1", "page_id": "p0" }]
+    },
+    "clear_page": {
+      "description": "Remove every object on the page.",
+      "type": "object",
+      "properties": {
+        "op": { "const": "clear_page" },
+        "page_id": { "$ref": "#/$defs/page_id" }
+      },
+      "required": ["op"],
+      "additionalProperties": false,
+      "examples": [{ "op": "clear_page", "page_id": "p0" }]
+    },
+    "set_background": {
+      "type": "object",
+      "properties": {
+        "op": { "const": "set_background" },
+        "color": { "$ref": "#/$defs/color" },
+        "page_id": { "$ref": "#/$defs/page_id" }
+      },
+      "required": ["op", "color"],
+      "additionalProperties": false,
+      "examples": [{ "op": "set_background", "color": "#1f2a24", "page_id": "p0" }]
+    },
+    "add_stroke": {
+      "description": "Insert a finished stroke: on top of the z-order, or directly above the object named by 'above' (partial erase keeps a split piece under what was over the original). Refused when 'above' is not on the page.",
+      "type": "object",
+      "properties": {
+        "op": { "const": "add_stroke" },
+        "stroke_id": { "$ref": "#/$defs/object_id" },
+        "author": { "$ref": "#/$defs/author" },
+        "layer": { "$ref": "#/$defs/layer", "default": "default" },
+        "page_id": { "$ref": "#/$defs/page_id" },
+        "points": { "$ref": "#/$defs/points", "minItems": 1 },
+        "style": { "$ref": "#/$defs/stroke_style" },
+        "above": {
+          "description": "Id of an object on the page (any kind); the new stroke lands directly above it in the z-order. Omitted: on top.",
+          "$ref": "#/$defs/object_id"
+        }
+      },
+      "required": ["op", "stroke_id", "points"],
+      "additionalProperties": false,
+      "examples": [
+        {
+          "op": "add_stroke",
+          "stroke_id": "s-2",
+          "author": "agent:claude",
+          "layer": "default",
+          "page_id": "p0",
+          "points": [[0, 0, 0, 0.5], [100, 0, 1, 0.5]],
+          "style": { "color": "#b03a2e", "width": 3, "kind": "pen", "tip": "round" }
+        },
+        {
+          "op": "add_stroke",
+          "stroke_id": "s-3",
+          "page_id": "p0",
+          "above": "s-1",
+          "points": [[0, 0, 0, 0.5], [100, 0, 1, 0.5]]
+        }
+      ]
+    },
+    "replace_stroke_points": {
+      "description": "Replace a stroke's points; empty points deletes it. Refused on a locked stroke.",
+      "type": "object",
+      "properties": {
+        "op": { "const": "replace_stroke_points" },
+        "stroke_id": { "$ref": "#/$defs/object_id" },
+        "page_id": { "$ref": "#/$defs/page_id" },
+        "points": { "$ref": "#/$defs/points", "default": [] }
+      },
+      "required": ["op", "stroke_id"],
+      "additionalProperties": false,
+      "examples": [
+        {
+          "op": "replace_stroke_points",
+          "stroke_id": "s-2",
+          "page_id": "p0",
+          "points": [[0, 0, 0, 0.5], [40, 0, 1, 0.5]]
+        },
+        { "op": "replace_stroke_points", "stroke_id": "s-2", "page_id": "p0", "points": [] }
+      ]
+    },
+    "add_image": {
+      "description": "Place an uploaded asset on top of the z-order.",
+      "type": "object",
+      "properties": {
+        "op": { "const": "add_image" },
+        "image_id": { "$ref": "#/$defs/object_id" },
+        "asset_id": { "type": "string", "pattern": "\\S" },
+        "x": { "type": "number", "default": 0 },
+        "y": { "type": "number", "default": 0 },
+        "width": { "$ref": "#/$defs/positive" },
+        "height": { "$ref": "#/$defs/positive" },
+        "author": { "$ref": "#/$defs/author" },
+        "layer": { "$ref": "#/$defs/layer", "default": "images" },
+        "page_id": { "$ref": "#/$defs/page_id" }
+      },
+      "required": ["op", "image_id", "asset_id", "width", "height"],
+      "additionalProperties": false,
+      "examples": [
+        {
+          "op": "add_image",
+          "image_id": "i-plan",
+          "asset_id": "a-0123456789abcdef",
+          "x": 40,
+          "y": 60,
+          "width": 640,
+          "height": 400,
+          "author": "agent:claude",
+          "layer": "images",
+          "page_id": "p0"
+        }
+      ]
+    },
+    "erase_image": {
+      "type": "object",
+      "properties": {
+        "op": { "const": "erase_image" },
+        "image_id": { "$ref": "#/$defs/object_id" },
+        "page_id": { "$ref": "#/$defs/page_id" }
+      },
+      "required": ["op", "image_id"],
+      "additionalProperties": false,
+      "examples": [{ "op": "erase_image", "image_id": "i-plan", "page_id": "p0" }]
+    },
+    "transform_image": {
+      "description": "Move or resize; keeps z. Refused on a locked image.",
+      "type": "object",
+      "properties": {
+        "op": { "const": "transform_image" },
+        "image_id": { "$ref": "#/$defs/object_id" },
+        "x": { "type": "number" },
+        "y": { "type": "number" },
+        "width": { "$ref": "#/$defs/positive" },
+        "height": { "$ref": "#/$defs/positive" },
+        "page_id": { "$ref": "#/$defs/page_id" }
+      },
+      "required": ["op", "image_id", "x", "y", "width", "height"],
+      "additionalProperties": false,
+      "examples": [
+        {
+          "op": "transform_image",
+          "image_id": "i-plan",
+          "x": 50,
+          "y": 70,
+          "width": 320,
+          "height": 200,
+          "page_id": "p0"
+        }
+      ]
+    },
+    "set_image_lock": {
+      "type": "object",
+      "properties": {
+        "op": { "const": "set_image_lock" },
+        "image_id": { "$ref": "#/$defs/object_id" },
+        "locked": { "type": "boolean" },
+        "page_id": { "$ref": "#/$defs/page_id" }
+      },
+      "required": ["op", "image_id", "locked"],
+      "additionalProperties": false,
+      "examples": [{ "op": "set_image_lock", "image_id": "i-plan", "locked": true, "page_id": "p0" }]
+    },
+    "add_text": {
+      "description": "Place a text box on top of the z-order. blocks (rich runs, lists) win over content when both are given.",
+      "type": "object",
+      "properties": {
+        "op": { "const": "add_text" },
+        "text_id": { "$ref": "#/$defs/object_id" },
+        "content": { "type": "string", "default": "" },
+        "x": { "type": "number", "default": 0 },
+        "y": { "type": "number", "default": 0 },
+        "width": { "$ref": "#/$defs/positive" },
+        "height": { "$ref": "#/$defs/positive" },
+        "font_size": { "$ref": "#/$defs/positive", "default": 28 },
+        "color": { "$ref": "#/$defs/color", "default": "#111111" },
+        "bold": { "type": "boolean", "default": false },
+        "italic": { "type": "boolean", "default": false },
+        "author": { "$ref": "#/$defs/author" },
+        "layer": { "$ref": "#/$defs/layer", "default": "text" },
+        "page_id": { "$ref": "#/$defs/page_id" },
+        "blocks": { "$ref": "#/$defs/blocks" }
+      },
+      "required": ["op", "text_id", "width", "height"],
+      "additionalProperties": false,
+      "examples": [
+        {
+          "op": "add_text",
+          "text_id": "t-title",
+          "content": "Wall shear",
+          "x": 100,
+          "y": 40,
+          "width": 600,
+          "height": 48,
+          "font_size": 32,
+          "color": "#111111",
+          "bold": true,
+          "italic": false,
+          "author": "agent:claude",
+          "layer": "text",
+          "page_id": "p0"
+        },
+        {
+          "op": "add_text",
+          "text_id": "t-list",
+          "content": "",
+          "x": 100,
+          "y": 120,
+          "width": 400,
+          "height": 90,
+          "font_size": 18,
+          "color": "#111111",
+          "bold": false,
+          "italic": false,
+          "author": "",
+          "layer": "text",
+          "page_id": "p0",
+          "blocks": [
+            { "kind": "p", "indent": 0, "runs": [{ "text": "Legs: " }, { "text": "12", "bold": true }] },
+            { "kind": "ul", "indent": 1, "runs": [{ "text": "flanges", "color": "#b03a2e", "font_size": 16 }] }
+          ]
+        }
+      ]
+    },
+    "set_text_content": {
+      "description": "Replace the text. Refused on a locked text.",
+      "type": "object",
+      "properties": {
+        "op": { "const": "set_text_content" },
+        "text_id": { "$ref": "#/$defs/object_id" },
+        "content": { "type": "string" },
+        "page_id": { "$ref": "#/$defs/page_id" },
+        "blocks": { "$ref": "#/$defs/blocks" }
+      },
+      "required": ["op", "text_id", "content"],
+      "additionalProperties": false,
+      "examples": [
+        { "op": "set_text_content", "text_id": "t-title", "content": "Wall shear, capacity side", "page_id": "p0" }
+      ]
+    },
+    "set_text_style": {
+      "description": "Change box defaults; needs at least one style field. Refused on a locked text.",
+      "type": "object",
+      "properties": {
+        "op": { "const": "set_text_style" },
+        "text_id": { "$ref": "#/$defs/object_id" },
+        "font_size": { "$ref": "#/$defs/positive" },
+        "color": { "$ref": "#/$defs/color" },
+        "bold": { "type": "boolean" },
+        "italic": { "type": "boolean" },
+        "page_id": { "$ref": "#/$defs/page_id" }
+      },
+      "required": ["op", "text_id"],
+      "anyOf": [
+        { "required": ["font_size"] },
+        { "required": ["color"] },
+        { "required": ["bold"] },
+        { "required": ["italic"] }
+      ],
+      "additionalProperties": false,
+      "examples": [
+        { "op": "set_text_style", "text_id": "t-title", "page_id": "p0", "font_size": 36, "italic": true }
+      ]
+    },
+    "transform_text": {
+      "description": "Move or resize the box; keeps z. Refused on a locked text.",
+      "type": "object",
+      "properties": {
+        "op": { "const": "transform_text" },
+        "text_id": { "$ref": "#/$defs/object_id" },
+        "x": { "type": "number" },
+        "y": { "type": "number" },
+        "width": { "$ref": "#/$defs/positive" },
+        "height": { "$ref": "#/$defs/positive" },
+        "font_size": { "$ref": "#/$defs/positive" },
+        "page_id": { "$ref": "#/$defs/page_id" }
+      },
+      "required": ["op", "text_id", "x", "y", "width", "height"],
+      "additionalProperties": false,
+      "examples": [
+        {
+          "op": "transform_text",
+          "text_id": "t-title",
+          "x": 120,
+          "y": 40,
+          "width": 640,
+          "height": 56,
+          "page_id": "p0",
+          "font_size": 30
+        }
+      ]
+    },
+    "erase_text": {
+      "type": "object",
+      "properties": {
+        "op": { "const": "erase_text" },
+        "text_id": { "$ref": "#/$defs/object_id" },
+        "page_id": { "$ref": "#/$defs/page_id" }
+      },
+      "required": ["op", "text_id"],
+      "additionalProperties": false,
+      "examples": [{ "op": "erase_text", "text_id": "t-title", "page_id": "p0" }]
+    },
+    "set_text_lock": {
+      "type": "object",
+      "properties": {
+        "op": { "const": "set_text_lock" },
+        "text_id": { "$ref": "#/$defs/object_id" },
+        "locked": { "type": "boolean" },
+        "page_id": { "$ref": "#/$defs/page_id" }
+      },
+      "required": ["op", "text_id", "locked"],
+      "additionalProperties": false,
+      "examples": [{ "op": "set_text_lock", "text_id": "t-title", "locked": true, "page_id": "p0" }]
+    },
+    "move_strokes": {
+      "description": "Translate strokes by (dx, dy); keeps z. Refused, moving none, when any stroke is unknown or locked.",
+      "type": "object",
+      "properties": {
+        "op": { "const": "move_strokes" },
+        "stroke_ids": { "$ref": "#/$defs/stroke_ids" },
+        "dx": { "type": "number" },
+        "dy": { "type": "number" },
+        "page_id": { "$ref": "#/$defs/page_id" }
+      },
+      "required": ["op", "stroke_ids", "dx", "dy"],
+      "additionalProperties": false,
+      "examples": [
+        { "op": "move_strokes", "stroke_ids": ["s-1", "s-2"], "dx": 12.5, "dy": -4, "page_id": "p0" }
+      ]
+    },
+    "set_stroke_style": {
+      "description": "Recolour and/or rewidth strokes; kind and tip are kept, and so is z. Needs color or width. Refused, changing none, when any stroke is unknown or locked.",
+      "type": "object",
+      "properties": {
+        "op": { "const": "set_stroke_style" },
+        "stroke_ids": { "$ref": "#/$defs/stroke_ids" },
+        "color": { "$ref": "#/$defs/color" },
+        "width": { "$ref": "#/$defs/positive" },
+        "page_id": { "$ref": "#/$defs/page_id" }
+      },
+      "required": ["op", "stroke_ids"],
+      "anyOf": [{ "required": ["color"] }, { "required": ["width"] }],
+      "additionalProperties": false,
+      "examples": [
+        { "op": "set_stroke_style", "stroke_ids": ["s-2"], "page_id": "p0", "color": "#225588", "width": 4 },
+        { "op": "set_stroke_style", "stroke_ids": ["s-1"], "page_id": "p0", "color": "#b03a2e" }
+      ]
+    }
+  }
+}

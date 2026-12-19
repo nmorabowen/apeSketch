@@ -1,0 +1,17 @@
+<svg xmlns="http://www.w3.org/2000/svg" width="1280" height="800" viewBox="0 0 1280 800">
+<rect x="0" y="0" width="1280" height="800" fill="#f4f0e6"/>
+<image data-image-id="i-a" data-asset-id="a-0001" href="/api/asset/a-0001" x="0.00" y="0.00" width="120.00" height="90.00" preserveAspectRatio="none"/>
+<image data-image-id="i-b" data-asset-id="a-0002" href="/api/asset/a-0002" x="200.00" y="10.00" width="50.00" height="50.00" preserveAspectRatio="none"/>
+<clipPath id="ape-clip-0"><rect x="150" y="100" width="220" height="60"/></clipPath>
+<g data-text-id="t-b" clip-path="url(#ape-clip-0)">
+<text data-line="0" data-marker="1" x="154" y="123.36" fill="#111111" font-size="25.2" font-weight="400" font-style="normal" font-family="'Archivo Narrow', 'DejaVu Sans'" font-kerning="none">•</text>
+<text data-line="0" x="172" y="125.51" fill="#111111" font-size="28" font-weight="700" font-style="normal" font-family="'Archivo Narrow', 'DejaVu Sans'" font-kerning="none">item</text>
+</g>
+<clipPath id="ape-clip-1"><rect x="300" y="300" width="100" height="30"/></clipPath>
+<g data-text-id="t-c" clip-path="url(#ape-clip-1)">
+<text data-line="0" x="304" y="325.51" fill="#111111" font-size="28" font-weight="400" font-style="normal" font-family="'Archivo Narrow', 'DejaVu Sans'" font-kerning="none">last</text>
+</g>
+<path data-stroke-id="s-a" data-kind="pen" data-tip="round" d="M15.00,8.00 L65.00,38.00" fill="none" stroke="#111111" stroke-width="2.000" stroke-opacity="1" stroke-linecap="round" stroke-linejoin="round"/>
+<path data-stroke-id="s-b" data-kind="chalk" data-tip="round" d="M30.00,30.00 L90.00,80.00" fill="none" stroke="#b03a2e" stroke-width="8.024" stroke-opacity="0.7" stroke-linecap="round" stroke-linejoin="round"/>
+<path data-stroke-id="s-c" data-kind="pen" data-tip="round" d="M5.00,100.00" fill="none" stroke="#225588" stroke-width="3.000" stroke-opacity="1" stroke-linecap="round" stroke-linejoin="round"/>
+</svg>

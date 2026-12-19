@@ -6,13 +6,14 @@ from dataclasses import dataclass
 from typing import Any, ClassVar
 
 from apeSketch.errors import DocumentError
-from apeSketch.ops._base import register, require_id
+from apeSketch.ops._base import Footprint, register, require_id
 
 
 @register
 @dataclass(frozen=True, slots=True)
 class ClearPage:
     kind: ClassVar[str] = "clear_page"
+    footprint: ClassVar[Footprint] = Footprint(whole_page=True, every_object=True)
 
     page_id: str = "p0"
 
@@ -31,6 +32,7 @@ class ClearPage:
 @dataclass(frozen=True, slots=True)
 class SetBackground:
     kind: ClassVar[str] = "set_background"
+    footprint: ClassVar[Footprint] = Footprint(whole_page=True)
 
     color: str
     page_id: str = "p0"

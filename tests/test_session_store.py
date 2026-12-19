@@ -2,13 +2,14 @@
 
 from __future__ import annotations
 
+import json
 from pathlib import Path
 
 import pytest
 
 from apeSketch.document import Document
 from apeSketch.host.session_store import SessionStore
-from apeSketch.ops import BeginStroke, EndStroke
+from apeSketch.ops import AddText, BeginStroke, EndStroke
 from apeSketch.session import SketchSession
 from apeSketch.substrate import LEGACY_SESSION_DOC_NAMES, SESSION_DOC_NAME
 from apeSketch.types import StrokeStyle
@@ -19,7 +20,7 @@ def _stroke(doc: Document, stroke_id: str = "s1") -> None:
         BeginStroke(
             stroke_id=stroke_id,
             author="t",
-            style=StrokeStyle(color="#111111", width=2),
+            style=StrokeStyle(color="#111111", width=2.0),
         )
     )
     doc.apply(EndStroke(stroke_id=stroke_id))
@@ -102,3 +103,62 @@ def test_replace_document_broadcasts_snapshot() -> None:
     assert message["session"]["title"] == "Kept"
     assert len(seen) == 1
     assert session.document.revision == 2
+
+
+def _saved_bytes(store: SessionStore, session_id: str) -> bytes:
+    return (store.root / session_id / SESSION_DOC_NAME).read_bytes()
+
+
+def test_saving_twice_without_changes_is_byte_identical(tmp_path: Path) -> None:
+    store = SessionStore(tmp_path / "sessions")
+    doc = Document()
+    _stroke(doc)
+    doc.apply(
+        AddText(text_id="t1", content="viga \u00f1 \u2713", x=1.0, y=2.0, width=50.0, height=20.0)
+    )
+    meta = store.create(doc, title="Niño")
+    first = _saved_bytes(store, meta.id)
+    store.save(meta.id, doc)
+    assert _saved_bytes(store, meta.id) == first
+    # A document reloaded from disk saves to the same bytes too.
+    _, loaded = store.load(meta.id)
+    store.save(meta.id, loaded)
+    assert _saved_bytes(store, meta.id) == first
+
+
+def test_saved_document_is_canonical_json(tmp_path: Path) -> None:
+    store = SessionStore(tmp_path / "sessions")
+    doc = Document()
+    _stroke(doc)
+    doc.apply(AddText(text_id="t1", content="viga \u00f1", x=1.0, y=2.0, width=50.0, height=20.0))
+    meta = store.create(doc)
+    raw = _saved_bytes(store, meta.id)
+    assert raw.endswith(b"}\n") and not raw.endswith(b"\n\n")
+    assert b"\r" not in raw
+    assert "viga \u00f1".encode() in raw  # real UTF-8, not an escape
+    text = raw.decode("utf-8")
+    assert json.dumps(json.loads(text), indent=2, sort_keys=True, ensure_ascii=False) + "\n" == text
+    assert text.startswith('{\n  "active_page_id"')
+
+
+def test_meta_json_is_canonical_too(tmp_path: Path) -> None:
+    store = SessionStore(tmp_path / "sessions")
+    meta = store.create(Document(), title="Niño")
+    raw = (store.root / meta.id / "meta.json").read_bytes()
+    assert raw.endswith(b"}\n") and b"\r" not in raw
+    assert "Niño".encode() in raw
+    keys = list(json.loads(raw))
+    assert keys == sorted(keys)
+    store.rename(meta.id, "Niño")
+    again = (store.root / meta.id / "meta.json").read_bytes()
+    assert list(json.loads(again)) == keys
+
+
+def test_a_lone_surrogate_still_saves_deterministically(tmp_path: Path) -> None:
+    doc = Document()
+    doc.apply(AddText(text_id="t1", content="x\ud800y", x=1.0, y=2.0, width=50.0, height=20.0))
+    one, two = tmp_path / "one.ape", tmp_path / "two.ape"
+    doc.save(one)
+    doc.save(two)
+    assert one.read_bytes() == two.read_bytes()
+    assert Document.load(one).page().texts["t1"].content == "x\ud800y"

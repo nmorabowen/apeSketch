@@ -16,7 +16,12 @@ from typing import Any
 
 from apeSketch.document import Document
 from apeSketch.errors import DocumentError
-from apeSketch.substrate import LEGACY_SESSION_DOC_NAMES, SESSION_DOC_NAME
+from apeSketch.substrate import (
+    LEGACY_SESSION_DOC_NAMES,
+    SESSION_DOC_NAME,
+    canonical_json,
+    write_text_atomic,
+)
 
 DEFAULT_SESSIONS_DIR = Path(".apeSketch") / "sessions"
 _DOC_NAME = SESSION_DOC_NAME
@@ -123,7 +128,7 @@ class SessionStore:
     def _write_meta(self, meta: SessionMeta) -> None:
         path = self._meta_path(meta.id)
         path.parent.mkdir(parents=True, exist_ok=True)
-        path.write_text(json.dumps(meta.to_dict(), indent=2) + "\n", encoding="utf-8")
+        write_text_atomic(path, canonical_json(meta.to_dict()))
 
     def list(self) -> list[SessionMeta]:
         items: list[SessionMeta] = []

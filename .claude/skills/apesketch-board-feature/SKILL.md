@@ -78,6 +78,12 @@ reasoning lives there, not here.
 - [ ] Inspect the screenshots for clipping, overlap, stale state after undo
       or reload, and focus. Read the console for errors. Confirm
       `window.__apeSketchBench` and `window.__apeSketchRules` still exist.
+- [ ] Writes need the room token (spec 0.5): new client `fetch` calls go
+      through `authHeaders()` in `board.js`. To see a paired tablet, press
+      Pair tablet and follow the pair page's Open board link (a LAN-origin
+      page). In the Claude Browser pane that page could not open any
+      WebSocket (HTTP writes worked); `tests/test_auth.py` covers the LAN
+      WebSocket.
 - [ ] Stop what you launched, by the PID in `<root>/host.json`, then delete
       the scratch root.
 - [ ] In the PR's "Test plan", list what you ran and what you looked at.

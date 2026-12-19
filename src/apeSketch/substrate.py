@@ -9,6 +9,10 @@ them; apeSketch is the first consumer.
 
 from __future__ import annotations
 
+import json
+import os
+import tempfile
+import time
 from pathlib import Path
 from typing import Any
 
@@ -31,6 +35,56 @@ LEGACY_APE_JSON_SESSION_DOC_NAME = f"document{LEGACY_APE_JSON_EXTENSION}"
 LEGACY_SESSION_DOC_NAME = f"document{LEGACY_SKETCH_EXTENSION}"
 #: Library document names read before the current one, newest first.
 LEGACY_SESSION_DOC_NAMES = (LEGACY_APE_JSON_SESSION_DOC_NAME, LEGACY_SESSION_DOC_NAME)
+
+
+def canonical_json(data: Any) -> str:
+    """Deterministic JSON text for anything written to a library or file.
+
+    Sorted keys, two-space indent, real UTF-8 (not ``\\uXXXX`` escapes), one
+    trailing newline. Saving an unchanged value twice gives identical bytes,
+    so a board kept in git diffs only by what changed. A string that cannot be
+    UTF-8 (a lone surrogate from the client) falls back to escapes, which are
+    still deterministic.
+    """
+    text = json.dumps(data, indent=2, sort_keys=True, ensure_ascii=False)
+    try:
+        text.encode("utf-8")
+    except UnicodeEncodeError:
+        text = json.dumps(data, indent=2, sort_keys=True, ensure_ascii=True)
+    return text + "\n"
+
+
+def _replace(source: Path, target: Path) -> None:
+    """``os.replace``, retried briefly: on Windows it is refused (access denied)
+    while another writer's replace of the same target is in flight."""
+    for attempt in range(50):
+        try:
+            os.replace(source, target)
+            return
+        except PermissionError:
+            if attempt == 49:
+                raise
+            time.sleep(0.01)
+
+
+def write_text_atomic(path: str | Path, text: str) -> None:
+    """Write ``text`` as UTF-8 with LF endings on every platform, atomically.
+
+    Bytes go to a sibling temp file that then replaces ``path``, so a reader
+    never sees half a file. ``Path.write_text`` is avoided: on Windows it
+    turns ``\\n`` into CRLF.
+    """
+    target = Path(path)
+    # A temp name of its own per write: two writers never share one temp file.
+    fd, tmp_name = tempfile.mkstemp(prefix=f".{target.name}.", suffix=".tmp", dir=target.parent)
+    tmp = Path(tmp_name)
+    try:
+        with os.fdopen(fd, "wb") as handle:
+            handle.write(text.encode("utf-8"))
+        _replace(tmp, target)
+    except BaseException:
+        tmp.unlink(missing_ok=True)
+        raise
 
 
 def title_from_filename(filename: str | None) -> str | None:
@@ -60,7 +114,7 @@ def is_ape_envelope(data: dict[str, Any]) -> bool:
 
 
 def product_from_schema(schema: str) -> str | None:
-    """Return product id from e.g. ``apeSketch.document.v0``."""
+    """Return product id from e.g. ``apeSketch.document.v1`` (any version routes alike)."""
     parts = schema.split(".")
     if len(parts) >= 3 and parts[1] == "document":
         return parts[0]

@@ -8,6 +8,13 @@ edited (ADR 0011). Checklist:
    shapes) gets a new module there.
 2. **Write the op class**: frozen slotted dataclass with
    - `kind: ClassVar[str] = "<snake_case_wire_name>"`
+   - `footprint: ClassVar[Footprint] = Footprint(...)`: the field that
+     holds the id the op creates (`creates=`), the fields that hold the
+     ids it edits or erases (`targets=`), or `whole_page=True`. Batches
+     use it to assign ids, to decide what is stale and to keep an agent
+     off objects it did not create; `register` refuses a class without
+     one. `pen=True` is for live pen ops only: they are never refused
+     as stale.
    - `@register` decorator (from `ops._base`)
    - `__post_init__` validation (use `require_id`, raise
      `DocumentError`)
@@ -24,6 +31,10 @@ edited (ADR 0011). Checklist:
 5. **Tests**:
    - add a sample instance to `SAMPLES` in `tests/test_ops.py`
      (the registry-coverage test fails until you do);
+   - add a case to `EVERY_OP` in `tests/test_batch.py` (same kind of
+     coverage test): it proves a batch holding the op commits whole or
+     not at all. A new object kind is also copied in `Page.copy`
+     (`types.py`), which is how a batch stays atomic;
    - add behavior tests for the Document handler in the matching
      `tests/test_*.py`.
 6. **Client**: handle the kind in `board.js` `applyLocalOp` (and emit

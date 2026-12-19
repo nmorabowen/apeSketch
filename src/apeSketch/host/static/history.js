@@ -140,6 +140,16 @@
       }
       case "clear_page": {
         const out = [];
+        if (Array.isArray(page.z_order)) {
+          // v1 pages keep one stacking order for every kind (ADR 0016 decision 2):
+          // re-adding in that order restores it, since each add lands on top.
+          for (const id of page.z_order) {
+            if (strokes[id]) out.push(strokeSnapshot(strokes[id], pageId));
+            else if (images[id]) out.push(...imageSnapshot(images[id], pageId));
+            else if (texts[id]) out.push(...textSnapshot(texts[id], pageId));
+          }
+          return out;
+        }
         for (const id of page.stroke_order || Object.keys(strokes)) {
           if (strokes[id]) out.push(strokeSnapshot(strokes[id], pageId));
         }
