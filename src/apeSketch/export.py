@@ -401,40 +401,66 @@ def page_to_pdf(
     shipped fonts, clipped to its box. The page is the view at ``scale * 0.75``
     points per page px. Output is deterministic (``invariant`` mode: no dates).
     """
+    return pages_to_pdf([page], assets=assets, fit=fit, scale=scale, margin=margin)
+
+
+def pages_to_pdf(
+    pages: Sequence[Page],
+    *,
+    assets: Any | None = None,
+    fit: Fit = "page",
+    scale: float = 1.0,
+    margin: float = CONTENT_MARGIN,
+) -> bytes:
+    """Draw several pages as one *vector* PDF, a PDF page each, in order (spec item 17).
+
+    Each page is drawn as :func:`page_to_pdf` draws it, ``fit`` and ``scale``
+    applied to each (a region crops every page alike). Every PDF page is
+    checked against ``MAX_PDF_POINTS`` before anything is drawn.
+    """
+    if not pages:
+        raise DocumentError("a PDF needs at least one page")
     rl_canvas = _require("reportlab.pdfgen.canvas", "PDF")
     pdfmetrics = _require("reportlab.pdfbase.pdfmetrics", "PDF")
     ttfonts = _require("reportlab.pdfbase.ttfonts", "PDF")
     utils = _require("reportlab.lib.utils", "PDF")
-    view = resolve_view(page, fit, margin=margin)
     factor = check_scale(scale)
     unit = PDF_POINTS_PER_PX * factor
-    w_pt, h_pt = view.width * unit, view.height * unit
-    if max(w_pt, h_pt) > MAX_PDF_POINTS:
-        raise DocumentError(
-            f"PDF page of {_num(w_pt)} x {_num(h_pt)} pt is over the {_num(MAX_PDF_POINTS)} pt "
-            "limit; lower the scale or crop with a region"
-        )
+    views = [resolve_view(page, fit, margin=margin) for page in pages]
+    for view in views:
+        w_pt, h_pt = view.width * unit, view.height * unit
+        if max(w_pt, h_pt) > MAX_PDF_POINTS:
+            raise DocumentError(
+                f"PDF page of {_num(w_pt)} x {_num(h_pt)} pt is over the "
+                f"{_num(MAX_PDF_POINTS)} pt limit; lower the scale or crop with a region"
+            )
     for name in all_font_file_names():
         reg = pdf_font_name(name)
         if reg not in pdfmetrics.getRegisteredFontNames():
             pdfmetrics.registerFont(ttfonts.TTFont(reg, io.BytesIO(font_file_bytes(name))))
     buf = io.BytesIO()
-    pdf = rl_canvas.Canvas(buf, pagesize=(w_pt, h_pt), invariant=1, pageCompression=1)
+    first = views[0]
+    pdf = rl_canvas.Canvas(
+        buf, pagesize=(first.width * unit, first.height * unit), invariant=1, pageCompression=1
+    )
     pdf.setTitle("apeSketch board")
     pdf.setCreator("apeSketch")
-    # Page px space, y down, origin at the view's top-left.
-    pdf.translate(0, h_pt)
-    pdf.scale(unit, -unit)
-    pdf.translate(-view.min_x, -view.min_y)
-    pdf.setFillColorRGB(*rgb(page.background))
-    pdf.rect(view.min_x, view.min_y, view.width, view.height, stroke=0, fill=1)
     deadline = time.monotonic() + svgpdf.RASTER_BUDGET
-    out = PdfOut(pdf=pdf, utils=utils, assets=assets, scale=factor, raster_deadline=deadline)
-    for obj in drawn_objects(page):
-        render = spec_of(obj).pdf
-        if render is not None:
-            render(obj, out)
-    pdf.showPage()
+    for page, view in zip(pages, views, strict=True):
+        w_pt, h_pt = view.width * unit, view.height * unit
+        pdf.setPageSize((w_pt, h_pt))
+        # Page px space, y down, origin at the view's top-left.
+        pdf.translate(0, h_pt)
+        pdf.scale(unit, -unit)
+        pdf.translate(-view.min_x, -view.min_y)
+        pdf.setFillColorRGB(*rgb(page.background))
+        pdf.rect(view.min_x, view.min_y, view.width, view.height, stroke=0, fill=1)
+        out = PdfOut(pdf=pdf, utils=utils, assets=assets, scale=factor, raster_deadline=deadline)
+        for obj in drawn_objects(page):
+            render = spec_of(obj).pdf
+            if render is not None:
+                render(obj, out)
+        pdf.showPage()
     pdf.save()
     return buf.getvalue()
 

@@ -1732,6 +1732,11 @@ class Document:
         with self._lock:
             return self._revision, self.page(page_id).copy()
 
+    def pages_snapshot(self) -> tuple[int, tuple[Page, ...]]:
+        """``(revision, a copy of every page in order)``, for an export of the whole board."""
+        with self._lock:
+            return self._revision, tuple(page.copy() for page in self._pages.values())
+
     def to_dict(self, *, history: bool = True) -> dict[str, Any]:
         """The saved form. Built from a snapshot: the lock is held for the copy only.
 

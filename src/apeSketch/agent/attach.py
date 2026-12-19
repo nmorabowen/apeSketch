@@ -358,6 +358,8 @@ class AttachBackend:
             layout=cast("dict[str, dict[str, Any]]", layout_all.get(pid) or {}),
             claims=claims,
             session=cast("dict[str, Any]", snap.get("session") or {}),
+            pages=_page_index(document, pages),
+            default_page=str(document.get("active_page_id") or ""),
         )
 
     def render_png(
@@ -410,3 +412,26 @@ class AttachBackend:
         previous = self.actor
         found = self.attach()
         return {**found, "previous_actor": previous}
+
+
+def _page_index(document: dict[str, Any], pages: dict[str, Any]) -> list[dict[str, Any]]:
+    """The snapshot's pages in order (``page_order``, else as listed): id, name, objects."""
+    raw: object = document.get("page_order")
+    named = [pid for pid in cast("list[object]", raw) if isinstance(pid, str)] if isinstance(
+        raw, list
+    ) else []
+    order = list(dict.fromkeys([*(pid for pid in named if pid in pages), *pages]))
+    out: list[dict[str, Any]] = []
+    for pid in order:
+        page: object = pages.get(pid)
+        fields = cast("dict[str, Any]", page) if isinstance(page, dict) else {}
+        z_order: object = fields.get("z_order")
+        name: object = fields.get("name", "")
+        out.append(
+            {
+                "page_id": pid,
+                "name": name if isinstance(name, str) else "",
+                "objects": len(cast("list[object]", z_order)) if isinstance(z_order, list) else 0,
+            }
+        )
+    return out

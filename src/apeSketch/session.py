@@ -39,6 +39,7 @@ from apeSketch.errors import (
 )
 from apeSketch.mathrender import Pins
 from apeSketch.ops import Op, op_from_dict, op_to_dict
+from apeSketch.ops.page import PAGE_OPS
 from apeSketch.textlayout import pages_layout
 
 Listener = Callable[[dict[str, Any]], None]
@@ -265,6 +266,8 @@ class SketchSession:
                 "op": op_to_dict(op),
             }
             self._broadcast(message, exclude)
+            if isinstance(op, PAGE_OPS):
+                self._drop_claims_of_deleted_pages()
         self._notify_change()
         return message
 
@@ -436,7 +439,8 @@ class SketchSession:
         # A claim "expires with the batch": the actor's claims on the pages it
         # just changed end with this commit (ADR 0016 §9).
         touched = {*result.revision.touched, *result.revision.pages}
-        if self.claim_store.release_committed(result.revision.author, touched):
+        released = self.claim_store.release_committed(result.revision.author, touched)
+        if released or (result.revision.pages and self._drop_claims_of_deleted_pages(False)):
             self._broadcast_claims()
         response: dict[str, Any] = {
             "rev": result.rev,
@@ -479,6 +483,8 @@ class SketchSession:
             # the commit (ADR 0016 §9).
             touched = {*result.revision.touched, *result.revision.pages}
             released = self.claim_store.release_committed(result.revision.author, touched)
+            # A page op rolled back may take a page away: its claims end with it.
+            dropped = bool(result.revision.pages) and self._drop_claims_of_deleted_pages(False)
             if result.wire is None:
                 self.broadcast_snapshot()  # carries the claims that remain
             else:
@@ -491,7 +497,7 @@ class SketchSession:
                         "ops": [op_to_dict(op) for op in result.wire],
                     }
                 )
-                if released:
+                if released or dropped:
                     self._broadcast_claims()
             response: dict[str, Any] = {
                 "rev": result.rev,
@@ -563,6 +569,13 @@ class SketchSession:
     def claims(self, page_id: str | None = None) -> list[dict[str, Any]]:
         with self._lock:
             return self.claim_store.live(page_id)
+
+    def _drop_claims_of_deleted_pages(self, broadcast: bool = True) -> bool:
+        """End the claims on pages the board no longer has. Call with the write lock held."""
+        dropped = self.claim_store.keep_pages(self.document.page_ids())
+        if dropped and broadcast:
+            self._broadcast_claims()
+        return dropped
 
     def _broadcast_claims(self) -> None:
         """Send every live claim to the listeners. Call with the write lock held."""

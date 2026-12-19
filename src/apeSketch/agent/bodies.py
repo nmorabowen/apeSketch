@@ -37,6 +37,7 @@ from __future__ import annotations
 
 import base64
 import struct
+import urllib.parse
 import uuid
 from collections.abc import Callable, Mapping, Sequence
 from dataclasses import dataclass, field
@@ -132,6 +133,10 @@ class PageView:
     """``{text_id: textlayout entry}`` (``bbox``, ``lines``, ``overflow``, ...)."""
     claims: Sequence[Mapping[str, Any]] = ()
     session: Mapping[str, Any] = field(default_factory=dict[str, Any])
+    pages: Sequence[Mapping[str, Any]] = ()
+    """Every page of the board in order: ``{page_id, name, objects}`` (spec item 17)."""
+    default_page: str = ""
+    """The page an agent reads when it names none (the Document's ``active_page_id``)."""
 
 
 class Backend(Protocol):
@@ -345,10 +350,38 @@ def _page_header(view: PageView) -> dict[str, Any]:
     page = view.page
     return {
         "page_id": page.page_id,
+        "name": page.name,
         "width": page.width,
         "height": page.height,
         "background": page.background,
     }
+
+
+def page_list(pages: Sequence[Mapping[str, Any]]) -> list[dict[str, Any]]:
+    """The pages in order, each with its place (``index``, from 0) and a deep link."""
+    return [
+        {**dict(page), "index": n, "link": deep_link(str(page.get("page_id", "")))}
+        for n, page in enumerate(pages)
+    ]
+
+
+def deep_link(
+    page_id: str,
+    *,
+    object_id: str | None = None,
+    region: tuple[float, float, float, float] | None = None,
+) -> str:
+    """The board link that opens ``page_id`` (and selects an object or frames a region).
+
+    ``/#page=<id>&obj=<id>&region=x,y,w,h``: a fragment, so the board reads it
+    and no server ever sees it. Prefix it with the board's address.
+    """
+    parts = [("page", page_id)]
+    if object_id:
+        parts.append(("obj", object_id))
+    if region is not None:
+        parts.append(("region", ",".join(f"{v:g}" for v in region)))
+    return "/#" + urllib.parse.urlencode(parts, safe=",")
 
 
 # ---------------------------------------------------------------- the tools
@@ -451,6 +484,7 @@ def _page_get(backend: Backend, args: _Args) -> Envelope:
     result: dict[str, Any] = {
         "revision": view.revision,
         "page": _page_header(view),
+        "pages": page_list(view.pages),
         "session": dict(view.session),
         "objects": objects,
         "claims": [dict(claim) for claim in view.claims],
@@ -460,6 +494,18 @@ def _page_get(backend: Backend, args: _Args) -> Envelope:
         # Erased since: asked for, no longer on the page.
         result["missing"] = sorted(wanted - {obj["id"] for obj in objects})
     return _ok(result)
+
+
+def _pages(backend: Backend, args: _Args) -> Envelope:
+    del args
+    view = backend.read_page(None)
+    return _ok(
+        {
+            "revision": view.revision,
+            "pages": page_list(view.pages),
+            "default_page": view.default_page or view.page.page_id,
+        }
+    )
 
 
 def _owner(page: Page, obj_id: str) -> str:
@@ -765,6 +811,15 @@ TOOLS: Final[tuple[ToolSpec, ...]] = (
             }
         ),
         _page_get,
+    ),
+    ToolSpec(
+        "pages",
+        "List the board's pages in order: page_id, name, how many objects, index and a deep "
+        "link (/#page=<id>; add &obj=<id> or &region=x,y,w,h). default_page is the page "
+        "read when a tool names none. Pages are changed with the ops add_page, rename_page, "
+        "move_page and delete_page; ops on an unknown page are refused.",
+        _schema({}),
+        _pages,
     ),
     ToolSpec(
         "render",

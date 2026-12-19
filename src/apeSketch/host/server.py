@@ -1018,13 +1018,22 @@ class SessionHttpHandler(BaseHTTPRequestHandler):
     def _send_render(self, fmt: str, query: dict[str, list[str]]) -> None:
         """``GET /api/export/{svg,png,pdf}``: ``fit``, ``region``, ``scale``, ``page``, ``margin``.
 
-        ``svg`` also takes ``embed_fonts=1``. Defaults keep the old SVG export:
-        the page rectangle at scale 1.
+        ``svg`` also takes ``embed_fonts=1``, and ``pdf`` takes ``pages=all``: every
+        page of the board, a PDF page each, in order (``page`` is then not read).
+        Defaults keep the old SVG export: the page rectangle at scale 1.
         """
         session = self.server.session
         try:
+            every = (_first(query, "pages") or "").lower()
+            if every not in ("", "all") or (every == "all" and fmt != "pdf"):
+                raise DocumentError("pages=all is the only pages value, and only for pdf")
             # A copy under the lock, the drawing after it: writers do not wait for the render.
-            revision, page = session.document.page_snapshot(_first(query, "page"))
+            if every == "all":
+                revision, everything = session.document.pages_snapshot()
+                page = everything[0]
+            else:
+                revision, page = session.document.page_snapshot(_first(query, "page"))
+                everything = (page,)
             fit: export.Fit = _first(query, "fit") or "page"
             region = _first(query, "region")
             if region is not None:
@@ -1045,7 +1054,7 @@ class SessionHttpHandler(BaseHTTPRequestHandler):
                 body = export.page_to_png(page, assets=session.assets, **kwargs)
                 content_type = "image/png"
             else:
-                body = export.page_to_pdf(page, assets=session.assets, **kwargs)
+                body = export.pages_to_pdf(everything, assets=session.assets, **kwargs)
                 content_type = "application/pdf"
         except RenderUnavailableError as exc:
             self._send_json(501, {"error": str(exc)})

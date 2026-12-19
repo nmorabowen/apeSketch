@@ -3,8 +3,9 @@ name: apesketch-board
 description: >
   How to work on an apeSketch board as an agent, beside a person drawing on a
   tablet and other agents: through the MCP server `python -m apeSketch.agent`
-  (tools session_list/open/new/save/rename, page_get, render, apply, revert,
-  find, changes_since, wait_for_change, measure, claim, release, reattach). Use
+  (tools session_list/open/new/save/rename, pages, page_get, render, apply,
+  revert, find, changes_since, wait_for_change, measure, claim, release,
+  reattach). Use
   it to read a board, place text, ink and pictures without overlap, answer the
   person, wait for their ink, undo a batch, and handle STALE, REFUSED and
   DETACHED. Not for
@@ -227,6 +228,31 @@ On objects of any kind (`ids`):
   unless `children: true`). An object is in one frame at most; to move a
   frame with its contents use `move`. A collapsed frame hides its children.
 
+### Pages
+
+A board has one or more pages, in an order. `pages` lists them: `page_id`,
+`name`, how many `objects`, `index` and a `link` (`/#page=<id>`; add
+`&obj=<id>` to select an object or `&region=x,y,w,h` to frame a region, and
+put the board's address in front) to give the person. `page_get` returns the
+same list as `pages`. Every reading tool (`page_get`, `render`, `find`,
+`claim`) takes `page`; without it you get `default_page`, which is not
+necessarily the page the person is looking at: each device shows its own page,
+and nothing you send moves anyone there. Send them the link instead.
+
+- `add_page` (`page_id`, required, at most 64 characters, no `/`; `name`;
+  `position` from 0, absent: the end) adds an empty page with the default
+  page's size and background.
+- `rename_page` (`page_id`, `name`), `move_page` (`page_id`, `position`).
+- `delete_page` (`page_id`) is refused while the page holds anything; with
+  `force: true` its objects go with it (you need `allow_foreign` for every
+  other actor's object, and a locked one refuses). The last page cannot go.
+- An op on a page that does not exist is refused (`INVALID_ARGUMENT`, naming
+  the page): add the page first, in the same batch if you like. Every page op
+  changes its page as a whole, so a batch on that page read before it is
+  `STALE` (`error.pages`). `revert` rolls page ops back like any other: a
+  deleted page comes back with its objects, an added one goes (refused when
+  someone put something on it since).
+
 ### Math (Typst)
 
 Math is **Typst math**, the text between the dollars of `$ ... $` (not LaTeX),
@@ -268,5 +294,6 @@ group, so a batch that moves, erases or locks a member read before that is
 `STALE` too (the group id is in `changed`). Numbers must be finite: `NaN` and
 `Infinity` are refused. An object or group id may not contain `/` (it
 names a part of a table, `<table>/<row>`).
-`page_id` defaults to `p0`. The full vocabulary and its JSON Schema are in
+`page_id` defaults to `p0` (a page op other than `rename_page` and
+`move_page` must name it). The full vocabulary and its JSON Schema are in
 `apeSketch/schema/ops.v1.json`.

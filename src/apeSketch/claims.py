@@ -182,6 +182,13 @@ class ClaimStore:
             del self._claims[claim.claim_id]
         return done
 
+    def keep_pages(self, pages: Collection[str]) -> bool:
+        """End every claim on a page not in ``pages`` (it was deleted); True when any went."""
+        gone = [cid for cid, claim in self._claims.items() if claim.page_id not in pages]
+        for cid in gone:
+            del self._claims[cid]
+        return bool(gone)
+
     def clear(self) -> bool:
         had = bool(self._claims)
         self._claims.clear()

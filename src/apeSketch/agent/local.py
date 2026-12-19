@@ -425,6 +425,8 @@ class LocalBackend:
             layout=page_layout(page),
             claims=session.claims(page.page_id),
             session=self._active(),
+            pages=session.document.page_index(),
+            default_page=session.document.active_page_id,
         )
 
     def render_png(
