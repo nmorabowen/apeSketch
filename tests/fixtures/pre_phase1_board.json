@@ -1,0 +1,102 @@
+{
+  "active_page_id": "p0",
+  "history": [
+    {
+      "author": "",
+      "kind": "batch",
+      "note": "",
+      "ops": 3,
+      "pages": [
+        "p0"
+      ],
+      "rev": 1,
+      "touched": {
+        "p0": [
+          "t1",
+          "s1"
+        ]
+      }
+    }
+  ],
+  "pages": {
+    "p0": {
+      "background": "#ffffff",
+      "height": 800.0,
+      "images": {},
+      "page_id": "p0",
+      "strokes": {
+        "s1": {
+          "author": "",
+          "group_id": null,
+          "id": "s1",
+          "kind": "stroke",
+          "layer": "default",
+          "locked": false,
+          "open": false,
+          "points": [
+            [
+              1.0,
+              2.0,
+              0.0,
+              0.5
+            ],
+            [
+              30.0,
+              40.0,
+              16.0,
+              0.5
+            ]
+          ],
+          "stroke_id": "s1",
+          "style": {
+            "color": "#111111",
+            "kind": "pen",
+            "tip": "round",
+            "width": 2.0
+          },
+          "z": 1
+        }
+      },
+      "texts": {
+        "t1": {
+          "author": "",
+          "blocks": [
+            {
+              "indent": 0,
+              "kind": "p",
+              "runs": [
+                {
+                  "text": "hi"
+                }
+              ]
+            }
+          ],
+          "bold": false,
+          "color": "#111111",
+          "content": "hi",
+          "font_size": 28.0,
+          "group_id": null,
+          "height": 30.0,
+          "id": "t1",
+          "italic": false,
+          "kind": "text",
+          "layer": "text",
+          "locked": false,
+          "text_id": "t1",
+          "width": 100.0,
+          "x": 0.0,
+          "y": 0.0,
+          "z": 0
+        }
+      },
+      "width": 1280.0,
+      "z_order": [
+        "t1",
+        "s1"
+      ]
+    }
+  },
+  "revision": 1,
+  "schema": "apeSketch.document.v1",
+  "units": "css_px"
+}

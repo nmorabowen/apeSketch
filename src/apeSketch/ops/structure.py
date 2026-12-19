@@ -6,8 +6,14 @@ through the kind registry, so a kind added later (shapes, connectors, tables)
 is moved, erased, restacked, locked and grouped with no change here.
 
 Locks: ``move`` and ``erase`` refuse a locked object (and a locked object a
-moved frame or group carries); ``set_lock``, ``reorder``, ``group`` and
-``ungroup`` work on locked objects.
+moved frame or group carries); ``erase`` also refuses a child of a locked
+frame; ``set_lock``, ``reorder``, ``group`` and ``ungroup`` work on locked
+objects.
+
+Groups in footprints: a group is not an object, but its id is journaled as a
+touched pseudo-id by ``group`` and ``ungroup``, and every op here that acts on
+group members names their groups too (``expand``). A batch based on a revision
+before someone joined or left the group is then stale (ADR 0016 §9).
 """
 
 from __future__ import annotations
@@ -17,7 +23,7 @@ from typing import Any, ClassVar, cast
 
 from apeSketch import structure
 from apeSketch.errors import DocumentError
-from apeSketch.ops._base import Footprint, register, require_id, require_str
+from apeSketch.ops._base import Footprint, finite, register, require_id, require_str
 from apeSketch.types import Page, PageObject
 
 
@@ -40,10 +46,12 @@ def _require_ids(name: str, ids: tuple[str, ...]) -> tuple[str, ...]:
 
 
 def _number(data: dict[str, Any], key: str) -> float:
-    value = data.get(key)
-    if not isinstance(value, (int, float)) or isinstance(value, bool):
-        raise DocumentError(f"{key} must be a number")
-    return float(value)
+    return finite(key, data.get(key))
+
+
+def _with_groups(page: Page, ids: list[str]) -> tuple[str, ...]:
+    """``ids`` and then the groups they are in (pseudo-ids, for staleness)."""
+    return (*ids, *(gid for gid in structure.groups_of(page, ids) if gid not in ids))
 
 
 @register
@@ -67,9 +75,11 @@ class Move:
     def __post_init__(self) -> None:
         object.__setattr__(self, "ids", _require_ids("ids", tuple(self.ids)))
         object.__setattr__(self, "page_id", require_id("page_id", self.page_id))
+        object.__setattr__(self, "dx", finite("dx", self.dx))
+        object.__setattr__(self, "dy", finite("dy", self.dy))
 
     def expand(self, page: Page) -> tuple[str, ...]:
-        return tuple(structure.carried(page, self.ids))
+        return _with_groups(page, structure.carried(page, self.ids))
 
     def apply(self, page: Page) -> None:
         moving = structure.carried(page, self.ids)
@@ -104,7 +114,8 @@ class Erase:
     """Erase objects of any kind. A group id erases every member; a frame id the frame alone.
 
     The children of an erased frame stay on the page (``erase_frame`` with
-    ``children`` erases them too). A locked object refuses the op.
+    ``children`` erases them too). A locked object, or a child of a locked
+    frame, refuses the op.
     """
 
     kind: ClassVar[str] = "erase"
@@ -118,11 +129,12 @@ class Erase:
         object.__setattr__(self, "page_id", require_id("page_id", self.page_id))
 
     def expand(self, page: Page) -> tuple[str, ...]:
-        return tuple(structure.resolve_ids(page, self.ids))
+        return _with_groups(page, structure.resolve_ids(page, self.ids))
 
     def apply(self, page: Page) -> None:
         targets = structure.resolve_ids(page, self.ids)
         structure.refuse_locked(page, targets, "erasing it needs it unlocked")
+        structure.refuse_locked_holders(page, targets)
         for oid in targets:
             page.remove(oid)
 
@@ -146,7 +158,7 @@ class Reorder:
     """
 
     kind: ClassVar[str] = "reorder"
-    footprint: ClassVar[Footprint] = Footprint(targets=("ids",), edits=())
+    footprint: ClassVar[Footprint] = Footprint(targets=("ids",), edits=(), refs=("above",))
 
     ids: tuple[str, ...]
     to: str | int | None = None
@@ -170,7 +182,7 @@ class Reorder:
             raise DocumentError("reorder: an index must not be negative")
 
     def expand(self, page: Page) -> tuple[str, ...]:
-        return tuple(structure.resolve_ids(page, self.ids))
+        return _with_groups(page, structure.resolve_ids(page, self.ids))
 
     def apply(self, page: Page) -> None:
         targets = structure.resolve_ids(page, self.ids)
@@ -218,7 +230,7 @@ class SetLock:
         object.__setattr__(self, "page_id", require_id("page_id", self.page_id))
 
     def expand(self, page: Page) -> tuple[str, ...]:
-        return tuple(structure.resolve_ids(page, self.ids))
+        return _with_groups(page, structure.resolve_ids(page, self.ids))
 
     def apply(self, page: Page) -> None:
         for oid in structure.resolve_ids(page, self.ids):
@@ -250,6 +262,10 @@ class Group:
     ``group_id`` ``""`` in a batch gets a host-assigned id. Groups do not nest:
     an object already in another group, or a group id among ``ids``, refuses
     the op; ungroup first. A group is selected, moved, locked and erased as one.
+
+    Joining a group that exists touches its members (they move with the new
+    one from now on): they are in the footprint, so an agent joining another
+    actor's group needs their ids in ``allow_foreign``.
     """
 
     kind: ClassVar[str] = "group"
@@ -263,6 +279,12 @@ class Group:
         object.__setattr__(self, "group_id", require_id("group_id", self.group_id))
         object.__setattr__(self, "ids", _require_ids("ids", tuple(self.ids)))
         object.__setattr__(self, "page_id", require_id("page_id", self.page_id))
+
+    def expand(self, page: Page) -> tuple[str, ...]:
+        members = structure.group_members(page, self.group_id)
+        if not members or page.get(self.group_id) is not None:
+            return ()
+        return (self.group_id, *members)
 
     def apply(self, page: Page) -> None:
         if page.get(self.group_id) is not None:
@@ -314,7 +336,7 @@ class Ungroup:
         object.__setattr__(self, "page_id", require_id("page_id", self.page_id))
 
     def expand(self, page: Page) -> tuple[str, ...]:
-        return tuple(structure.resolve_ids(page, self.ids))
+        return _with_groups(page, structure.resolve_ids(page, self.ids))
 
     def apply(self, page: Page) -> None:
         for oid in structure.resolve_ids(page, self.ids):

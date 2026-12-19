@@ -24,8 +24,9 @@ Every object on a page shares one envelope (ADR 0016, spec 0.1):
 
 from __future__ import annotations
 
+import logging
 from collections import Counter
-from collections.abc import Callable, Mapping
+from collections.abc import Callable, Collection, Mapping
 from dataclasses import dataclass, field
 from typing import Any, TypeVar, cast
 
@@ -83,6 +84,15 @@ V0_DRAW_ORDER: tuple[tuple[ObjectKind, str], ...] = (
 
 v0 is closed: a kind registered later never appears in a v0 file.
 """
+
+V0_COLLECTIONS: frozenset[str] = frozenset({"strokes", "images", "texts"})
+"""The per-kind maps every saved page carries, even empty (schema v0 and pre-Phase-1 v1).
+
+A kind registered later writes its map only when it holds something, so
+re-saving a file that never used it gives the same bytes (``Page.to_dict``).
+"""
+
+_log = logging.getLogger(__name__)
 
 _T = TypeVar("_T")
 
@@ -271,14 +281,39 @@ class Page:
             raise DocumentError(
                 f"id {obj_id!r} already exists on page {self.page_id!r} as {existing}"
             )
+        # A group id is never an object id (apeSketch.structure).
+        for objs in self.by_kind.values():
+            for obj in objs.values():
+                if obj.group_id == obj_id:
+                    raise DocumentError(
+                        f"id {obj_id!r} is a group on page {self.page_id!r}"
+                    )
+
+    def holder_of(self, obj_id: str) -> PageObject | None:
+        """The object holding ``obj_id`` (a frame, through ``KindSpec.children``), or ``None``."""
+        for spec in kind_specs():
+            hook = spec.children
+            if hook is None:
+                continue
+            for other in self.by_kind[spec.name].values():
+                if other.id != obj_id and obj_id in hook(other):
+                    return other
+        return None
 
     def _store(self, obj: PageObject) -> None:
         self.by_kind[spec_of(obj).name][obj.id] = obj
 
     def remove(self, obj_id: str) -> PageObject:
+        """Take ``obj_id`` off the page. A locked frame holding it refuses, before any change."""
         obj = self.get(obj_id)
         if obj is None:
             raise DocumentError(f"unknown object {obj_id!r} on page {self.page_id!r}")
+        holder = self.holder_of(obj_id)
+        if holder is not None and holder.locked:
+            raise DocumentError(
+                f"{holder.kind} {holder.id!r} is locked and holds {obj_id!r} "
+                "(unlock the frame to take it out)"
+            )
         del self.by_kind[obj.kind][obj_id]
         self.z_order.remove(obj_id)
         # Objects that refer to it (a frame's children) let it go.
@@ -292,6 +327,33 @@ class Page:
         for objs in self.by_kind.values():
             objs.clear()
         self.z_order.clear()
+
+    def retain(self, keep: Collection[str]) -> None:
+        """Remove every object not in ``keep``, in one pass (``clear_page`` keeping locked ones).
+
+        Objects that refer to a removed one let it go (``KindSpec.forget``), as
+        ``remove`` does; the kept objects keep their draw order and z.
+        """
+        kept = set(keep)
+        if not kept:
+            self.clear()
+            return
+        gone: list[str] = []
+        for objs in self.by_kind.values():
+            drop = [oid for oid in objs if oid not in kept]
+            for oid in drop:
+                del objs[oid]
+            gone.extend(drop)
+        if not gone:
+            return
+        self.z_order = [oid for oid in self.z_order if oid in kept]
+        for spec in kind_specs():
+            if spec.forget is None or spec.children is None:
+                continue
+            for other in self.by_kind[spec.name].values():
+                for child in spec.children(other):
+                    if child not in kept:
+                        spec.forget(other, child)
 
     def restack(self, order: list[str]) -> None:
         """Replace the draw order with ``order`` (a permutation) and renumber z 0..n-1."""
@@ -315,6 +377,8 @@ class Page:
         }
         for spec in kind_specs():
             objs = self.by_kind[spec.name]
+            if not objs and spec.collection not in V0_COLLECTIONS:
+                continue  # a later kind, unused: a pre-Phase-1 file re-saves byte for byte
             out[spec.collection] = {
                 oid: objs[oid].to_dict() for oid in self.z_order if oid in objs
             }
@@ -375,6 +439,7 @@ class Page:
         if any(b <= a for a, b in zip(zs, zs[1:])):
             # Stored z disagrees with the list; the list is the draw order.
             page.restack(order)
+        page.repair_structure()
         return page
 
     @classmethod
@@ -406,7 +471,78 @@ class Page:
             by_kind=by_kind,
         )
         page.restack(order)
+        page.repair_structure()
         return page
+
+    def repair_structure(self) -> list[str]:
+        """Mend frame membership and group ids a loaded file got wrong; say what changed.
+
+        The ops never produce these, but a hand-edited or foreign file can, and
+        refusing to open someone's board is worse than mending it. Each repair
+        is logged as a warning and returned:
+
+        - a frame child that is not on the page, or the frame itself, is dropped;
+        - a child held by two frames stays in the first (draw order) only;
+        - a child that would close a loop (a frame inside itself) is dropped;
+        - a group id equal to an object id is renamed to a free id.
+        """
+        notes: list[str] = []
+        holder_of: dict[str, str] = {}
+        held: dict[str, list[str]] = {}
+        for oid in self.z_order:
+            obj = self.get(oid)
+            if obj is None:
+                continue
+            spec = spec_of(obj)
+            if spec.children is None or spec.forget is None:
+                continue
+            for child in list(spec.children(obj)):
+                problem = ""
+                if child == oid:
+                    problem = "lists itself"
+                elif self.get(child) is None:
+                    problem = "names a missing object"
+                elif child in holder_of:
+                    problem = f"is also held by {holder_of[child]!r}"
+                elif _reaches(held, child, oid):
+                    problem = "would hold a frame that holds it"
+                if problem:
+                    spec.forget(obj, child)
+                    notes.append(f"frame {oid!r}: child {child!r} {problem}; dropped")
+                    continue
+                holder_of[child] = oid
+                held.setdefault(oid, []).append(child)
+        taken = {gid for gid in (o.group_id for o in self.objects()) if gid is not None}
+        for gid in sorted(taken):
+            if self.get(gid) is None:
+                continue
+            n = 1
+            while f"{gid}-group{n}" in taken or self.get(f"{gid}-group{n}") is not None:
+                n += 1
+            new = f"{gid}-group{n}"
+            taken.add(new)
+            for obj in self.objects():
+                if obj.group_id == gid:
+                    obj.group_id = new
+            notes.append(f"group {gid!r} is also an object id; renamed {new!r}")
+        for note in notes:
+            _log.warning("page %r: %s", self.page_id, note)
+        return notes
+
+
+def _reaches(held: Mapping[str, list[str]], start: str, target: str) -> bool:
+    """Whether ``target`` is ``start`` or held by it through ``held``, at any depth."""
+    todo = [start]
+    seen: set[str] = set()
+    while todo:
+        name = todo.pop()
+        if name == target:
+            return True
+        if name in seen:
+            continue
+        seen.add(name)
+        todo.extend(held.get(name, ()))
+    return False
 
 
 def _keyed(raw: object, spec: KindSpec) -> dict[str, PageObject]:

@@ -2,7 +2,8 @@
 
 Membership is explicit: ``add_frame`` names the children, ``set_frame`` adds
 and removes them. An object is in one frame at most; adding it to a frame
-takes it out of the one it was in (that frame is part of the op's footprint).
+takes it out of the one it was in (that frame is part of the op's footprint,
+and a locked one refuses: a locked frame's lock protects its membership).
 Moving a frame with its children is the generic ``move`` op; ``set_frame``
 geometry reshapes the frame alone.
 """
@@ -16,7 +17,7 @@ from typing import Any, ClassVar, cast
 from apeSketch import structure
 from apeSketch.errors import DocumentError
 from apeSketch.kinds.frame import FrameObject
-from apeSketch.ops._base import Footprint, register, require_id, require_str
+from apeSketch.ops._base import Footprint, finite, register, require_id, require_str
 from apeSketch.types import Page
 
 
@@ -31,9 +32,11 @@ def _optional_number(data: dict[str, Any], key: str) -> float | None:
     value = data.get(key)
     if value is None:
         return None
-    if not isinstance(value, (int, float)) or isinstance(value, bool):
-        raise DocumentError(f"{key} must be a number")
-    return float(value)
+    return finite(key, value)
+
+
+def _finite_or_none(name: str, value: float | None) -> float | None:
+    return None if value is None else finite(name, value)
 
 
 def _id_list(data: dict[str, Any], key: str) -> tuple[str, ...]:
@@ -68,6 +71,13 @@ def _adopt(page: Page, frame: FrameObject, ids: Sequence[str]) -> None:
             raise DocumentError(f"frame {frame.frame_id!r} cannot hold {oid!r}: it holds the frame")
     for oid in ids:
         holder = structure.container_of(page, oid)
+        if holder is not None and holder is not frame and holder.locked:
+            raise DocumentError(
+                f"{holder.kind} {holder.id!r} is locked and holds {oid!r} "
+                "(unlock the frame to take it out)"
+            )
+    for oid in ids:
+        holder = structure.container_of(page, oid)
         if holder is frame:
             continue
         if isinstance(holder, FrameObject):
@@ -85,7 +95,7 @@ class AddFrame:
 
     kind: ClassVar[str] = "add_frame"
     footprint: ClassVar[Footprint] = Footprint(
-        creates="frame_id", targets=("children",), edits=()
+        creates="frame_id", targets=("children",), edits=(), edits_expanded=True
     )
 
     frame_id: str
@@ -105,6 +115,8 @@ class AddFrame:
         object.__setattr__(self, "page_id", require_id("page_id", self.page_id))
         object.__setattr__(self, "layer", self.layer.strip() or "frames")
         object.__setattr__(self, "children", tuple(dict.fromkeys(self.children)))
+        for name in ("x", "y", "width", "height"):
+            object.__setattr__(self, name, finite(name, getattr(self, name)))
         if self.width <= 0 or self.height <= 0:
             raise DocumentError("frame width/height must be positive")
 
@@ -189,12 +201,13 @@ class SetFrame:
     Fields left out stay as they are. A new box reshapes the frame and leaves
     its children where they are (``move`` moves a frame with them). ``add``
     takes each object out of any other frame; ``remove`` names children only.
-    A locked frame refuses the op.
+    A locked frame refuses the op, and so does a locked frame ``add`` would
+    take a child from.
     """
 
     kind: ClassVar[str] = "set_frame"
     footprint: ClassVar[Footprint] = Footprint(
-        targets=("frame_id", "add", "remove"), edits=("frame_id",)
+        targets=("frame_id", "add", "remove"), edits=("frame_id",), edits_expanded=True
     )
 
     frame_id: str
@@ -213,6 +226,8 @@ class SetFrame:
         object.__setattr__(self, "page_id", require_id("page_id", self.page_id))
         object.__setattr__(self, "add", tuple(dict.fromkeys(self.add)))
         object.__setattr__(self, "remove", tuple(dict.fromkeys(self.remove)))
+        for name in ("x", "y", "width", "height"):
+            object.__setattr__(self, name, _finite_or_none(name, getattr(self, name)))
         if (self.width is not None and self.width <= 0) or (
             self.height is not None and self.height <= 0
         ):
@@ -284,8 +299,9 @@ class EraseFrame:
     """Erase a frame. Its children stay on the page unless ``children`` is true.
 
     With ``children`` everything the frame carries goes too (nested frames'
-    children, the rest of a child's group). A locked frame, or a locked object
-    among what would be erased, refuses the op.
+    children, the rest of a child's group). A locked frame, a locked object
+    among what would be erased, or a locked frame holding the frame, refuses
+    the op.
     """
 
     kind: ClassVar[str] = "erase_frame"
@@ -309,6 +325,7 @@ class EraseFrame:
         _frame(page, self.frame_id)
         doomed = structure.carried(page, [self.frame_id]) if self.children else [self.frame_id]
         structure.refuse_locked(page, doomed, "erasing it needs it unlocked")
+        structure.refuse_locked_holders(page, doomed)
         for oid in doomed:
             page.remove(oid)
 

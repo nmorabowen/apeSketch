@@ -75,6 +75,22 @@ def resolve_ids(page: Page, ids: Iterable[str]) -> list[str]:
     return list(out)
 
 
+def groups_of(page: Page, ids: Iterable[str]) -> list[str]:
+    """The groups the objects ``ids`` are in, each once (unknown ids and group ids skipped).
+
+    A group is not an object, but the ops that change membership journal its id
+    as touched (``group``, ``ungroup``), and the ops that act on members name it
+    too, so a batch based on a revision before someone left or joined the group
+    is stale (ADR 0016 §9).
+    """
+    out: dict[str, None] = {}
+    for name in ids:
+        obj = page.get(name)
+        if obj is not None and obj.group_id is not None:
+            out[obj.group_id] = None
+    return list(out)
+
+
 def _groups(page: Page) -> dict[str, list[str]]:
     groups: dict[str, list[str]] = {}
     for obj in page.objects():
@@ -193,6 +209,44 @@ def refuse_locked(page: Page, ids: Iterable[str], what: str = "") -> None:
         if obj is not None and obj.locked:
             suffix = f" ({what})" if what else ""
             raise DocumentError(f"{obj.kind} {name!r} is locked{suffix}")
+
+
+def refuse_locked_holders(page: Page, ids: Iterable[str]) -> None:
+    """Refuse erasing any of ``ids`` while a locked frame holds it.
+
+    A locked frame's lock protects its membership too (owner decision, spec
+    item 10): its children cannot be erased or taken out of it until it is
+    unlocked. A holder that is itself among ``ids`` is checked as an object.
+    """
+    locked_holders: dict[str, PageObject] = {}
+    for obj in page.objects():
+        if obj.locked:
+            for child in children_of(obj):
+                locked_holders.setdefault(child, obj)
+    if not locked_holders:
+        return
+    for name in ids:
+        holder = locked_holders.get(name)
+        if holder is not None:
+            raise DocumentError(
+                f"{holder.kind} {holder.id!r} is locked and holds {name!r} "
+                "(unlock the frame to take it out)"
+            )
+
+
+def kept_by_clear(page: Page) -> set[str]:
+    """What ``clear_page`` keeps: locked objects and what a locked frame holds directly.
+
+    Everything else on the page goes (owner decision: clear keeps locked
+    objects, as the board's Delete does; a locked frame's children cannot be
+    erased).
+    """
+    keep: set[str] = set()
+    for obj in page.objects():
+        if obj.locked:
+            keep.add(obj.id)
+            keep.update(oid for oid in children_of(obj) if page.get(oid) is not None)
+    return keep
 
 
 # ---------------------------------------------------------------- stacking

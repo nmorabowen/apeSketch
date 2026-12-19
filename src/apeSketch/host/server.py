@@ -21,7 +21,7 @@ import os
 import threading
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from pathlib import Path
-from typing import Any
+from typing import Any, cast
 from urllib.parse import parse_qs, urlparse
 
 from apeSketch import export
@@ -45,7 +45,12 @@ from apeSketch.host.qr_svg import board_qr_svg
 from apeSketch.host.session_store import SessionStore
 from apeSketch.host.ws import WsControl
 from apeSketch.session import WAIT_MAX_S, SketchSession, error_response
-from apeSketch.substrate import canonical_json, export_filename, title_from_open_request
+from apeSketch.substrate import (
+    canonical_json,
+    export_filename,
+    loads_strict,
+    title_from_open_request,
+)
 from apeSketch.textlayout import measure_request
 
 STATIC_DIR = Path(__file__).resolve().parent / "static"
@@ -828,27 +833,37 @@ class SessionHttpHandler(BaseHTTPRequestHandler):
             return
         self._send_json(200, body)
 
+    def _read_body(self) -> bytes:
+        try:
+            length = int(self.headers.get("Content-Length", "0"))
+        except ValueError as exc:
+            raise DocumentError("invalid Content-Length") from exc
+        return self.rfile.read(length) if length > 0 else b""
+
+    @staticmethod
+    def _parse_json(raw: bytes) -> object:
+        """The body as JSON; anything else (bad UTF-8, not JSON, NaN) is a 400 on every route."""
+        try:
+            return loads_strict(raw.decode("utf-8") or "null")
+        except (UnicodeDecodeError, ValueError) as exc:
+            raise DocumentError("invalid JSON") from exc
+
     def _read_json_object_optional(self) -> dict[str, Any]:
-        length = int(self.headers.get("Content-Length", "0"))
-        if length <= 0:
-            return {}
-        raw = self.rfile.read(length)
+        raw = self._read_body()
         if not raw.strip():
             return {}
-        parsed: object = json.loads(raw.decode("utf-8") or "null")
+        parsed = self._parse_json(raw)
         if parsed is None:
             return {}
         if not isinstance(parsed, dict):
             raise DocumentError("JSON body must be an object")
-        return {str(k): v for k, v in parsed.items()}
+        return {str(k): v for k, v in cast("dict[object, Any]", parsed).items()}
 
     def _read_json_object(self) -> dict[str, Any]:
-        length = int(self.headers.get("Content-Length", "0"))
-        raw = self.rfile.read(length)
-        parsed: object = json.loads(raw.decode("utf-8") or "null")
+        parsed = self._parse_json(self._read_body())
         if not isinstance(parsed, dict):
             raise DocumentError("JSON body must be an object")
-        return {str(k): v for k, v in parsed.items()}
+        return {str(k): v for k, v in cast("dict[object, Any]", parsed).items()}
 
     _STATIC_MIME = {
         ".ico": "image/x-icon",

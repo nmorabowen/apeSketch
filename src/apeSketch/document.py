@@ -29,6 +29,7 @@ from dataclasses import dataclass, replace
 from pathlib import Path
 from typing import Any, cast
 
+from apeSketch import structure
 from apeSketch.errors import BatchError, DocumentError, StaleError
 from apeSketch.history import Changes, History, Revision, make_revision
 from apeSketch.ops import (
@@ -315,7 +316,7 @@ class Document:
             resolved, assigned, counters = self._resolve_batch(ops, author)
             # What each op touches on the pages as they are now, carried
             # objects included (a moved frame's children): staleness and
-            # allow_foreign are judged on these.
+            # allow_foreign are judged on these, before anything runs...
             footprints = [op_ids(op, self._pages.get(_page_of(op))) for op in resolved]
             if base_revision is not None:
                 self._refuse_stale(base_revision, footprints)
@@ -324,13 +325,22 @@ class Document:
             staged: dict[str, Page] = {}
             self._staged = staged
             recorded: list[OpIds] = []
+            made: set[tuple[str, str]] = set()
             try:
                 for index, op in enumerate(resolved):
-                    # The journal also names what the op carried as the batch
-                    # left the page for it (a frame filled earlier in the batch).
-                    recorded.append(
-                        _merged(footprints[index], op_ids(op, self._peek_page(_page_of(op))))
+                    # ...and again on the page as the batch left it for this op:
+                    # an earlier op may have changed what it carries (joined a
+                    # group, filled a frame), and that must not slip past either.
+                    now = op_ids(op, self._peek_page(_page_of(op)))
+                    if base_revision is not None:
+                        self._refuse_stale(base_revision, [now], made=made)
+                    self._refuse_foreign(
+                        [now], author, allow_foreign, made=made, offset=index
                     )
+                    # The journal names both.
+                    recorded.append(_merged(footprints[index], now))
+                    if now.created is not None:
+                        made.add((now.page_id, now.created))
                     try:
                         self._dispatch(op)
                     except BatchError:
@@ -438,7 +448,13 @@ class Document:
                 raise BatchError(str(exc), index=index) from exc
         return resolved, assigned, counters
 
-    def _refuse_stale(self, base_revision: int, footprints: Sequence[OpIds]) -> None:
+    def _refuse_stale(
+        self,
+        base_revision: int,
+        footprints: Sequence[OpIds],
+        *,
+        made: Collection[tuple[str, str]] = (),
+    ) -> None:
         if base_revision > self._revision:
             raise StaleError(
                 f"base_revision {base_revision} is ahead of revision {self._revision}; "
@@ -447,7 +463,7 @@ class Document:
             )
         if base_revision == self._revision:
             return
-        changed, pages = self._history.changed_since(base_revision, footprints)
+        changed, pages = self._history.changed_since(base_revision, footprints, made=made)
         if changed or pages:
             what = ", ".join([*changed, *(f"page {page_id}" for page_id in pages)])
             raise StaleError(
@@ -458,20 +474,31 @@ class Document:
             )
 
     def _refuse_foreign(
-        self, footprints: Sequence[OpIds], author: str, allow_foreign: Collection[str]
+        self,
+        footprints: Sequence[OpIds],
+        author: str,
+        allow_foreign: Collection[str],
+        *,
+        made: Collection[tuple[str, str]] = (),
+        offset: int = 0,
     ) -> None:
-        """An agent may change another actor's object only when the batch lists its id."""
+        """An agent may change another actor's object only when the batch lists its id.
+
+        Objects are looked up on the page each op sees (the batch's copy once
+        it has one). ``made`` holds what earlier ops of the batch created, and
+        ``offset`` is the batch index of ``footprints[0]``.
+        """
         if not is_agent(author):
             return
         allowed = frozenset(allow_foreign)
         foreign: dict[str, None] = {}
         first: int | None = None
-        made: set[tuple[str, str]] = set()
-        for index, ids in enumerate(footprints):
-            page = self._pages.get(ids.page_id)
+        made = set(made)
+        for index, ids in enumerate(footprints, start=offset):
+            page = self._peek_page(ids.page_id)
             if page is not None:
-                names = page.z_order if ids.every_object else ids.targets
-                for obj_id in names:
+                # clear_page's targets are what it erases (ClearPage.expand).
+                for obj_id in ids.targets:
                     if (ids.page_id, obj_id) in made or obj_id in allowed:
                         continue
                     obj = page.get(obj_id)
@@ -570,8 +597,9 @@ class Document:
         stroke.open = False
 
     def _clear_page(self, op: ClearPage) -> None:
+        # Locked objects stay, and what a locked frame holds (ClearPage).
         page = self._ensure_page(op.page_id)
-        page.clear()
+        page.retain(structure.kept_by_clear(page))
 
     def _set_background(self, op: SetBackground) -> None:
         page = self._ensure_page(op.page_id)
@@ -846,9 +874,14 @@ class Document:
         """Write the document atomically and deterministically.
 
         A reader never sees half a file, and saving an unchanged document
-        twice gives identical bytes (see ``substrate.canonical_json``).
+        twice gives identical bytes (see ``substrate.canonical_json``). A
+        document holding a non-finite number is refused, never written.
         """
-        write_text_atomic(path, canonical_json(self.to_dict()))
+        try:
+            text = canonical_json(self.to_dict())
+        except ValueError as exc:
+            raise DocumentError(f"not saved: {exc}") from exc
+        write_text_atomic(path, text)
 
     @classmethod
     def load(cls, path: str | Path) -> Document:

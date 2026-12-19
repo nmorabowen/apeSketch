@@ -246,14 +246,19 @@ class History:
         return any(obj_id in index for index in self._object_rev.values())
 
     def changed_since(
-        self, base: int, footprints: Sequence[OpIds]
+        self,
+        base: int,
+        footprints: Sequence[OpIds],
+        *,
+        made: Iterable[tuple[str, str]] = (),
     ) -> tuple[tuple[str, ...], tuple[str, ...]]:
         """What a batch based on revision ``base`` would read or write that changed since.
 
         Returns ``(ids, pages)``: the ids its ops target that were touched
         after ``base``, and the pages it works on that changed as a whole
         after ``base``. Both empty means the batch can be rebased. Pen ops
-        and the objects the batch itself creates never count.
+        and the objects the batch itself creates never count (``made``: those
+        earlier ops of the batch created, when ``footprints`` is a part of it).
 
         An op on every object of a page (``clear_page``) targets all of them:
         any change to the page makes it stale. An op on the page itself only
@@ -262,7 +267,7 @@ class History:
         """
         changed: dict[str, None] = {}
         pages: dict[str, None] = {}
-        made: set[tuple[str, str]] = set()
+        made = set(made)
         for ids in footprints:
             page_id = ids.page_id
             if not ids.pen:

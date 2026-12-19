@@ -12,6 +12,7 @@ and check ``allow_foreign`` (:func:`resolve_batch`, :func:`op_ids`).
 
 from __future__ import annotations
 
+import math
 import re
 from collections.abc import Callable, Collection, Mapping, Sequence
 from dataclasses import dataclass
@@ -35,9 +36,10 @@ class Footprint:
         ``set_background``): a batch based on an earlier revision that works
         on that page is stale.
     ``every_object``
-        The op edits or erases every object on the page (``clear_page``): it
-        is stale when anything on the page changed, and an agent needs
-        ``allow_foreign`` for every object there that is not its own.
+        The op may erase any object on the page (``clear_page``): it is stale
+        when anything on the page changed. Its ``expand`` names what it
+        erases (not the locked objects it keeps); an agent needs
+        ``allow_foreign`` for each of those that is not its own.
     ``pen``
         Live ink (``begin_stroke``, ``append_points``, ``end_stroke``): never
         refused as stale.
@@ -46,6 +48,14 @@ class Footprint:
         erases): a locked object there refuses the op (spec item 10). ``None``
         means every target field, plus what the op carries (``expand``); ``()``
         means the op never meets a lock (``set_lock``, ``reorder``, ``group``).
+    ``edits_expanded``
+        With ``edits`` a tuple: the ids ``expand`` returns are changed too
+        (``set_frame`` / ``add_frame`` take a child out of its old frame, so a
+        locked old frame refuses them).
+    ``refs``
+        Fields naming an object the op only places itself against (``reorder``'s
+        ``above``): a ``$<index>`` reference resolves there, but the object is
+        not read, edited, locked or checked for ``allow_foreign``.
 
     An op class may also define ``expand(self, page) -> tuple[str, ...]``: the
     ids it touches beyond its fields, read from the page (a frame's children,
@@ -58,6 +68,8 @@ class Footprint:
     every_object: bool = False
     pen: bool = False
     edits: tuple[str, ...] | None = None
+    edits_expanded: bool = False
+    refs: tuple[str, ...] = ()
 
 
 class OpProtocol(Protocol):
@@ -137,7 +149,10 @@ def edited_ids(op: object, page: Page) -> list[str]:
     if not isinstance(footprint, Footprint):
         raise DocumentError(f"unknown op type {type(op)!r}")
     if footprint.edits is not None:
-        return _field_ids(op, footprint.edits)
+        named = _field_ids(op, footprint.edits)
+        if footprint.edits_expanded:
+            named.extend(oid for oid in op_expansion(op, page) if oid not in named)
+        return named
     return list(dict.fromkeys([*_field_ids(op, footprint.targets), *op_expansion(op, page)]))
 
 
@@ -237,7 +252,7 @@ def resolve_batch(
     for index, raw in enumerate(items):
         item: dict[str, Any] = {str(k): v for k, v in raw.items()}
         footprint = footprints[index]
-        for name in footprint.targets:
+        for name in (*footprint.targets, *footprint.refs):
             value: object = item.get(name)
             if isinstance(value, str):
                 item[name] = _deref(value, index=index, created=created)
@@ -287,6 +302,16 @@ def require_str(data: dict[str, Any], key: str) -> str:
     return value
 
 
+def finite(name: str, value: object) -> float:
+    """``value`` as a float: a number (not a bool) that is neither NaN nor infinite."""
+    if isinstance(value, bool) or not isinstance(value, (int, float)):
+        raise DocumentError(f"{name} must be a number")
+    number = float(value)
+    if not math.isfinite(number):
+        raise DocumentError(f"{name} must be finite")
+    return number
+
+
 def points_from_raw(raw: object) -> tuple[InkPoint, ...]:
     if not isinstance(raw, list):
         raise DocumentError("points must be a list")
@@ -295,7 +320,8 @@ def points_from_raw(raw: object) -> tuple[InkPoint, ...]:
         if not isinstance(item, (list, tuple)):
             raise DocumentError("each point must be a list of numbers")
         try:
-            points.append(InkPoint.from_list([float(v) for v in item]))
+            # float() would take a string such as "nan": finite numbers only.
+            points.append(InkPoint.from_list([finite("point", v) for v in item]))
         except (TypeError, ValueError) as exc:
             raise DocumentError(f"invalid point: {exc}") from exc
     return tuple(points)

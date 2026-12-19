@@ -113,13 +113,20 @@ On objects of any kind (`ids`):
 - `move` (`ids`, `dx`, `dy`) carries what they hold: a frame's children, the
   rest of a group. `erase` (`ids`; a group id erases its members).
 - `reorder` (`ids`, `to`: `front`/`back`/`forward`/`backward`/an index, or
-  `above`: an id) restacks the page's one draw order.
+  `above`: an id, `$k` too) restacks the page's one draw order.
 - `set_lock` (`ids`, `locked`). A locked object refuses moves, transforms,
   style changes and erases from everyone, you included: unlock first in the
   same batch if the person asked for the change. Restacking and grouping
-  still work. (`set_image_lock` / `set_text_lock` are old aliases.)
+  still work. A locked frame also keeps its children: erasing one, or taking
+  it into another frame, is refused until the frame is unlocked.
+  (`set_image_lock` / `set_text_lock` are old aliases.)
 - `group` (`group_id`, `ids`; `""` gets an id) and `ungroup` (`ids`: a group
-  id dissolves it, an object id leaves its group). Groups do not nest.
+  id dissolves it, an object id leaves its group). Groups do not nest. Joining
+  a group that exists touches its members (another actor's need
+  `allow_foreign`), and a group id is never an object id.
+- `clear_page` erases everything on the page except locked objects and what
+  a locked frame holds; you need `allow_foreign` for every other actor's
+  object that goes. Prefer `erase` with the ids you mean.
 - Frames: `add_frame` (`frame_id`, `x`, `y`, `width`, `height`, `title`,
   `children`), `set_frame` (`title`, `collapsed`, geometry, `add`/`remove`
   children; geometry reshapes the frame only), `erase_frame` (children stay
@@ -128,6 +135,9 @@ On objects of any kind (`ids`):
 
 Moving a frame or group touches its members, so a batch that edits a member
 read before the move comes back `STALE`, and moving another actor's members
-needs their ids in `allow_foreign`.
+needs their ids in `allow_foreign`. Joining or leaving a group changes the
+group, so a batch that moves, erases or locks a member read before that is
+`STALE` too (the group id is in `changed`). Numbers must be finite: `NaN` and
+`Infinity` are refused.
 `page_id` defaults to `p0`. The full vocabulary and its JSON Schema are in
 `apeSketch/schema/ops.v1.json`.

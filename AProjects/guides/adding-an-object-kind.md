@@ -114,7 +114,20 @@ frames with no change there. Two things a new op must get right:
   move carries a frame's children and a group's members) gives an
   `expand(self, page) -> tuple[str, ...]` method. Its result joins the
   footprint (`op_ids(op, page)`), so staleness, `allow_foreign` and the lock
-  all see the carried objects.
+  all see the carried objects. With `edits` a tuple, `edits_expanded=True`
+  makes the lock see them too (`set_frame` taking a child from a locked
+  frame). An op that acts on group members also names their group ids
+  (`structure.groups_of`): a group is a journaled pseudo-id, so joining or
+  leaving it makes older batches stale. A field that only names a place
+  (`reorder`'s `above`) goes in `refs=`: `$k` resolves there, nothing else.
+- **A locked frame keeps its children** (owner decision): `Page.remove`
+  refuses a child of a locked frame, and an op that removes several objects
+  checks them all first (`structure.refuse_locked_holders`), since a single
+  op runs on the live page with no rollback.
+- **Saved maps.** A kind registered after `strokes`, `images` and `texts`
+  writes its map only when it holds something (`Page.to_dict`), so an old
+  file re-saves byte for byte; a missing map loads as empty, and the
+  document schema must not require it.
 
 ## The board module (`static/kinds/<kind>.js`)
 

@@ -18,6 +18,7 @@ from apeSketch.errors import DocumentError
 from apeSketch.host.auth import AuthError, Caller, HostAuth, is_local_request
 from apeSketch.host.instance import iter_ws_ports
 from apeSketch.session import SketchSession, error_response
+from apeSketch.substrate import loads_strict
 
 CLOSE_UNAUTHORIZED = 4401
 CLOSE_LAN_CLOSED = 4403
@@ -172,8 +173,9 @@ async def handle_client(
         async def receiver() -> None:
             async for raw in websocket:
                 try:
-                    parsed_msg: object = json.loads(raw)
-                except json.JSONDecodeError:
+                    # NaN / Infinity are refused here, as on HTTP (substrate.loads_strict).
+                    parsed_msg: object = loads_strict(raw)
+                except ValueError:
                     await websocket.send(json.dumps({"type": "error", "message": "invalid json"}))
                     continue
                 if not isinstance(parsed_msg, dict):
