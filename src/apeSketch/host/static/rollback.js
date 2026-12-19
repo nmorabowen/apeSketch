@@ -25,6 +25,57 @@ function clone(value) {
   return JSON.parse(JSON.stringify(value));
 }
 
+const PEN = new Set(["begin_stroke", "append_points", "end_stroke"]);
+
+/**
+ * This device's ops the host had not applied when it committed the rollback
+ * `msg`: they land after it, on what it set. `log` is what the board sent,
+ * oldest first, each `{op, seen}` with `seen` the newest revision the board had
+ * heard of when it sent the op (board.js `sentLog`).
+ *
+ * An op sent once the board had heard of the revision the rollback reverts
+ * (`seen >= msg.reverts`) reached the host after that revision; had it been
+ * applied before the rollback, any object it touched would have stopped the
+ * rollback (changed since: refused, no message). So every such op that names
+ * an object the rollback set or removed is still on its way. An op sent
+ * earlier may be the reverted revision itself: it is left alone. A rollback
+ * that reverts no single revision (a restore) re-applies nothing.
+ */
+export function inFlight(log, msg) {
+  const reverts = msg && msg.reverts;
+  if (typeof reverts !== "number" || !Array.isArray(log)) return [];
+  return log.filter((entry) => entry && entry.op && typeof entry.seen === "number" && entry.seen >= reverts);
+}
+
+/**
+ * `op` cut down to the objects among `ids` (a Set): what re-applying it on top
+ * of a patch may change. A whole-object op (its kind's id field) stays whole
+ * when that object is among `ids`; the id lists of an op on several objects
+ * (`ids`, `stroke_ids`, a frame's `add` / `remove`) keep only those among
+ * `ids`. null when nothing is left, or for an op that creates an object (the
+ * host has not heard of it: it stays as it is) or changes no object.
+ */
+export function restrictOp(Kinds, op, ids) {
+  if (!op || PEN.has(op.op) || String(op.op).startsWith("add_")) return null;
+  let named = false;
+  let kept = false;
+  const out = { ...op };
+  for (const kind of Kinds.KINDS) {
+    const id = op[kind.idKey];
+    if (typeof id !== "string") continue;
+    named = true;
+    if (!ids.has(id)) return null;
+    kept = true;
+  }
+  for (const key of ["ids", "stroke_ids", "add", "remove"]) {
+    if (!Array.isArray(op[key])) continue;
+    named = true;
+    out[key] = op[key].filter((id) => ids.has(id));
+    if (out[key].length) kept = true;
+  }
+  return named && kept ? out : null;
+}
+
 /**
  * Apply one page entry of a `rollback` message to `page` (the board's copy).
  *
@@ -92,23 +143,38 @@ export function applyPagePatch(Kinds, page, patch, services) {
  * @param {(pageId: string) => object} [makePage]  a new page for an id the board lacks
  * @returns {{backgrounds: Object<string, string>, touched: string[]}}
  */
-export function applyRollback(Kinds, documentState, msg, services, makePage) {
-  const backgrounds = {};
+export function applyRollback(Kinds, documentState, msg, services, makePage, log = []) {
+  const backgrounds = Object.create(null);
   const touched = [];
+  const pages = documentState.pages;
+  const later = inFlight(log, msg);
   for (const patch of msg.pages || []) {
     const pageId = patch.page_id;
     if (typeof pageId !== "string") continue;
-    if (!documentState.pages[pageId]) {
-      documentState.pages[pageId] = makePage
+    if (!Object.prototype.hasOwnProperty.call(pages, pageId)) {
+      pages[pageId] = makePage
         ? makePage(pageId)
         : Kinds.ensureCollections({ page_id: pageId, z_order: [] });
     }
-    const result = applyPagePatch(Kinds, documentState.pages[pageId], patch, services);
+    const page = pages[pageId];
+    const result = applyPagePatch(Kinds, page, patch, services);
     if (result.background !== null) {
       backgrounds[pageId] = result.background;
-      documentState.pages[pageId].background = result.background;
+      page.background = result.background;
     }
     touched.push(...result.touched);
+    // This device's ops still on their way land on what the rollback set, on the
+    // host as here: apply them again to those objects (only those).
+    const patched = new Set(result.touched);
+    for (const { op } of later) {
+      if ((op.page_id || "p0") !== pageId) continue;
+      const again = restrictOp(Kinds, op, patched);
+      const handler = again && Kinds.OP_HANDLERS[again.op];
+      if (!handler) continue;
+      const pins = Kinds.pinErased(page, again);
+      handler(page, again, services);
+      if (pins) Kinds.releaseBindings(page, pins);
+    }
   }
   return { backgrounds, touched };
 }

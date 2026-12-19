@@ -448,7 +448,10 @@ class SketchSession:
         # just changed end with this commit (ADR 0016 §9).
         touched = {*result.revision.touched, *result.revision.pages}
         released = self.claim_store.release_committed(result.revision.author, touched)
-        if released or (result.revision.pages and self._drop_claims_of_deleted_pages(False)):
+        # Every claim and cursor on a page the batch took away ends too, whether
+        # or not the author held one there; the boards hear of both at once.
+        dropped = bool(result.revision.pages) and self._drop_claims_of_deleted_pages(False)
+        if released or dropped:
             self._broadcast_claims()
         response: dict[str, Any] = {
             "rev": result.rev,

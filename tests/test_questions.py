@@ -244,6 +244,7 @@ def test_changes_since_reports_the_question_answered() -> None:
             "status": "open",
             "answered": True,
             "answers": ["s1", "t1"],
+            "agent_answers": [],
             "changed": ["s1", "t1"],
             "by": HUMAN,
             "rev": doc.revision,

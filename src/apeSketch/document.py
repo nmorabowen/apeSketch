@@ -102,6 +102,7 @@ from apeSketch.ops._base import (
     op_ids,
     part_id,
     part_tag,
+    require_new_id,
     resolve_batch,
 )
 from apeSketch.ops.page import (
@@ -112,6 +113,7 @@ from apeSketch.ops.page import (
     MovePage,
     RenamePage,
 )
+from apeSketch.ops.question import AddQuestion, SetAnswerOf
 from apeSketch.questions import question_events
 from apeSketch.revert import (
     OBJECT_INVERSES,
@@ -378,6 +380,9 @@ def _watched(op: object, ids: OpIds, page: Page | None) -> list[str]:
 NOTE_MAX = 200
 """Longest batch note, in characters. A note is one line."""
 
+_DEFAULT_MOVES_KEPT = 1000
+"""Revisions that moved the default page a Document remembers (``Document._default_moves``)."""
+
 HISTORY_SAVE_LIMIT = 2000
 """Journal records a save keeps (the newest). ``APESKETCH_HISTORY_LIMIT`` overrides it."""
 
@@ -530,6 +535,12 @@ class Document:
         self._staged_order: list[str] | None = None
         # Last number handed out per actor tag for host-assigned ids.
         self._id_counters: dict[str, int] = {}
+        # The default page as a batch in progress left it, once a page op of it
+        # moved the default (None: unchanged). Read only while a batch runs.
+        self._staged_active: str | None = None
+        # Revisions that moved the default page (deleting it): rev -> (from, to),
+        # so rolling one back makes the page default again (in memory only).
+        self._default_moves: dict[int, tuple[str, str]] = {}
 
     @property
     def revision(self) -> int:
@@ -630,6 +641,9 @@ class Document:
             paged = isinstance(op, PAGE_OPS)
             order_before = list(self._pages)
             heads_before = _headers(self._pages, (ids.page_id,)) if paged else {}
+            op_author: object = getattr(op, "author", None)
+            if isinstance(op_author, str):
+                self._refuse_question_rules(op, op_author, ())
             self._dispatch(op)
             self._revision += 1
             author: object = getattr(op, "author", None)
@@ -771,6 +785,7 @@ class Document:
             staged: dict[str, Page] = {}
             self._staged = staged
             self._staged_order = None
+            self._staged_active = None
             staged_order: list[str] | None = None
             recorded: list[OpIds] = []
             made: set[tuple[str, str]] = set()
@@ -791,6 +806,7 @@ class Document:
                     self._refuse_foreign(
                         [now], author, allow_foreign, made=made, offset=index
                     )
+                    self._refuse_question_rules(op, author, allow_foreign, index=index)
                     # The journal names both.
                     merged = _merged(footprints[index], now)
                     recorded.append(merged)
@@ -1066,6 +1082,7 @@ class Document:
             staged: dict[str, Page] = {}
             self._staged = staged
             self._staged_order = None
+            self._staged_active = None
             staged_order: list[str] | None = None
             watched: dict[str, list[str]] = {}
             touched: dict[str, tuple[str, ...]] = {}
@@ -1144,6 +1161,13 @@ class Document:
                             [pid for pid in self._page_order() if pid != op.page_id],
                             removed=op.page_id,
                         )
+                # The revision moved the default page off a page it deleted, and the
+                # default is still where it went: the page that is back is the default.
+                default_move = self._default_moves.get(rev)
+                if default_move is not None:
+                    was, went = default_move
+                    if self._default_page() == went and was in self._page_order() and was != went:
+                        self._staged_active = was
             finally:
                 staged_order = self._staged_order
                 self._staged = None
@@ -1166,7 +1190,16 @@ class Document:
                 else ()
             )
             # Pages added, renamed, moved or taken away: every page's header, in order.
-            headers = tuple(_page_header(pid, pg) for pid, pg in after.items()) if paged else ()
+            # The default page is marked: a rollback may make a page the default again.
+            default = self._staged_active or self._active_page_id
+            headers = (
+                tuple(
+                    {**_page_header(pid, pg), **({"default": True} if pid == default else {})}
+                    for pid, pg in after.items()
+                )
+                if paged
+                else ()
+            )
             self._swap_in(staged, staged_order)
             self._revision += 1
             made = Revision(
@@ -1405,11 +1438,18 @@ class Document:
         Inside a batch it changes the batch's order and copies (``_swap_in`` commits them).
         """
         if self._staged is not None:
+            old = self._page_order()
             self._staged_order = order
             if added is not None:
                 self._staged[added.page_id] = added
             if removed is not None:
                 self._staged.pop(removed, None)
+            # The default page settles after each op, as on the board (pages.js
+            # applyPageOp): a later op of the batch sees the new default.
+            active = self._default_page()
+            if active not in order:
+                at = old.index(active) if active in old else 0
+                self._staged_active = order[min(at, len(order) - 1)]
             return
         pages = dict(self._pages)
         if added is not None:
@@ -1429,20 +1469,41 @@ class Document:
 
     def _swap_in(self, staged: Mapping[str, Page], order: list[str] | None) -> None:
         """Commit a batch's copies of pages (and its page order, when it changed it)."""
+        moved, self._staged_active = self._staged_active, None
         if order is None:
             self._pages.update(staged)
             return
         old = list(self._pages)
+        before = self._active_page_id
         self._pages = self._pages_after(staged, order)
+        if moved is not None and moved in self._pages:
+            self._active_page_id = moved
         self._settle_active(old)
+        self._note_default(before)
+
+    def _default_page(self) -> str:
+        """The default page as the current op sees it (an earlier op of the batch may move it)."""
+        if self._staged is not None and self._staged_active is not None:
+            return self._staged_active
+        return self._active_page_id
 
     def _settle_active(self, old: Sequence[str]) -> None:
         """The default page was deleted: the page that took its place is the default now."""
         if self._active_page_id in self._pages:
             return
+        before = self._active_page_id
         at = list(old).index(self._active_page_id) if self._active_page_id in old else 0
         order = list(self._pages)
         self._active_page_id = order[min(at, len(order) - 1)]
+        self._note_default(before)
+
+    def _note_default(self, before: str) -> None:
+        """Remember that the revision being committed moved the default page from ``before``."""
+        if self._active_page_id == before:
+            return
+        self._default_moves[self._revision + 1] = (before, self._active_page_id)
+        while len(self._default_moves) > _DEFAULT_MOVES_KEPT:
+            del self._default_moves[next(iter(self._default_moves))]
 
     def _add_page(self, op: AddPage) -> None:
         order = self._page_order()
@@ -1450,7 +1511,7 @@ class Document:
             raise DocumentError(f"page {op.page_id!r} already exists")
         if len(order) >= MAX_PAGES:
             raise DocumentError(f"a board holds at most {MAX_PAGES} pages")
-        model = self._peek_page(self._active_page_id) or self._peek_page(order[0])
+        model = self._peek_page(self._default_page()) or self._peek_page(order[0])
         page = Page(page_id=op.page_id, name=op.name)
         if model is not None:
             page.width, page.height, page.background = model.width, model.height, model.background
@@ -1508,6 +1569,11 @@ class Document:
         # (kinds/connector.py): note those ends first. Only those: pinning routes
         # a connector, and an op that erases nothing (live ink, an edit) pins none.
         footprint = getattr(type(op), "footprint", None)
+        if isinstance(footprint, Footprint) and footprint.creates is not None:
+            # A new id must be a safe key on the board (ops._base.JS_RESERVED_IDS).
+            created: object = getattr(op, footprint.creates, None)
+            if isinstance(created, str):
+                require_new_id(footprint.creates, created)
         page = self._peek_page(page_id)
         pins: dict[str, object] = {}
         if page is not None and not (isinstance(footprint, Footprint) and footprint.pen):
@@ -1669,6 +1735,82 @@ class Document:
                 foreign=foreign,
             )
 
+    def _refuse_question_rules(
+        self,
+        op: Op,
+        author: str,
+        allow_foreign: Collection[str],
+        *,
+        index: int | None = None,
+    ) -> None:
+        """What an agent may do with questions (spec item 14); a person is never refused here.
+
+        Questions are for the person to answer. An agent that links its own ink
+        or text to a question (``answer_of`` on ``add_stroke`` / ``add_text``, or
+        ``set_answer_of``) needs that question in ``allow_foreign`` unless it
+        asked it itself; ``changes_since`` names the answers an agent wrote
+        (``agent_answers``). An agent may not ask a new question under an id
+        that answers on the page still name (a question erased since): the new
+        one would take the old one's answers. Rolling the erase back
+        (``revert_batch``) brings the old question back with its answers.
+        """
+        if not is_agent(author):
+            return
+        page = self._peek_page(getattr(op, "page_id", None))
+        if page is None:
+            return  # the op refuses: unknown page
+        if isinstance(op, AddQuestion):
+            if page.get(op.question_id) is None and question_kind.linked_to(
+                page, op.question_id
+            ):
+                raise BatchError(
+                    f"answers on page {page.page_id!r} still name question {op.question_id!r} "
+                    "(a question erased since): ask under another id, or \"\" for one",
+                    index=index,
+                )
+            return
+        if isinstance(op, (AddText, AddStroke)):
+            target = op.answer_of or None
+        elif isinstance(op, SetAnswerOf):
+            target = op.question_id
+        else:
+            return
+        if target is None or target in allow_foreign:
+            return
+        question = page.questions.get(target)
+        if question is None or question.author == author:
+            return  # unknown: the op refuses; its own question: answer away
+        raise BatchError(
+            f"{author} did not ask question {target!r}: questions are for the person to "
+            "answer; name it in allow_foreign to answer it anyway",
+            index=index,
+            foreign=(target,),
+        )
+
+    @staticmethod
+    def _answer_target(page: Page, answer_of: str | None, author: str) -> str | None:
+        """The question a new stroke or text box answers, from its ``answer_of`` (spec item 14).
+
+        An agent's must be an open question on the same page, or the op is
+        refused. A person's board names one when undo brings an answer back or
+        the eraser splits an answer stroke: the link stays while the question is
+        on the page (open or closed) and is dropped when it is not.
+        """
+        if not answer_of:
+            return None
+        question = page.questions.get(answer_of)
+        if not is_agent(author):
+            return answer_of if question is not None else None
+        if question is None:
+            raise DocumentError(
+                f"answer_of {answer_of!r} is not a question on page {page.page_id!r}"
+            )
+        if question.status != "open":
+            raise DocumentError(
+                f"question {answer_of!r} is {question.status}: it takes no new answers"
+            )
+        return answer_of
+
     def _ensure_page(self, page_id: str) -> Page:
         """The page ``page_id`` an op changes; an unknown page refuses the op (``add_page`` first).
 
@@ -1741,7 +1883,7 @@ class Document:
             layer=op.layer,
             author=op.author,
             open=False,
-            answer_of=op.answer_of or None,
+            answer_of=self._answer_target(page, op.answer_of, op.author),
         )
         if op.above is None:
             page.add(stroke)
@@ -1831,7 +1973,7 @@ class Document:
                 author=op.author,
                 layer=op.layer,
                 blocks=blocks,
-                answer_of=op.answer_of or None,
+                answer_of=self._answer_target(page, op.answer_of, op.author),
             )
         )
         if op.answer_of is None:

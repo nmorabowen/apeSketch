@@ -2,12 +2,19 @@
 
 from __future__ import annotations
 
+import re
 from dataclasses import dataclass
 from typing import Any, ClassVar
 
 from apeSketch import structure
 from apeSketch.errors import DocumentError
-from apeSketch.ops._base import Footprint, register, require_id
+from apeSketch.ops._base import (
+    UNSAFE_ID_CHARS,
+    Footprint,
+    register,
+    require_id,
+    require_new_id,
+)
 from apeSketch.types import Page
 
 
@@ -75,6 +82,13 @@ class SetBackground:
 PAGE_ID_MAX = 64
 """Longest id a new page may take."""
 
+PAGE_ID_RE = re.compile(r"[A-Za-z0-9][A-Za-z0-9_-]{0,63}")
+"""What the id of a new page looks like: it goes in deep links and in the board's maps.
+
+A page saved before the rule keeps its id (any non-empty string without
+``/``): it loads, and every op may still name it.
+"""
+
 PAGE_NAME_MAX = 80
 """Longest page name, in characters. A name is one line."""
 
@@ -83,10 +97,18 @@ MAX_PAGES = 200
 
 
 def page_name(value: object) -> str:
-    """A page name from the wire: a string of one line, at most ``PAGE_NAME_MAX`` characters."""
+    """A page name from the wire: a string of one line, at most ``PAGE_NAME_MAX`` characters.
+
+    Control characters (but the line breaks, which refuse it) and
+    bidirectional overrides are dropped: a name is shown in every board's page
+    strip, and an override there would reverse the text after it
+    (``static/pages.js`` ``cleanPageName`` drops the same).
+    """
     if not isinstance(value, str):
         raise DocumentError("name must be a string")
     name = value.strip()
+    if "\n" not in name and "\r" not in name:
+        name = UNSAFE_ID_CHARS.sub("", name).strip()
     if "\n" in name or "\r" in name or len(name) > PAGE_NAME_MAX:
         raise DocumentError(f"name must be one line of at most {PAGE_NAME_MAX} characters")
     return name
@@ -125,10 +147,12 @@ class AddPage:
 
     def __post_init__(self) -> None:
         page_id = require_id("page_id", self.page_id)
-        if "/" in page_id or len(page_id) > PAGE_ID_MAX:
+        if PAGE_ID_RE.fullmatch(page_id) is None:
             raise DocumentError(
-                f"page_id of a new page must be at most {PAGE_ID_MAX} characters, without '/'"
+                f"page_id of a new page must be at most {PAGE_ID_MAX} letters, digits, _ or - "
+                f"starting with a letter or digit (so without '/'), not {page_id!r}"
             )
+        require_new_id("page_id", page_id)
         object.__setattr__(self, "page_id", page_id)
         object.__setattr__(self, "name", page_name(self.name))
         if self.position is not None:

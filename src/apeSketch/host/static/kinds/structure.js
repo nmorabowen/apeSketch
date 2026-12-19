@@ -241,7 +241,7 @@ export function clearPage(page, b) {
   const kept = keptByClear(page);
   for (const kind of registry.KINDS) {
     const objs = page[kind.collection] || {};
-    const next = {};
+    const next = Object.create(null); // a map keyed by wire ids (kinds/index.js safeMap)
     for (const [id, obj] of Object.entries(objs)) if (kept.has(id)) next[id] = obj;
     page[kind.collection] = next;
   }

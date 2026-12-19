@@ -497,7 +497,7 @@
       "additionalProperties": false
     },
     "question_event": {
-      "description": "A question as it is now. answered: it has at least one answer on the page (status says whether it still takes more). answers: every answer, bottom of the z-order first. changed: the answers touched since (new, edited, unlinked or erased). by / rev: the actor and revision of the latest of those changes, else of the latest change to the question itself.",
+      "description": "A question as it is now. answered: it has at least one answer on the page (status says whether it still takes more). answers: every answer, bottom of the z-order first (an empty text box is none yet). agent_answers: those an agent wrote, not the person (an agent answers only a question it asked, or with allow_foreign). changed: the answers touched since (new, edited, unlinked or erased). by / rev: the actor and revision of the latest of those changes, else of the latest change to the question itself.",
       "type": "object",
       "properties": {
         "question": { "type": "string" },
@@ -506,11 +506,12 @@
         "status": { "enum": ["open", "answered"] },
         "answered": { "type": "boolean" },
         "answers": { "type": "array", "items": { "type": "string" } },
+        "agent_answers": { "type": "array", "items": { "type": "string" } },
         "changed": { "type": "array", "items": { "type": "string" } },
         "by": { "type": "string" },
         "rev": { "$ref": "#/$defs/revision_number" }
       },
-      "required": ["question", "page_id", "content", "status", "answered", "answers", "changed", "by", "rev"],
+      "required": ["question", "page_id", "content", "status", "answered", "answers", "agent_answers", "changed", "by", "rev"],
       "additionalProperties": false
     }
   }

@@ -51,7 +51,9 @@ python -m apeSketch.agent --file <board.ape> --client <your name>
 3. **One `apply`** with `base_revision` = the revision you read, a one-line
    `note`, and all the ops. It commits all or none, as one revision.
    - New ids: send `""` and read them back from `ids` (keyed by op index). A
-     later op in the same batch names op k's object as `"$k"`.
+     later op in the same batch names op k's object as `"$k"`. An id you pick
+     yourself may not be `__proto__`, `constructor`, `toString` or another name
+     every JavaScript object has, nor hold control characters (`REFUSED`).
    - Your claims on that page end when the batch commits.
 4. **Look.** `render` (fit `content`, `region` or `object`) and check the
    picture: nothing clipped, nothing on top of something else, text readable.
@@ -163,9 +165,11 @@ or type in the answer zone.
    the host sizes the band to the prompt. Place it in free space, as any object.
 2. **Wait.** `wait_for_change(rev)` with the revision `apply` returned. When
    the person answers, its result lists `questions`:
-   `{"question": "q3", "answered": true, "answers": [ids], "changed": [ids],
-   "by": "<actor>", "rev": n}` (`changes_since` gives the same list). Keep
-   waiting while the person is still writing (they may add strokes).
+   `{"question": "q3", "answered": true, "answers": [ids], "agent_answers": [ids],
+   "changed": [ids], "by": "<actor>", "rev": n}` (`changes_since` gives the
+   same list; `agent_answers` are answers an agent wrote, not the person). Keep
+   waiting while the person is still writing (they may add strokes). An empty
+   text box in the zone is no answer until they type in it.
 3. **Read.** `questions(id="q3")` returns each answer (`kind`, `author`,
    `bbox`; a text box's `content`), `typed` (the typed answers joined) and
    `answer_region`. For handwriting, `render` with `fit="region"` and
@@ -180,10 +184,15 @@ or type in the answer zone.
 How answers are linked: a **person's** stroke that ends, or text box placed,
 with its centre in an open question's zone answers it, in the same revision
 (`answer_of` on the stroke or text). Where zones overlap, the topmost question
-wins. Your own ink and text are never linked by the zone: link with
+wins. Your own ink and text are never linked by the zone. Questions are for
+the person to answer: you may link your own ink or text only to a question
+**you asked**, or to another one named in `allow_foreign` (it is then listed
+in `agent_answers`, never passed off as the person's). Link with
 `set_answer_of` (`ids`, `question_id`, or `null` to unlink; the person's ink
-needs `allow_foreign`), or `answer_of` on `add_stroke` / `add_text`. Moving an
-answer does not unlink it; erasing a question leaves its answers' links.
+needs `allow_foreign`), or `answer_of` on `add_stroke` / `add_text` (an open
+question on the same page, else `REFUSED`). Moving an answer does not unlink
+it; erasing a question leaves its answers' links, so a new question cannot
+take that id while they are there (`REFUSED`: use another id, or `""`).
 
 ## Ops you will use
 
@@ -311,7 +320,10 @@ same list as `pages`. Every reading tool (`page_get`, `render`, `find`,
 necessarily the page the person is looking at: each device shows its own page,
 and nothing you send moves anyone there. Send them the link instead.
 
-- `add_page` (`page_id`, required, at most 64 characters, no `/`; `name`;
+- `add_page` (`page_id`, required: at most 64 letters, digits, `_` or `-`,
+  starting with a letter or digit, and not `constructor`, `toString` or another
+  name every JavaScript object has; `name` (control and bidi characters are
+  dropped);
   `position` from 0, absent: the end) adds an empty page with the default
   page's size and background.
 - `rename_page` (`page_id`, `name`), `move_page` (`page_id`, `position`).

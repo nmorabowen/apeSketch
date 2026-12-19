@@ -56,7 +56,14 @@ from typing import Any, ClassVar, Final, cast
 from apeSketch.errors import DocumentError
 from apeSketch.kinds import table as table_kind
 from apeSketch.kinds.table import TableCell, TableColumn, TableObject, TableRow
-from apeSketch.ops._base import Footprint, part_id, register, require_id, require_str
+from apeSketch.ops._base import (
+    Footprint,
+    part_id,
+    register,
+    require_id,
+    require_new_id,
+    require_str,
+)
 from apeSketch.types import Page
 
 
@@ -203,6 +210,8 @@ class AddTable:
         object.__setattr__(self, "layer", self.layer.strip() or "tables")
         columns, rows = _checked(table_kind.parse_grid, list(self.columns), list(self.rows))
         _refuse_cells(len(rows), len(columns))
+        for part in (*columns, *rows):
+            require_new_id("part id", part.id)
         object.__setattr__(self, "columns", tuple(c.to_dict() for c in columns))
         object.__setattr__(self, "rows", tuple(r.to_dict() for r in rows))
         object.__setattr__(self, "x", _checked(table_kind.check_number, "x", self.x))
@@ -377,6 +386,7 @@ class InsertRow:
         object.__setattr__(self, "table_id", require_id("table_id", self.table_id))
         object.__setattr__(self, "page_id", require_id("page_id", self.page_id))
         _checked(table_kind.check_part_id, "row", self.row_id)
+        require_new_id("row_id", self.row_id)
         object.__setattr__(self, "before", _optional_id("row", self.before))
         object.__setattr__(self, "cells", _cells_wire(self.cells, "column"))
 
@@ -509,6 +519,7 @@ class InsertColumn:
         object.__setattr__(self, "table_id", require_id("table_id", self.table_id))
         object.__setattr__(self, "page_id", require_id("page_id", self.page_id))
         _checked(table_kind.check_part_id, "column", self.col_id)
+        require_new_id("col_id", self.col_id)
         object.__setattr__(self, "before", _optional_id("column", self.before))
         object.__setattr__(self, "width", _checked(table_kind.check_width, self.width))
         _checked(table_kind.check_align, self.align)

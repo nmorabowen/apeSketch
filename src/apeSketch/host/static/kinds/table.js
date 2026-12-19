@@ -109,7 +109,12 @@ export function partIds(table) {
 /** The stored cell at (rowId, colId), or null (a blank cell is not stored). */
 export function cellOf(table, rowId, colId) {
   const row = rowOf(table, rowId);
-  return (row && row.cells && row.cells[colId]) || null;
+  return (row && row.cells && ownCell(row.cells, colId)) || null;
+}
+
+/** `cells[colId]` when it is the row's own entry (a saved column id may be "constructor"). */
+function ownCell(cells, colId) {
+  return Object.prototype.hasOwnProperty.call(cells, colId) ? cells[colId] : undefined;
 }
 
 /** The blocks of the cell at (rowId, colId): its own, or one empty paragraph. */
@@ -500,7 +505,7 @@ const ops = {
     const table = open(page, op);
     const row = table && rowOf(table, op.row_id);
     if (!row || !columnOf(table, op.col_id)) return;
-    const old = row.cells && row.cells[op.col_id];
+    const old = row.cells && ownCell(row.cells, op.col_id);
     const cell = old ? { ...old } : { blocks: blankBlocks() };
     const blocks = opBlocks(op);
     if (blocks) cell.blocks = blocks;
@@ -635,9 +640,9 @@ const invert = {
     const at = table ? columnIndex(table, op.col_id) : -1;
     if (at < 0) return [];
     const column = table.columns[at];
-    const cells = {};
+    const cells = Object.create(null);
     for (const row of table.rows) {
-      const cell = row.cells && row.cells[op.col_id];
+      const cell = row.cells && ownCell(row.cells, op.col_id);
       if (!isBlank(cell)) cells[row.id] = cellWire(cell);
     }
     const back = {
@@ -677,7 +682,7 @@ const invert = {
 
 /** `cells` with only the entries whose key `keep` accepts (a row or column that still exists). */
 function keptCells(cells, keep) {
-  const out = {};
+  const out = Object.create(null);
   for (const [id, cell] of Object.entries(cells || {})) if (keep(id)) out[id] = cell;
   return out;
 }

@@ -11,14 +11,18 @@ An event names the question as it is now::
 
     {"question": "q3", "page_id": "p0", "content": "Which load case governs?",
      "status": "open", "answered": true, "answers": ["h-12", "t-4"],
-     "changed": ["h-12"], "by": "human", "rev": 17}
+     "agent_answers": [], "changed": ["h-12"], "by": "human", "rev": 17}
 
 ``answered`` says it has at least one answer on the page now (``status`` says
 whether it still takes more); ``answers`` lists them all, bottom of the
-z-order first; ``changed`` the answers touched since the base (new, edited,
-unlinked or erased); ``by`` and ``rev`` the actor and revision of the latest
+z-order first; ``agent_answers`` those of them an agent wrote (questions are
+for the person: an agent answers only with ``allow_foreign``, and these are
+not the person's words); ``changed`` the answers touched since the base (new,
+edited, unlinked or erased); ``by`` and ``rev`` the actor and revision of the latest
 of those changes, or of the latest change of the question itself when no
-answer changed. A question that is no longer on the page has no event.
+answer changed. A question that is no longer on the page has no event. An empty text box
+linked to a question is no answer yet (``kinds.question.counts_as_answer``):
+placing one reports nothing; typing in it does.
 """
 
 from __future__ import annotations
@@ -32,8 +36,9 @@ from apeSketch.kinds.question import (
     QuestionObject,
     answer_region,
     answers_of,
+    counts_as_answer,
 )
-from apeSketch.ops._base import PART_SEP
+from apeSketch.ops._base import PART_SEP, is_agent
 from apeSketch.types import Page
 
 
@@ -41,7 +46,7 @@ def _answer_targets(states: Iterable[object]) -> set[str]:
     out: set[str] = set()
     for state in states:
         target = getattr(state, "answer_of", None)
-        if isinstance(target, str):
+        if isinstance(target, str) and counts_as_answer(state):
             out.add(target)
     return out
 
@@ -88,7 +93,8 @@ def question_events(
     events: list[dict[str, Any]] = []
     for (page_id, qid), entry in seen.items():
         question = pages[page_id].questions[qid]
-        answers = [obj.id for obj in answers_of(pages[page_id], qid)]
+        found = answers_of(pages[page_id], qid)
+        answers = [obj.id for obj in found]
         by, rev = entry.get("answered_by") or entry["asked_by"]
         events.append(
             {
@@ -98,6 +104,7 @@ def question_events(
                 "status": question.status,
                 "answered": bool(answers),
                 "answers": answers,
+                "agent_answers": [obj.id for obj in found if is_agent(obj.author)],
                 "changed": list(entry["changed"]),
                 "by": by,
                 "rev": rev,

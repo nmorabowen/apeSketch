@@ -13,7 +13,7 @@ import {
   textFontCss,
   wrapBlockRuns,
 } from "../textwrap.js";
-import { answersChanged, linkAnswer } from "./answers.js";
+import { answersChanged, linkAnswer, namedAnswer } from "./answers.js";
 import { boxBounds, boxMove, pointInBox } from "./box.js";
 import { erasable } from "./structure.js";
 
@@ -187,7 +187,7 @@ export default {
       if (!b.pushZ(page, op.text_id, "text", text)) return;
       // No answer_of: the zone rule links a person's box (answers.js); "" or null: none.
       if (op.answer_of === undefined) linkAnswer(page, "text", text);
-      else if (op.answer_of) {
+      else if (namedAnswer(page, op.answer_of)) {
         text.answer_of = op.answer_of;
         answersChanged();
       }
@@ -198,6 +198,8 @@ export default {
         text.content = op.content || "";
         if (Array.isArray(op.blocks) && op.blocks.length) text.blocks = op.blocks;
         else text.blocks = ensureTextBlocks({ content: text.content });
+        // A typed answer counts once it holds text (answers.js countsAsAnswer).
+        if (text.answer_of != null) answersChanged();
       }
     },
     set_text_style(page, op, b) {
