@@ -50,7 +50,8 @@
         "texts": { "type": "object", "additionalProperties": { "$ref": "#/$defs/text" } },
         "shapes": { "type": "object", "additionalProperties": { "$ref": "#/$defs/shape" } },
         "frames": { "type": "object", "additionalProperties": { "$ref": "#/$defs/frame" } },
-        "equations": { "type": "object", "additionalProperties": { "$ref": "#/$defs/equation" } }
+        "equations": { "type": "object", "additionalProperties": { "$ref": "#/$defs/equation" } },
+        "tables": { "type": "object", "additionalProperties": { "$ref": "#/$defs/table" } }
       },
       "required": ["page_id", "width", "height", "background", "z_order", "strokes", "images", "texts"],
       "additionalProperties": false
@@ -61,7 +62,7 @@
       "type": "object",
       "properties": {
         "id": { "$ref": "#/$defs/object_id" },
-        "kind": { "enum": ["stroke", "image", "text", "shape", "frame", "equation"] },
+        "kind": { "enum": ["stroke", "image", "text", "shape", "frame", "equation", "table"] },
         "author": { "type": "string" },
         "layer": { "type": "string" },
         "locked": { "type": "boolean" },
@@ -263,6 +264,83 @@
         "color": { "$ref": "#/$defs/color" }
       },
       "required": ["equation_id", "source", "x", "y", "width", "height", "font_size", "color"],
+      "unevaluatedProperties": false
+    },
+    "table_part_id": {
+      "description": "A row or column id: unique in its table across rows and columns. Cells are addressed by (row id, column id).",
+      "type": "string",
+      "pattern": "^[A-Za-z0-9][A-Za-z0-9_.:\\-]{0,63}$"
+    },
+    "table_cell": {
+      "type": "object",
+      "properties": {
+        "blocks": { "type": "array", "items": { "$ref": "#/$defs/text_block" } },
+        "fill": { "type": ["string", "null"], "pattern": "\\S" }
+      },
+      "required": ["blocks"],
+      "additionalProperties": false
+    },
+    "table": {
+      "description": "A grid of cells (spec 13). columns carry width and align; rows carry their cells by column id (a column with no entry has a blank cell). The first header_rows rows are the header: bold on header_fill. No height is stored: a row is as tall as its tallest cell, the text wrapped in the column width less 2 x cell_padding, plus 2 x cell_padding (tablelayout.py).",
+      "allOf": [{ "$ref": "#/$defs/envelope" }],
+      "properties": {
+        "kind": { "const": "table" },
+        "table_id": { "$ref": "#/$defs/object_id" },
+        "x": { "type": "number" },
+        "y": { "type": "number" },
+        "columns": {
+          "type": "array",
+          "minItems": 1,
+          "items": {
+            "type": "object",
+            "properties": {
+              "id": { "$ref": "#/$defs/table_part_id" },
+              "width": { "type": "number", "minimum": 16 },
+              "align": { "enum": ["left", "center", "right"] }
+            },
+            "required": ["id", "width", "align"],
+            "additionalProperties": false
+          }
+        },
+        "rows": {
+          "type": "array",
+          "minItems": 1,
+          "items": {
+            "type": "object",
+            "properties": {
+              "id": { "$ref": "#/$defs/table_part_id" },
+              "cells": {
+                "type": "object",
+                "propertyNames": { "$ref": "#/$defs/table_part_id" },
+                "additionalProperties": { "$ref": "#/$defs/table_cell" }
+              }
+            },
+            "required": ["id", "cells"],
+            "additionalProperties": false
+          }
+        },
+        "header_rows": { "type": "integer", "minimum": 0 },
+        "border_color": { "$ref": "#/$defs/color" },
+        "border_width": { "type": "number", "minimum": 0 },
+        "cell_padding": { "type": "number", "minimum": 0 },
+        "font_size": { "$ref": "#/$defs/positive" },
+        "text_color": { "$ref": "#/$defs/color" },
+        "header_fill": { "type": ["string", "null"], "pattern": "\\S" }
+      },
+      "required": [
+        "table_id",
+        "x",
+        "y",
+        "columns",
+        "rows",
+        "header_rows",
+        "border_color",
+        "border_width",
+        "cell_padding",
+        "font_size",
+        "text_color",
+        "header_fill"
+      ],
       "unevaluatedProperties": false
     }
   }

@@ -17,6 +17,7 @@ from apeSketch.errors import BatchError, DocumentError, IdempotencyConflict, Sta
 from apeSketch.history import History, make_revision
 from apeSketch.kinds.equation import EquationObject
 from apeSketch.kinds.frame import FrameObject
+from apeSketch.kinds.table import TableObject
 from apeSketch.ops import (
     AddImage,
     AddStroke,
@@ -70,6 +71,16 @@ def _board() -> Document:
     doc.page().add(
         EquationObject(equation_id="eq-a", source="x^2", x=400, y=300, width=40, height=30,
                        author="human")
+    )
+    # And a table (spec 13): two columns, a header row and a body row.
+    doc.page().add(
+        TableObject.from_dict({
+            "id": "tb-a", "kind": "table", "table_id": "tb-a", "x": 500, "y": 400,
+            "columns": [{"id": "c1", "width": 100}, {"id": "c2", "width": 60}],
+            "rows": [{"id": "r1", "cells": {"c1": "Load", "c2": "kN"}},
+                     {"id": "r2", "cells": {"c1": "Dead", "c2": "12"}}],
+            "header_rows": 1, "author": "human",
+        })
     )
     return doc
 
@@ -131,6 +142,16 @@ EVERY_OP: list[dict[str, Any]] = [
     {"op": "erase_shape", "shape_id": "sh-a"},
     {"op": "add_equation", "equation_id": "n-eq", "source": "M_u <= phi M_n", "x": 5, "y": 6},
     {"op": "set_equation_source", "equation_id": "eq-a", "source": "x^3", "font_size": 30},
+    {"op": "add_table", "table_id": "n-tb", "columns": 2, "rows": [["a", "b"], ["c"]]},
+    {"op": "set_cell", "table_id": "tb-a", "row_id": "r2", "col_id": "c1", "content": "changed"},
+    {"op": "insert_row", "table_id": "tb-a", "row_id": "n-r", "before": "r2",
+     "cells": {"c2": "new"}},
+    {"op": "delete_row", "table_id": "tb-a", "row_id": "r2"},
+    {"op": "insert_column", "table_id": "tb-a", "col_id": "n-c", "before": "c2", "width": 70,
+     "cells": {"r1": "note"}},
+    {"op": "delete_column", "table_id": "tb-a", "col_id": "c1"},
+    {"op": "set_column", "table_id": "tb-a", "col_id": "c2", "width": 90, "align": "right"},
+    {"op": "set_table_style", "table_id": "tb-a", "border_width": 2, "header_rows": 0},
 ]
 
 
@@ -172,6 +193,12 @@ def test_every_op_declares_what_it_touches() -> None:
         "group": "group_id",
         "add_shape": "shape_id",
         "add_equation": "equation_id",
+        "add_table": "table_id",
+    }
+    # A new row or column gets its id the same way but is no page object (Footprint.assigns).
+    assert {kind: fp.assigns for kind, fp in by_kind.items() if fp.assigns} == {
+        "insert_row": "row_id",
+        "insert_column": "col_id",
     }
     assert {kind for kind, fp in by_kind.items() if fp.pen} == {
         "begin_stroke",
@@ -185,8 +212,8 @@ def test_every_op_declares_what_it_touches() -> None:
     assert {kind for kind, fp in by_kind.items() if fp.every_object} == {"clear_page"}
     # Every other op names the existing objects it works on.
     for kind, fp in by_kind.items():
-        assert fp.creates or fp.targets or fp.whole_page, kind
-        for name in (fp.creates, *fp.targets):
+        assert fp.creates or fp.targets or fp.whole_page or fp.within, kind
+        for name in (fp.creates, fp.assigns, *fp.targets, *fp.within):
             assert name is None or name in op_to_dict(op_from_dict(_case(kind))), (kind, name)
 
 
@@ -398,12 +425,15 @@ def test_page_copy_is_independent_for_every_kind() -> None:
     twin.images["i-a"].x = 999.0
     twin.texts["t-a"].blocks[0].runs[0].text = "edited"
     twin.texts["t-a"].blocks.append(twin.texts["t-a"].blocks[0].copy())
+    twin.tables["tb-a"].columns[0].width = 999.0
+    twin.tables["tb-a"].rows[1].cells["c1"].blocks[0].runs[0].text = "edited"
+    del twin.tables["tb-a"].rows[0]
     twin.remove("t-b")
     twin.restack(list(reversed(twin.z_order)))
     twin.background = "#000000"
     assert json.dumps(page.to_dict()) == before
     assert {obj.kind for obj in page.objects()} == {
-        "stroke", "image", "text", "shape", "frame", "equation"
+        "stroke", "image", "text", "shape", "frame", "equation", "table"
     }
 
 
@@ -792,10 +822,10 @@ def test_an_agent_clearing_the_page_must_name_everything_it_did_not_make() -> No
     doc = _board()
     with pytest.raises(BatchError) as err:
         doc.apply_batch([{"op": "clear_page"}], author=A)
-    assert err.value.foreign == ("t-a", "i-a", "s-a", "s-open", "sh-a", "eq-a")
+    assert err.value.foreign == ("t-a", "i-a", "s-a", "s-open", "sh-a", "eq-a", "tb-a")
     doc.apply_batch(
         [{"op": "clear_page"}], author=A,
-        allow_foreign=["t-a", "i-a", "s-a", "s-open", "sh-a", "eq-a", "x"],
+        allow_foreign=["t-a", "i-a", "s-a", "s-open", "sh-a", "eq-a", "tb-a", "x"],
     )
     assert doc.page().z_order == []
 
@@ -1399,8 +1429,9 @@ def test_batch_schema_names_every_creating_op_and_its_id_field() -> None:
         op = branch["properties"]["op"]
         for kind in op.get("enum", [op.get("const")]):
             in_schema[kind] = id_field
-    in_code = {kind: cls.footprint.creates for kind, cls in REGISTRY.items()
-               if cls.footprint.creates}
+    in_code = {kind: cls.footprint.creates or cls.footprint.assigns
+               for kind, cls in REGISTRY.items()
+               if cls.footprint.creates or cls.footprint.assigns}
     assert in_schema == in_code
 
 

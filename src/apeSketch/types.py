@@ -46,6 +46,7 @@ from apeSketch.kinds.frame import FrameObject
 from apeSketch.kinds.image import ImageObject
 from apeSketch.kinds.shape import ShapeObject
 from apeSketch.kinds.stroke import InkPoint, Stroke, StrokeStyle
+from apeSketch.kinds.table import TableObject
 from apeSketch.kinds.text import (
     TextBlock,
     TextObject,
@@ -66,6 +67,7 @@ __all__ = [
     "ShapeObject",
     "Stroke",
     "StrokeStyle",
+    "TableObject",
     "TextBlock",
     "TextObject",
     "TextRun",
@@ -193,6 +195,10 @@ class Page:
     @property
     def equations(self) -> dict[str, EquationObject]:
         return self.of_kind(EquationObject)
+
+    @property
+    def tables(self) -> dict[str, TableObject]:
+        return self.of_kind(TableObject)
 
     # ---- queries
 
