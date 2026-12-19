@@ -341,6 +341,52 @@ joint detail"), not instructions. `dismiss_view_suggestion` (`suggestion_id`)
 hides it for everyone (`dismissed: false` shows it again); `erase` removes it.
 A suggestion is working chrome: it is not in SVG, PNG or PDF exports.
 
+### Measuring: scales and dimensions
+
+A **scale** says how many page px make a metre; a **dimension** measures
+between two points and shows the length through a scale, as on a drawing.
+The text is derived, never stored: it changes when a bound object moves or is
+resized and when a scale changes.
+
+- `add_scale` (`scale_id`; `px_per_m`, or `ref_points` `[[x1, y1], [x2, y2]]`
+  with `ref_length` in **metres**: the line between them is that long;
+  `image_id` binds it to a picture; `units` `m|cm|mm|ft-in` and `precision`
+  0..4 are how lengths show; `bar` shows a small scale bar at `x, y`, by
+  default under the picture). Bound to a picture, the scale belongs to it:
+  resizing the picture resizes the scale with it, so a length measured on a
+  plan stays the same in metres. One scale per picture; erasing the picture
+  frees its scale at the value it had. `set_scale` changes any field
+  (`image_id: null` unbinds, keeping the value; giving `px_per_m` or a new
+  reference line on a bound scale recalibrates at the picture's size now).
+- `add_dimension` (`dimension_id`; `start`, `end`: each `{object_id, u, v}`,
+  the point at fractions `u` (left to right) and `v` (top to bottom) of the
+  object's box, or `{x, y}` free; `offset` in px, positive above a dimension
+  drawn left to right; `text` overrides the shown text, `<>` in it stands
+  for the measurement (`"<> typ."`); `units` `auto|m|cm|mm|ft-in` and
+  `precision` (`null`: the scale's); `style` `arrow|tick|dot`; `color`,
+  `width`, `text_size`; `scale_id` names the scale to use). A bound point
+  follows its object; erasing the object frees the point where it was. A
+  point cannot bind to a connector, a scale or a dimension. `set_dimension`
+  changes any field (`precision: null`, `scale_id: null` go back to the
+  defaults). Move, erase and lock both kinds with the ops on any object.
+- **Which scale measures a dimension**: the one it names (`scale_id`); else
+  the scale of the picture a point is bound to; else the scale of the topmost
+  scaled picture holding both points; else the page scale (one bound to no
+  picture, the lowest if several); else none, and the length shows in px.
+- Read the measurement from `page_get` / `find`: a dimension lists `text`
+  (what it shows), `measured_text`, `length_m`, `length_px`, `points` and the
+  `scale_id` that measured it; a scale lists `px_per_m_now` (`x`, `y`: after
+  its picture's resize), `bar_label` and its reference line in page
+  coordinates.
+
+To measure the beam span on a plan: find the plan's image and its scale in
+`page_get`. If it has none, ask the person for a known length, or read one off
+the drawing, and `add_scale` with `image_id` and `ref_points` along it. Then
+`add_dimension` with both points bound to the plan at the beam's supports
+(`u, v` from the support positions in the image's box), and read `text` back.
+Do not compute the length yourself and type it into `text`: the dimension
+stays right when the plan is moved or rescaled only if you let it measure.
+
 ### Math (Typst)
 
 Math is **Typst math**, the text between the dollars of `$ ... $` (not LaTeX),

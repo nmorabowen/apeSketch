@@ -66,7 +66,11 @@
         "add_question",
         "set_question",
         "set_answer_of",
-        "set_recognised_text"
+        "set_recognised_text",
+        "add_scale",
+        "set_scale",
+        "add_dimension",
+        "set_dimension"
       ]
     }
   },
@@ -129,7 +133,11 @@
     { "$ref": "#/$defs/add_question" },
     { "$ref": "#/$defs/set_question" },
     { "$ref": "#/$defs/set_answer_of" },
-    { "$ref": "#/$defs/set_recognised_text" }
+    { "$ref": "#/$defs/set_recognised_text" },
+    { "$ref": "#/$defs/add_scale" },
+    { "$ref": "#/$defs/set_scale" },
+    { "$ref": "#/$defs/add_dimension" },
+    { "$ref": "#/$defs/set_dimension" }
   ],
   "$defs": {
     "object_id": {
@@ -1739,6 +1747,143 @@
       "examples": [
         { "op": "set_recognised_text", "ids": ["s-7", "s-8"], "text": "LC2: 1.2D + 1.6L", "page_id": "p0" },
         { "op": "set_recognised_text", "ids": ["s-7"], "text": null, "page_id": "p0" }
+      ]
+    },
+    "length_units": { "enum": ["m", "cm", "mm", "ft-in"] },
+    "dimension_units": { "enum": ["auto", "m", "cm", "mm", "ft-in"] },
+    "length_precision": { "type": "integer", "minimum": 0, "maximum": 4 },
+    "px_per_m": { "type": "number", "minimum": 0.01, "maximum": 1000000 },
+    "page_point": { "type": "array", "items": { "type": "number" }, "minItems": 2, "maxItems": 2 },
+    "ref_points": {
+      "description": "The reference line drawn to calibrate a scale: two points on the page.",
+      "type": "array",
+      "items": { "$ref": "#/$defs/page_point" },
+      "minItems": 2,
+      "maxItems": 2
+    },
+    "dimension_end": {
+      "description": "A dimension's point. Bound: {object_id, u, v}, the point at fractions u (left to right) and v (top to bottom) of the object's box, following it as it moves or is resized (object_id may be \"$<k>\" in a batch; the object must be on the page, have a box, and not be a connector, scale or dimension; binding to another actor's object needs no allow_foreign). Free: {x, y}. Erasing a bound object frees the point where it was.",
+      "oneOf": [
+        {
+          "type": "object",
+          "properties": {
+            "object_id": { "$ref": "#/$defs/object_id" },
+            "u": { "type": "number", "minimum": 0, "maximum": 1, "default": 0.5 },
+            "v": { "type": "number", "minimum": 0, "maximum": 1, "default": 0.5 }
+          },
+          "required": ["object_id"],
+          "additionalProperties": false
+        },
+        {
+          "type": "object",
+          "properties": { "x": { "type": "number" }, "y": { "type": "number" } },
+          "required": ["x", "y"],
+          "additionalProperties": false
+        }
+      ]
+    },
+    "add_scale": {
+      "description": "Place a drawing scale: px_per_m page px per metre, or (leaving px_per_m out) ref_points, a line drawn on the page, with ref_length, its real length in metres. image_id binds it to an image (a plan): the scale then follows the image when it is resized, and one image takes one scale. units and precision are how dimensions under this scale show lengths unless they say otherwise. bar draws a small scale bar at x, y (page; by default below the image's bottom left, or below the reference line). Which scale a dimension uses: the one it names, else the scale of the image a point is bound to, else that of the topmost scaled image holding both points, else the page scale (one bound to no image).",
+      "type": "object",
+      "properties": {
+        "op": { "const": "add_scale" },
+        "scale_id": { "$ref": "#/$defs/object_id" },
+        "px_per_m": { "$ref": "#/$defs/px_per_m" },
+        "image_id": { "oneOf": [{ "$ref": "#/$defs/object_id" }, { "type": "null" }], "default": null },
+        "x": { "type": "number" },
+        "y": { "type": "number" },
+        "ref_points": { "$ref": "#/$defs/ref_points" },
+        "ref_length": { "$ref": "#/$defs/positive" },
+        "units": { "$ref": "#/$defs/length_units", "default": "m" },
+        "precision": { "$ref": "#/$defs/length_precision", "default": 2 },
+        "bar": { "type": "boolean", "default": true },
+        "author": { "$ref": "#/$defs/author" },
+        "layer": { "$ref": "#/$defs/layer", "default": "scales" },
+        "page_id": { "$ref": "#/$defs/page_id" }
+      },
+      "required": ["op", "scale_id"],
+      "additionalProperties": false,
+      "examples": [
+        { "op": "add_scale", "scale_id": "sc-plan", "image_id": "i-plan", "ref_points": [[120, 400], [720, 400]], "ref_length": 6.0, "units": "m", "precision": 2, "page_id": "p0" },
+        { "op": "add_scale", "scale_id": "sc-page", "px_per_m": 50, "units": "mm", "precision": 0, "bar": false, "page_id": "p0" }
+      ]
+    },
+    "set_scale": {
+      "description": "Recalibrate a scale (px_per_m, or ref_points with ref_length), bind it to another image or unbind it (image_id null), move its bar (x, y on the page) or change units, precision, bar. Absent fields stay. Rebinding keeps the scale's current value; px_per_m on a bound scale holds at the image's current size.",
+      "type": "object",
+      "properties": {
+        "op": { "const": "set_scale" },
+        "scale_id": { "$ref": "#/$defs/object_id" },
+        "px_per_m": { "$ref": "#/$defs/px_per_m" },
+        "image_id": { "oneOf": [{ "$ref": "#/$defs/object_id" }, { "type": "null" }] },
+        "x": { "type": "number" },
+        "y": { "type": "number" },
+        "ref_points": { "oneOf": [{ "$ref": "#/$defs/ref_points" }, { "type": "null" }] },
+        "ref_length": { "oneOf": [{ "$ref": "#/$defs/positive" }, { "type": "null" }] },
+        "units": { "$ref": "#/$defs/length_units" },
+        "precision": { "$ref": "#/$defs/length_precision" },
+        "bar": { "type": "boolean" },
+        "page_id": { "$ref": "#/$defs/page_id" }
+      },
+      "required": ["op", "scale_id"],
+      "additionalProperties": false,
+      "examples": [
+        { "op": "set_scale", "scale_id": "sc-plan", "ref_points": [[100, 380], [700, 380]], "ref_length": 7.5, "page_id": "p0" },
+        { "op": "set_scale", "scale_id": "sc-plan", "image_id": null, "page_id": "p0" }
+      ]
+    },
+    "add_dimension": {
+      "description": "Place a dimension: the length between start and end (each bound to an object or free) shown on a dimension line offset px off the segment (positive is above a dimension drawn left to right), with extension lines and arrow, tick or dot ends. The text is the length under the governing scale (see add_scale) in units (auto: the scale's) at precision (null: the scale's); with no scale, page px. text overrides it; <> in text stands for the measurement. The length text is derived, never stored: it follows bound objects and scales.",
+      "type": "object",
+      "properties": {
+        "op": { "const": "add_dimension" },
+        "dimension_id": { "$ref": "#/$defs/object_id" },
+        "start": { "$ref": "#/$defs/dimension_end" },
+        "end": { "$ref": "#/$defs/dimension_end" },
+        "offset": { "type": "number", "default": 0 },
+        "text": { "type": "string", "maxLength": 200, "default": "" },
+        "units": { "$ref": "#/$defs/dimension_units", "default": "auto" },
+        "precision": { "oneOf": [{ "$ref": "#/$defs/length_precision" }, { "type": "null" }], "default": null },
+        "style": { "enum": ["arrow", "tick", "dot"], "default": "arrow" },
+        "color": { "$ref": "#/$defs/color", "default": "#111111" },
+        "width": { "$ref": "#/$defs/positive", "default": 1.25 },
+        "text_size": { "$ref": "#/$defs/positive", "default": 14 },
+        "scale_id": { "oneOf": [{ "$ref": "#/$defs/object_id" }, { "type": "null" }], "default": null },
+        "author": { "$ref": "#/$defs/author" },
+        "layer": { "$ref": "#/$defs/layer", "default": "dimensions" },
+        "page_id": { "$ref": "#/$defs/page_id" }
+      },
+      "required": ["op", "dimension_id", "start", "end"],
+      "additionalProperties": false,
+      "examples": [
+        { "op": "add_dimension", "dimension_id": "dim-span", "start": { "object_id": "i-plan", "u": 0.12, "v": 0.4 }, "end": { "object_id": "i-plan", "u": 0.58, "v": 0.4 }, "offset": 30, "page_id": "p0" },
+        { "op": "add_dimension", "dimension_id": "dim-free", "start": { "x": 100, "y": 500 }, "end": { "x": 400, "y": 500 }, "offset": -20, "text": "<> typ.", "units": "mm", "precision": 0, "style": "tick", "page_id": "p0" }
+      ]
+    },
+    "set_dimension": {
+      "description": "Move or rebind a dimension's points, change its offset, text, units, precision (null: the scale's), style, colour, width, text_size or the scale it names (scale_id null: the rule's). Absent fields stay.",
+      "type": "object",
+      "properties": {
+        "op": { "const": "set_dimension" },
+        "dimension_id": { "$ref": "#/$defs/object_id" },
+        "start": { "$ref": "#/$defs/dimension_end" },
+        "end": { "$ref": "#/$defs/dimension_end" },
+        "offset": { "type": "number" },
+        "text": { "type": "string", "maxLength": 200 },
+        "units": { "$ref": "#/$defs/dimension_units" },
+        "precision": { "oneOf": [{ "$ref": "#/$defs/length_precision" }, { "type": "null" }] },
+        "style": { "enum": ["arrow", "tick", "dot"] },
+        "color": { "$ref": "#/$defs/color" },
+        "width": { "$ref": "#/$defs/positive" },
+        "text_size": { "$ref": "#/$defs/positive" },
+        "scale_id": { "oneOf": [{ "$ref": "#/$defs/object_id" }, { "type": "null" }] },
+        "page_id": { "$ref": "#/$defs/page_id" }
+      },
+      "required": ["op", "dimension_id"],
+      "additionalProperties": false,
+      "examples": [
+        { "op": "set_dimension", "dimension_id": "dim-span", "offset": 45, "units": "mm", "precision": 0, "page_id": "p0" },
+        { "op": "set_dimension", "dimension_id": "dim-free", "end": { "object_id": "sh-col", "u": 0.5, "v": 0.5 }, "text": "", "scale_id": null, "page_id": "p0" }
       ]
     }
   }

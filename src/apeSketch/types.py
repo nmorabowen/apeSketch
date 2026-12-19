@@ -42,10 +42,12 @@ from apeSketch.kinds import (
     spec_of,
 )
 from apeSketch.kinds.connector import ConnectorEnd, ConnectorObject
+from apeSketch.kinds.dimension import DimensionObject
 from apeSketch.kinds.equation import EquationObject
 from apeSketch.kinds.frame import FrameObject
 from apeSketch.kinds.image import ImageObject
 from apeSketch.kinds.question import QuestionObject
+from apeSketch.kinds.scale import ScaleObject
 from apeSketch.kinds.shape import ShapeObject
 from apeSketch.kinds.stroke import InkPoint, Stroke, StrokeStyle
 from apeSketch.kinds.table import TableObject
@@ -241,6 +243,14 @@ class Page:
     @property
     def questions(self) -> dict[str, QuestionObject]:
         return self.of_kind(QuestionObject)
+
+    @property
+    def scales(self) -> dict[str, ScaleObject]:
+        return self.of_kind(ScaleObject)
+
+    @property
+    def dimensions(self) -> dict[str, DimensionObject]:
+        return self.of_kind(DimensionObject)
 
     # ---- queries
 

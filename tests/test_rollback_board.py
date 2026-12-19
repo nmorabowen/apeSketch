@@ -80,7 +80,7 @@ def applied(tmp_path_factory: pytest.TempPathFactory) -> dict[str, Any]:
 
 def test_most_scenarios_need_the_rollback_message() -> None:
     # Only the scenarios that just create objects (and set a background) have a wire form.
-    assert len(FIXTURES) >= len(SCENARIOS) - 12
+    assert len(FIXTURES) >= len(SCENARIOS) - 14
     for name in ("set_text_content", "erase_stroke", "set_cell", "reorder_front", "clear_page"):
         assert name in FIXTURES
 

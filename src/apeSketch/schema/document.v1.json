@@ -70,7 +70,9 @@
         "connectors": { "type": "object", "additionalProperties": { "$ref": "#/$defs/connector" } },
         "tables": { "type": "object", "additionalProperties": { "$ref": "#/$defs/table" } },
         "view_suggestions": { "type": "object", "additionalProperties": { "$ref": "#/$defs/view_suggestion" } },
-        "questions": { "type": "object", "additionalProperties": { "$ref": "#/$defs/question" } }
+        "questions": { "type": "object", "additionalProperties": { "$ref": "#/$defs/question" } },
+        "scales": { "type": "object", "additionalProperties": { "$ref": "#/$defs/scale" } },
+        "dimensions": { "type": "object", "additionalProperties": { "$ref": "#/$defs/dimension" } }
       },
       "required": ["page_id", "width", "height", "background", "z_order", "strokes", "images", "texts"],
       "additionalProperties": false
@@ -81,7 +83,7 @@
       "type": "object",
       "properties": {
         "id": { "$ref": "#/$defs/object_id" },
-        "kind": { "enum": ["stroke", "image", "text", "shape", "frame", "equation", "connector", "table", "view_suggestion", "question"] },
+        "kind": { "enum": ["stroke", "image", "text", "shape", "frame", "equation", "connector", "table", "view_suggestion", "question", "scale", "dimension"] },
         "author": { "type": "string" },
         "layer": { "type": "string" },
         "locked": { "type": "boolean" },
@@ -483,6 +485,92 @@
       ],
       "unevaluatedProperties": false
     },
+    "scale": {
+      "description": "A drawing scale (spec 18): px_per_m page px per metre. Bound to an image (image_id), px_per_m holds at the image's size ref_width x ref_height, and x, y (the bar's top left) and ref_points (the calibration line) are in the image's frame: image px at that size from its top left. Unbound, all are on the page. ref_length is the length typed for the reference line, metres. units and precision are its dimensions' defaults; bar draws a scale bar.",
+      "allOf": [{ "$ref": "#/$defs/envelope" }],
+      "properties": {
+        "kind": { "const": "scale" },
+        "scale_id": { "$ref": "#/$defs/object_id" },
+        "px_per_m": { "type": "number", "minimum": 0.01 },
+        "image_id": { "oneOf": [{ "$ref": "#/$defs/object_id" }, { "type": "null" }] },
+        "ref_width": { "oneOf": [{ "$ref": "#/$defs/positive" }, { "type": "null" }] },
+        "ref_height": { "oneOf": [{ "$ref": "#/$defs/positive" }, { "type": "null" }] },
+        "x": { "type": "number" },
+        "y": { "type": "number" },
+        "ref_points": {
+          "oneOf": [
+            {
+              "type": "array",
+              "items": { "type": "array", "items": { "type": "number" }, "minItems": 2, "maxItems": 2 },
+              "minItems": 2,
+              "maxItems": 2
+            },
+            { "type": "null" }
+          ]
+        },
+        "ref_length": { "oneOf": [{ "$ref": "#/$defs/positive" }, { "type": "null" }] },
+        "units": { "enum": ["m", "cm", "mm", "ft-in"] },
+        "precision": { "type": "integer", "minimum": 0, "maximum": 4 },
+        "bar": { "type": "boolean" }
+      },
+      "required": ["scale_id", "px_per_m", "image_id", "x", "y", "units", "precision", "bar"],
+      "unevaluatedProperties": false
+    },
+    "dimension_end": {
+      "description": "Bound to an object ({object_id, u, v}: the point at fractions of the object's box, following it) or free ({x, y}).",
+      "oneOf": [
+        {
+          "type": "object",
+          "properties": {
+            "object_id": { "$ref": "#/$defs/object_id" },
+            "u": { "type": "number", "minimum": 0, "maximum": 1 },
+            "v": { "type": "number", "minimum": 0, "maximum": 1 }
+          },
+          "required": ["object_id", "u", "v"],
+          "additionalProperties": false
+        },
+        {
+          "type": "object",
+          "properties": { "x": { "type": "number" }, "y": { "type": "number" } },
+          "required": ["x", "y"],
+          "additionalProperties": false
+        }
+      ]
+    },
+    "dimension": {
+      "description": "A dimension (spec 18): the length between start and end, drawn offset px off the segment. Its points follow bound objects and its text follows the governing scale; both are derived when drawn, never stored. text overrides the measured text (<> in it stands for it); units auto and precision null take the scale's; scale_id names a scale.",
+      "allOf": [{ "$ref": "#/$defs/envelope" }],
+      "properties": {
+        "kind": { "const": "dimension" },
+        "dimension_id": { "$ref": "#/$defs/object_id" },
+        "start": { "$ref": "#/$defs/dimension_end" },
+        "end": { "$ref": "#/$defs/dimension_end" },
+        "offset": { "type": "number" },
+        "text": { "type": "string", "maxLength": 200 },
+        "units": { "enum": ["auto", "m", "cm", "mm", "ft-in"] },
+        "precision": { "oneOf": [{ "type": "integer", "minimum": 0, "maximum": 4 }, { "type": "null" }] },
+        "style": { "enum": ["arrow", "tick", "dot"] },
+        "color": { "$ref": "#/$defs/color" },
+        "width": { "$ref": "#/$defs/positive" },
+        "text_size": { "$ref": "#/$defs/positive" },
+        "scale_id": { "oneOf": [{ "$ref": "#/$defs/object_id" }, { "type": "null" }] }
+      },
+      "required": [
+        "dimension_id",
+        "start",
+        "end",
+        "offset",
+        "text",
+        "units",
+        "precision",
+        "style",
+        "color",
+        "width",
+        "text_size",
+        "scale_id"
+      ],
+      "unevaluatedProperties": false
+    },
     "any_object": {
       "description": "One page object of any kind, as a page holds it.",
       "oneOf": [
@@ -495,7 +583,9 @@
         { "$ref": "#/$defs/connector" },
         { "$ref": "#/$defs/table" },
         { "$ref": "#/$defs/view_suggestion" },
-        { "$ref": "#/$defs/question" }
+        { "$ref": "#/$defs/question" },
+        { "$ref": "#/$defs/scale" },
+        { "$ref": "#/$defs/dimension" }
       ]
     },
     "object_record": {

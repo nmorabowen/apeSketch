@@ -84,7 +84,8 @@ def question(question_id: str = "q1", y: float = 600.0, **more: Any) -> dict[str
 
 def board() -> Document:
     """Revision 1: strokes, texts, shapes, an image, a frame holding two, a group, a
-    connector bound to two shapes, a table and a question, all the person's. And two
+    connector bound to two shapes, a table, a question, a scale bound to the image and a
+    dimension from the image to a shape, all the person's. And two
     more pages (spec item 17): ``pg2`` ("Two") with a frame holding a text and a shape,
     a connector between them, a group, a question and a view suggestion, and ``pg3``,
     empty."""
@@ -136,6 +137,14 @@ def board() -> Document:
             },
             {"op": "group", "group_id": "g1", "ids": ["s2", "s3"]},
             question(),
+            {"op": "add_scale", "scale_id": "sc1", "image_id": "i1", "px_per_m": 10},
+            {
+                "op": "add_dimension",
+                "dimension_id": "d1",
+                "start": {"object_id": "i1", "u": 0, "v": 0},
+                "end": {"object_id": "sh2", "u": 0.5, "v": 1},
+                "offset": 12,
+            },
             {"op": "add_page", "page_id": "pg2", "name": "Two"},
             text("w1", "on page two", page_id="pg2"),
             shape("w2", page_id="pg2"),
@@ -336,6 +345,43 @@ SCENARIOS: dict[str, list[dict[str, Any]]] = {
         text("n-t", "LC2", 700, answer_of="q1"),
         {"op": "set_recognised_text", "ids": ["$0"], "text": "LC2"},
     ],
+    "add_scale": [
+        {
+            "op": "add_scale",
+            "scale_id": "n-sc",
+            "ref_points": [[0, 0], [100, 0]],
+            "ref_length": 5,
+            "units": "mm",
+        }
+    ],
+    "set_scale": [{"op": "set_scale", "scale_id": "sc1", "px_per_m": 30, "units": "cm"}],
+    "unbind_and_move_a_scale": [
+        {"op": "set_scale", "scale_id": "sc1", "image_id": None, "x": 5, "y": 5},
+        {"op": "move", "ids": ["sc1"], "dx": 10, "dy": 0},
+    ],
+    "add_dimension": [
+        {
+            "op": "add_dimension",
+            "dimension_id": "n-d",
+            "start": {"object_id": "sh1", "u": 1, "v": 0.5},
+            "end": {"x": 900, "y": 150},
+            "scale_id": "sc1",
+        }
+    ],
+    "set_dimension": [
+        {
+            "op": "set_dimension",
+            "dimension_id": "d1",
+            "end": {"x": 10, "y": 10},
+            "text": "<> typ.",
+            "precision": 0,
+        }
+    ],
+    "erase_a_scale_a_dimension_names": [
+        {"op": "set_dimension", "dimension_id": "d1", "scale_id": "sc1"},
+        {"op": "erase", "ids": ["sc1"]},
+    ],
+    "erase_dimension": [{"op": "erase", "ids": ["d1"]}],
     "set_background": [{"op": "set_background", "color": "#1f2a24"}],
     "clear_page": [{"op": "clear_page"}],
     "a_mixed_batch": [

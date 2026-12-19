@@ -37,6 +37,9 @@ import { createShapeDock } from "./shapedock.js";
 import { createHistoryPanel } from "./historypanel.js";
 import { createConnectorDock } from "./connectordock.js";
 import { createConnectorTool } from "./connectortool.js";
+import { createDimensionDock } from "./dimensiondock.js";
+import { createDimensionTool } from "./dimensiontool.js";
+import { effectivePxPerM } from "./kinds/scale.js";
 import {
   LABEL_SIZE as CONNECTOR_LABEL_SIZE,
   LABEL_WIDTH as CONNECTOR_LABEL_WIDTH,
@@ -81,6 +84,9 @@ import { createViewSuggestions } from "./viewsuggestions.js";
   const dockShape = document.getElementById("dock-shape");
   const btnConnector = document.getElementById("btn-connector");
   const dockConnector = document.getElementById("dock-connector");
+  const btnDimension = document.getElementById("btn-dimension");
+  const btnScale = document.getElementById("btn-scale");
+  const dockDimension = document.getElementById("dock-dimension");
   const btnTable = document.getElementById("btn-table");
   const dockTable = document.getElementById("dock-table");
   const tableMenu = document.getElementById("table-menu");
@@ -306,6 +312,12 @@ import { createViewSuggestions } from "./viewsuggestions.js";
   const CONNECTOR_STYLE_KEYS = Object.keys(connectorDefaults);
   let connectorDock = null;
   let connectorTool = null;
+  /** What a new dimension looks like (the dimension panel changes it); spec item 18. */
+  const dimensionDefaults = { units: "auto", precision: null, style: "arrow", text: "" };
+  let dimensionDock = null;
+  let dimensionTool = null;
+  /** The units the set-scale panel last used for a typed length. */
+  let scaleLengthUnits = "m";
   /** Tables (spec item 13): the tool, the gestures and the panel (tabletool.js). */
   let tableTool = null;
   /** The cell the text editor is on, {rowId, colId}, while editingKind is "table". */
@@ -635,6 +647,7 @@ import { createViewSuggestions } from "./viewsuggestions.js";
       scheduleOverlay();
     }
     if (connectorTool) connectorTool.cancel();
+    if (dimensionTool) dimensionTool.cancel();
     if (tableTool) tableTool.cancel();
     if (next !== "rule") ruleGesture = null;
     if (selectDrag) {
@@ -650,6 +663,8 @@ import { createViewSuggestions } from "./viewsuggestions.js";
     if (btnText) btnText.classList.toggle("active", tool === "text");
     if (btnShape) btnShape.classList.toggle("active", tool === "shape");
     if (btnConnector) btnConnector.classList.toggle("active", tool === "connector");
+    if (btnDimension) btnDimension.classList.toggle("active", tool === "dimension");
+    if (btnScale) btnScale.classList.toggle("active", tool === "scale");
     if (btnTable) btnTable.classList.toggle("active", tool === "table");
     if (btnEquation) btnEquation.classList.toggle("active", tool === "equation");
     if (equationEditor && equationEditor.isOpen) equationEditor.close();
@@ -667,6 +682,7 @@ import { createViewSuggestions } from "./viewsuggestions.js";
     updateCursor();
     syncShapeDock();
     syncConnectorDock();
+    syncDimensionDock();
     if (tableTool) tableTool.sync();
     scheduleOverlay();
   }
@@ -2939,6 +2955,118 @@ import { createViewSuggestions } from "./viewsuggestions.js";
   // Connectors find the page they are on to read their bound objects' boxes.
   useConnectorPages(() => (documentState && documentState.pages ? Object.values(documentState.pages) : []));
 
+  // ---- dimensions and scales (spec item 18): the tools, the point handles and the panel.
+
+  /** The selected objects of kind `name` ("dimension" or "scale"), in selection order. */
+  function selectedOfKind(name) {
+    const out = [];
+    for (const key of selectedIds) {
+      const { kind, id } = Sel.parseRef(key);
+      const obj = kind === name ? getObject(name, id) : null;
+      if (obj) out.push(obj);
+    }
+    return out;
+  }
+
+  /** The id of the one selected object when it is a dimension (its points get handles), else null. */
+  function soleSelectedDimensionId() {
+    if (selectedIds.size !== 1) return null;
+    const { kind, id } = Sel.parseRef([...selectedIds][0]);
+    return kind === "dimension" && getObject("dimension", id) ? id : null;
+  }
+
+  dimensionDock = dockDimension
+    ? createDimensionDock(dockDimension, {
+        onChange: onDimensionDockChange,
+        onLength(metres, units) {
+          scaleLengthUnits = units;
+          dimensionTool.applyLength(metres, units);
+          syncDimensionDock();
+        },
+        onCancel() {
+          dimensionTool.cancel();
+          setStatus("scale cancelled");
+          syncDimensionDock();
+        },
+      })
+    : null;
+
+  /** The panel's face: the length prompt, the tool's defaults, a selected dimension or scale. */
+  function syncDimensionDock() {
+    if (!dimensionDock || !dimensionTool) return;
+    const line = dimensionTool.pendingLine();
+    if (line) {
+      dimensionDock.sync("length", { px: line.px, units: scaleLengthUnits }, "Set scale");
+      return;
+    }
+    if (tool === "dimension") {
+      dimensionDock.sync("dimension", dimensionDefaults, "New dimensions");
+      return;
+    }
+    if (tool === "select") {
+      const dims = selectedOfKind("dimension");
+      if (dims.length) {
+        dimensionDock.sync("dimension", dims[0], "Dimension");
+        return;
+      }
+      const scales = selectedOfKind("scale");
+      if (scales.length) {
+        const s = scales[0];
+        const values = { units: s.units, precision: s.precision, bar: s.bar, px_per_m_now: effectivePxPerM(s, getPage()) };
+        dimensionDock.sync("scale", values, "Scale");
+        return;
+      }
+    }
+    dimensionDock.sync("", null, "");
+  }
+
+  /** The panel changed a field: the tool's defaults, or the selected dimensions or scales. */
+  function onDimensionDockChange(partial) {
+    if (tool === "dimension") {
+      Object.assign(dimensionDefaults, partial);
+      syncDimensionDock();
+      scheduleOverlay();
+      return;
+    }
+    const dims = selectedOfKind("dimension").filter((d) => !d.locked);
+    const ops = dims.map((d) => ({ op: "set_dimension", dimension_id: d.dimension_id, page_id: pageId(), ...partial }));
+    if (!dims.length) {
+      const keep = ["units", "precision", "bar"];
+      for (const s of selectedOfKind("scale").filter((one) => !one.locked)) {
+        const op = { op: "set_scale", scale_id: s.scale_id, page_id: pageId() };
+        for (const key of keep) if (partial[key] !== undefined && partial[key] !== null) op[key] = partial[key];
+        if (Object.keys(op).length > 3) ops.push(op);
+      }
+    }
+    if (ops.length) sendOps(ops, { paint: true });
+    syncDimensionDock();
+  }
+
+  dimensionTool = createDimensionTool({
+    page: () => getPage(),
+    pageId: () => pageId(),
+    scale: () => view.scale,
+    hidden: (page) => hiddenOn(page),
+    sendOp: (op) => sendOp(op),
+    author: () => author,
+    defaults: () => {
+      const out = { style: dimensionDefaults.style, units: dimensionDefaults.units, text: dimensionDefaults.text };
+      if (dimensionDefaults.precision != null) out.precision = dimensionDefaults.precision;
+      return out;
+    },
+    created(id) {
+      setTool("select");
+      setSelection([Sel.refKey("dimension", id)]);
+      scheduleOverlay();
+    },
+    askLength() {
+      syncDimensionDock();
+    },
+    status: (msg) => setStatus(msg),
+    overlay: () => scheduleOverlay(),
+    redraw: () => scheduleRedraw(),
+  });
+
   /** A connector's label as the text editor sees it: a box label_width wide on the route's midpoint. */
   function connectorTextView(conn) {
     if (!conn) return null;
@@ -5122,6 +5250,7 @@ import { createViewSuggestions } from "./viewsuggestions.js";
   function drawOverlay() {
     syncShapeDock();
     syncConnectorDock();
+    syncDimensionDock();
     if (tableTool) tableTool.sync();
     const screenW = overlay.clientWidth;
     const screenH = overlay.clientHeight;
@@ -5143,6 +5272,7 @@ import { createViewSuggestions } from "./viewsuggestions.js";
       !historyBoxes.length &&
       !shownCursors.length &&
       !(connectorTool && connectorTool.showing()) &&
+      !(dimensionTool && dimensionTool.showing()) &&
       !(tableTool && tableTool.showing())
     ) {
       return;
@@ -5190,6 +5320,8 @@ import { createViewSuggestions } from "./viewsuggestions.js";
 
     // The connector tool's anchors and preview, and a selected connector's end handles.
     if (connectorTool) connectorTool.draw(octx, tool === "select" ? soleSelectedConnectorId() : null);
+    // The dimension tool's snap and preview, a calibration line, a selected dimension's handles.
+    if (dimensionTool) dimensionTool.draw(octx, tool === "select" ? soleSelectedDimensionId() : null);
     // The table tool's preview, a column being resized and the selected table's focus cell.
     if (tableTool) tableTool.draw(octx);
 
@@ -6669,6 +6801,16 @@ import { createViewSuggestions } from "./viewsuggestions.js";
       return;
     }
 
+    // Dimension and set-scale tools (spec item 18): two points, then the offset; a line, then its length.
+    if (tool === "dimension" || tool === "scale") {
+      try {
+        canvas.setPointerCapture(ev.pointerId);
+      } catch (_) {}
+      dimensionTool.begin(raw, ev.pointerId, tool);
+      ev.preventDefault();
+      return;
+    }
+
     // Table tool: drag to set the new table's width (a click makes a default one).
     if (tool === "table") {
       try {
@@ -6778,6 +6920,15 @@ import { createViewSuggestions } from "./viewsuggestions.js";
       // The end handles of a selected connector: drag one to bind it or free it.
       const soleConnector = soleSelectedConnectorId();
       if (soleConnector && connectorTool.beginEnd(raw, ev.pointerId, soleConnector)) {
+        try {
+          canvas.setPointerCapture(ev.pointerId);
+        } catch (_) {}
+        ev.preventDefault();
+        return;
+      }
+      // The point and text handles of a selected dimension: bind / free a point, or set the offset.
+      const soleDimension = soleSelectedDimensionId();
+      if (soleDimension && dimensionTool.beginEdit(raw, ev.pointerId, soleDimension)) {
         try {
           canvas.setPointerCapture(ev.pointerId);
         } catch (_) {}
@@ -7034,6 +7185,10 @@ import { createViewSuggestions } from "./viewsuggestions.js";
       ev.preventDefault();
       return;
     }
+    if (dimensionTool && dimensionTool.move(raw, ev.pointerId, tool)) {
+      ev.preventDefault();
+      return;
+    }
 
     if (tableTool) {
       if (tableTool.move(p, ev.pointerId)) {
@@ -7228,6 +7383,14 @@ import { createViewSuggestions } from "./viewsuggestions.js";
       try {
         canvas.releasePointerCapture(ev.pointerId);
       } catch (_) {}
+      ev.preventDefault();
+      return;
+    }
+    if (dimensionTool && dimensionTool.up(ev.pointerId)) {
+      try {
+        canvas.releasePointerCapture(ev.pointerId);
+      } catch (_) {}
+      syncDimensionDock();
       ev.preventDefault();
       return;
     }
@@ -7451,6 +7614,12 @@ import { createViewSuggestions } from "./viewsuggestions.js";
         ev.preventDefault();
         return;
       }
+      if (dimensionTool && dimensionTool.cancel()) {
+        setStatus(tool === "scale" ? "scale cancelled" : "dimension cancelled");
+        syncDimensionDock();
+        ev.preventDefault();
+        return;
+      }
       if (tableTool && tableTool.cancel()) {
         setStatus("table cancelled");
         ev.preventDefault();
@@ -7563,6 +7732,14 @@ import { createViewSuggestions } from "./viewsuggestions.js";
     }
     if (key === "c") {
       setTool("connector");
+      ev.preventDefault();
+    }
+    if (key === "d") {
+      setTool("dimension");
+      ev.preventDefault();
+    }
+    if (key === "k") {
+      setTool("scale");
       ev.preventDefault();
     }
     if (key === "m") {
@@ -7968,6 +8145,8 @@ import { createViewSuggestions } from "./viewsuggestions.js";
   }
   if (btnShape) btnShape.onclick = () => setTool("shape");
   if (btnConnector) btnConnector.onclick = () => setTool("connector");
+  if (btnDimension) btnDimension.onclick = () => setTool("dimension");
+  if (btnScale) btnScale.onclick = () => setTool("scale");
   if (btnTable) btnTable.onclick = () => setTool("table");
   if (btnEquation) btnEquation.onclick = () => setTool("equation");
   if (textSizeInput) {

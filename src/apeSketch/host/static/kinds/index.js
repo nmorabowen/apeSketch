@@ -44,10 +44,12 @@
  */
 
 import connector from "./connector.js";
+import dimension from "./dimension.js";
 import equation from "./equation.js";
 import frame from "./frame.js";
 import image from "./image.js";
 import question from "./question.js";
+import scale from "./scale.js";
 import shape from "./shape.js";
 import stroke from "./stroke.js";
 import structure, * as Structure from "./structure.js";
@@ -57,7 +59,8 @@ import viewSuggestion from "./view_suggestion.js";
 
 /** Every kind, in the order of the Python registry (and of saved page maps). */
 export const KINDS = Object.freeze([
-  stroke, image, text, shape, frame, equation, connector, table, viewSuggestion, question,
+  stroke, image, text, shape, frame, equation, connector, table, viewSuggestion, question, scale,
+  dimension,
 ]);
 
 export const KIND_BY_NAME = new Map();

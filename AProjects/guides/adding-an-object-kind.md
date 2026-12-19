@@ -303,7 +303,10 @@ load. In short:
   others (`kinds/connector.js`): `binds(obj)`, `bindOps(obj, pageId,
   recreated)`, `pin(obj, page)` / `release(obj, pins, page)`; `board.js`
   runs `Kinds.pinBindings` / `Kinds.releaseBindings` around every applied
-  op that is not ink. `translate(obj, dx,
+  op that is not ink. Such a kind's draw / bounds / hit get only the
+  object, so it finds its page with `structure.js` `homeOf(obj, collection,
+  idKey)` (its add op calls `noteHome`); connectors, scales and dimensions
+  share it (spec item 18). `translate(obj, dx,
   dy)` only when `move.capture` / `move.apply` cannot shift the object.
 - The generic ops and the group / frame / z helpers (`Kinds.carried`,
   `Kinds.groupsOf`, `Kinds.hiddenIds`, ...) live in `kinds/structure.js`,

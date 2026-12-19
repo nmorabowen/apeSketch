@@ -28,6 +28,7 @@ from apeSketch.ops.image import (
     SetImageLock,
     TransformImage,
 )
+from apeSketch.ops.measure import AddDimension, AddScale, SetDimension, SetScale
 from apeSketch.ops.page import (
     AddPage,
     ClearPage,
@@ -138,6 +139,10 @@ Op = (
     | SetQuestion
     | SetAnswerOf
     | SetRecognisedText
+    | AddScale
+    | SetScale
+    | AddDimension
+    | SetDimension
 )
 
 __all__ = [
@@ -205,6 +210,10 @@ __all__ = [
     "SetAnswerOf",
     "SetQuestion",
     "SetRecognisedText",
+    "AddDimension",
+    "AddScale",
+    "SetDimension",
+    "SetScale",
     "op_from_dict",
     "op_to_dict",
 ]

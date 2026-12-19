@@ -169,6 +169,20 @@
         },
         {
           "properties": {
+            "op": { "const": "add_scale" },
+            "scale_id": { "const": "" }
+          },
+          "required": ["scale_id"]
+        },
+        {
+          "properties": {
+            "op": { "const": "add_dimension" },
+            "dimension_id": { "const": "" }
+          },
+          "required": ["dimension_id"]
+        },
+        {
+          "properties": {
             "op": { "const": "add_table" },
             "table_id": { "const": "" }
           },

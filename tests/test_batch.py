@@ -15,9 +15,11 @@ from apeSketch import session as session_mod
 from apeSketch.document import BatchResult, Document
 from apeSketch.errors import BatchError, DocumentError, IdempotencyConflict, StaleError
 from apeSketch.history import History, make_revision
+from apeSketch.kinds.dimension import DimEnd, DimensionObject
 from apeSketch.kinds.equation import EquationObject
 from apeSketch.kinds.frame import FrameObject
 from apeSketch.kinds.question import QuestionObject
+from apeSketch.kinds.scale import ScaleObject
 from apeSketch.kinds.table import TableObject
 from apeSketch.kinds.viewsuggestion import ViewSuggestionObject
 from apeSketch.ops import (
@@ -106,6 +108,15 @@ def _board() -> Document:
         QuestionObject(question_id="q-a", content="Why?", x=700, y=0, width=300, height=200,
                        prompt_height=40, author="human")
     )
+    # And a scale bound to the image, and a dimension from it to the shape (spec 18).
+    doc.page().add(
+        ScaleObject(scale_id="sc-a", px_per_m=50, image_id="i-a", ref_width=50, ref_height=50,
+                    author="human")
+    )
+    doc.page().add(
+        DimensionObject(dimension_id="d-a", start=DimEnd(object_id="i-a", u=1, v=1),
+                        end=DimEnd(object_id="sh-a", u=0, v=0.5), author="human")
+    )
     # And a second page holding one text (spec 17), with no revision either.
     two = Page(page_id="p-two", name="Two")
     two.add(TextObject(text_id="t-two", content="two", x=0, y=0, width=50, height=20,
@@ -180,6 +191,11 @@ EVERY_OP: list[dict[str, Any]] = [
     {"op": "add_view_suggestion", "suggestion_id": "n-vs", "x": 5, "y": 6, "width": 100,
      "height": 80, "label": "see this", "created": 5.0},
     {"op": "dismiss_view_suggestion", "suggestion_id": "vs-a"},
+    {"op": "add_scale", "scale_id": "n-sc", "px_per_m": 40},
+    {"op": "set_scale", "scale_id": "sc-a", "px_per_m": 25, "units": "mm"},
+    {"op": "add_dimension", "dimension_id": "n-d", "start": {"object_id": "i-a", "u": 0, "v": 0},
+     "end": {"x": 300, "y": 10}},
+    {"op": "set_dimension", "dimension_id": "d-a", "offset": 30, "text": "<> typ."},
     {"op": "add_table", "table_id": "n-tb", "columns": 2, "rows": [["a", "b"], ["c"]]},
     {"op": "set_cell", "table_id": "tb-a", "row_id": "r2", "col_id": "c1", "content": "changed"},
     {"op": "insert_row", "table_id": "tb-a", "row_id": "n-r", "before": "r2",
@@ -243,6 +259,8 @@ def test_every_op_declares_what_it_touches() -> None:
         "add_table": "table_id",
         "add_view_suggestion": "suggestion_id",
         "add_question": "question_id",
+        "add_scale": "scale_id",
+        "add_dimension": "dimension_id",
     }
     # A new row or column gets its id the same way but is no page object (Footprint.assigns).
     assert {kind: fp.assigns for kind, fp in by_kind.items() if fp.assigns} == {
@@ -493,7 +511,7 @@ def test_page_copy_is_independent_for_every_kind() -> None:
     assert json.dumps(page.to_dict()) == before
     assert {obj.kind for obj in page.objects()} == {
         "stroke", "image", "text", "shape", "frame", "equation", "connector", "table",
-        "view_suggestion", "question",
+        "view_suggestion", "question", "scale", "dimension",
     }
 
 
@@ -884,11 +902,12 @@ def test_an_agent_clearing_the_page_must_name_everything_it_did_not_make() -> No
     with pytest.raises(BatchError) as err:
         doc.apply_batch([{"op": "clear_page"}], author=A)
     assert err.value.foreign == (
-        "t-a", "i-a", "s-a", "s-open", "sh-a", "c-a", "eq-a", "tb-a", "q-a"
+        "t-a", "i-a", "s-a", "s-open", "sh-a", "c-a", "eq-a", "tb-a", "q-a", "sc-a", "d-a"
     )
     doc.apply_batch(
         [{"op": "clear_page"}], author=A,
-        allow_foreign=["t-a", "i-a", "s-a", "s-open", "sh-a", "c-a", "eq-a", "tb-a", "q-a", "x"],
+        allow_foreign=["t-a", "i-a", "s-a", "s-open", "sh-a", "c-a", "eq-a", "tb-a", "q-a",
+                       "sc-a", "d-a", "x"],
     )
     assert doc.page().z_order == []
 

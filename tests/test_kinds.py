@@ -34,9 +34,11 @@ from apeSketch.kinds import (
 from apeSketch.kinds import _base as kinds_base
 from apeSketch.kinds._base import envelope_dict, parse_envelope
 from apeSketch.kinds._render import SvgOut
+from apeSketch.kinds.dimension import DimEnd, DimensionObject
 from apeSketch.kinds.equation import EquationObject
 from apeSketch.kinds.frame import FrameObject
 from apeSketch.kinds.question import QuestionObject
+from apeSketch.kinds.scale import ScaleObject
 from apeSketch.kinds.table import TableColumn, TableObject, TableRow, parse_cell
 from apeSketch.kinds.viewsuggestion import ViewSuggestionObject
 from apeSketch.ops._base import REGISTRY, Footprint
@@ -175,6 +177,35 @@ SAMPLES: dict[str, PageObject] = {
         border_width=1.5,
         cell_padding=6.0,
         font_size=18.0,
+        author="agent:test#1",
+    ),
+    "scale": ScaleObject(
+        scale_id="sc-1",
+        px_per_m=40.0,
+        image_id="i-1",
+        ref_width=320.0,
+        ref_height=200.0,
+        x=0.0,
+        y=210.0,
+        ref_points=((10.0, 20.0), (210.0, 20.0)),
+        ref_length=5.0,
+        units="mm",
+        precision=0,
+        author="human",
+    ),
+    "dimension": DimensionObject(
+        dimension_id="d-1",
+        start=DimEnd(object_id="sh-1", u=0.0, v=1.0),
+        end=DimEnd.free(400.0, 300.0),
+        offset=-25.0,
+        text="<> typ.",
+        units="mm",
+        precision=1,
+        style="tick",
+        color="#1565c0",
+        width=1.5,
+        text_size=12.0,
+        scale_id="sc-1",
         author="agent:test#1",
     ),
     "question": QuestionObject(
