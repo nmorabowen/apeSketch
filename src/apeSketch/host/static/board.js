@@ -3246,7 +3246,11 @@ import { createShapeDock } from "./shapedock.js";
     for (const id of selected) {
       for (const sub of Kinds.carried(page, [id])) if (sub !== id) inside.add(sub);
     }
-    const children = selected.filter((id) => !inside.has(id));
+    // A locked frame keeps its children: those stay where they are (the host
+    // refuses taking them out).
+    const outermost = selected.filter((id) => !inside.has(id));
+    const children = outermost.filter((id) => !Kinds.heldByLocked(page, id));
+    const heldBack = outermost.length - children.length;
     const TITLE = 28;
     const PAD = 24;
     let box;
@@ -3285,7 +3289,8 @@ import { createShapeDock } from "./shapedock.js";
     }
     sendOps(ops, { paint: true });
     setSelection([Sel.refKey("frame", frameId)]);
-    setStatus(children.length ? `framed ${children.length}` : "frame added");
+    const note = heldBack ? ` (${heldBack} kept by a locked frame)` : "";
+    setStatus((children.length ? `framed ${children.length}` : "frame added") + note);
   }
 
   function selectedFrames() {
@@ -5101,16 +5106,17 @@ import { createShapeDock } from "./shapedock.js";
     if (handler) {
       handler(page, op, kindServices);
     } else if (op.op === "clear_page") {
-      // Locked objects, and what locked frames hold, stay (as the host).
+      // Locked objects, and what locked frames hold, stay (as the host). Only
+      // what went leaves the selection; the editor closes only if its text went.
+      const kept = Kinds.keptByClear(page);
+      const erased = [];
+      for (const id of page.z_order) {
+        const kind = Kinds.kindOf(page, id);
+        if (kind && !kept.has(id)) erased.push([kind.name, id]);
+      }
       Kinds.clearPage(page, kindServices);
       touchZ();
-      setSelectedImage(null);
-      setSelectedText(null);
-      clearSelection();
-      if (editingTextId) {
-        editingTextId = null;
-        if (textEditor) textEditor.hidden = true;
-      }
+      for (const [kindName, id] of erased) kindServices.objectErased(kindName, id);
     } else if (op.op === "set_background") {
       applyPageBackground(op.color);
     }
