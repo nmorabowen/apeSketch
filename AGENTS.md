@@ -19,6 +19,7 @@ decision, write a new ADR; do not edit the old one.
 |---|---|
 | Changing the board client (`src/apeSketch/host/static/`) or adding/changing an op | [`.claude/skills/apesketch-board-feature/SKILL.md`](.claude/skills/apesketch-board-feature/SKILL.md) |
 | Adding an op (the step-by-step procedure) | [`AProjects/guides/adding-an-op.md`](AProjects/guides/adding-an-op.md) |
+| Adding a kind of page object (shape, connector, table...) | [`AProjects/guides/adding-an-object-kind.md`](AProjects/guides/adding-an-object-kind.md) |
 | Anything that can change ink, erase or pan speed | [`AProjects/guides/perf-profile.md`](AProjects/guides/perf-profile.md) |
 | Choosing a Python environment | [`AProjects/guides/python-env.md`](AProjects/guides/python-env.md) |
 | Changing the desktop app (`desktop/`), `--file` or `--exit-with-stdin` | [ADR 0013](AProjects/adrs/0013-desktop-shell-file-bound-host.md) and [`desktop/README.md`](desktop/README.md) |

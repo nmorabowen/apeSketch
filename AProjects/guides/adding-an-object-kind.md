@@ -1,0 +1,157 @@
+# Adding an object kind
+
+A kind is a sort of page object: today `stroke`, `image` and `text`; Phase 1
+adds shapes, connectors, frames, groups, equations and tables
+(`specs/whiteboard-phases.md`). Since spec item 1.0 each kind lives in its own
+module on both sides, behind a registry, so lanes working on different kinds
+touch different files. This is the checklist one lane follows. It sits on top
+of `adding-an-op.md`, which still covers each op.
+
+Read first: ADR 0016 (the envelope, one `z_order` per page, batches,
+footprints, text layout), ADR 0011 (layering, growth rules), ADR 0015 (undo
+builds inverse ops on the device).
+
+## What you add
+
+| File | Holds |
+|---|---|
+| `src/apeSketch/kinds/<kind>.py` | the object class, its box, its SVG / PDF drawing, its agent summary, and one `register_kind(KindSpec(...))` |
+| `src/apeSketch/ops/<kind>.py` | the kind's ops (`adding-an-op.md`, steps 1–2) |
+| `src/apeSketch/host/static/kinds/<kind>.js` | the board side: drawing, bounds, hit test, selection behaviour, the local mirror of its ops, undo inverses |
+| `tests/test_<kind>.py` | behaviour tests for the kind and its ops |
+
+## The registration lines (shared files, one line each)
+
+1. `src/apeSketch/kinds/__init__.py`: append the module to
+   `from apeSketch.kinds import stroke, image, text`. Append, never insert:
+   registration order is the order of the page maps in a saved file, so it is
+   part of the deterministic save.
+2. `src/apeSketch/ops/__init__.py`: import the op classes, add them to the
+   `Op` union and `__all__` (`adding-an-op.md`, step 3).
+3. `src/apeSketch/host/static/kinds/index.js`: import the module and append it
+   to `KINDS`, in the same order as the Python registry.
+
+Two lanes adding a kind each will both touch these three lines. The conflict
+is one line; keep both.
+
+## Shared files that still need content
+
+- **`src/apeSketch/schema/document.v1.json`**: a `$defs/<kind>` object and a
+  property `<collection>` on `$defs/page`
+  (`additionalProperties: {"$ref": "#/$defs/<kind>"}`). Do not add it to the
+  page's `required`: a v1 file saved before the kind existed has no such map,
+  and the loader reads a missing map as empty.
+  `tests/test_kinds.py::test_the_document_schema_names_every_kind` checks it.
+- **`src/apeSketch/schema/ops.v1.json`**: one definition per op, plus one
+  example per op in `OP_EXAMPLES` in `tests/test_schema.py` (its tests check
+  every registered op has both).
+- **`tests/test_kinds.py`**: one object in `SAMPLES` (the coverage test fails
+  until you add it). It must round-trip through `to_dict`/`from_dict`.
+- **`tests/test_ops.py`** `SAMPLES` and **`tests/test_batch.py`** `EVERY_OP`:
+  one case per op (`adding-an-op.md`, step 5).
+- **`src/apeSketch/agent/SKILL.md`**: the ops and fields an agent may send.
+  The MCP tools need no change: ops go through `apply`, and `find` / `page_get`
+  list every registered kind through the registry.
+
+## The Python module (`kinds/<kind>.py`)
+
+The class carries the envelope (ADR 0016): `KIND = "<kind>"`, `author`,
+`layer`, `locked`, `z`, `group_id`, properties `id` and `kind`, `copy()`
+(a batch applies to a page copy, so `copy` must deep-copy anything mutable),
+`to_dict()` built on `envelope_dict(...)`, and `from_dict` built on
+`parse_envelope(...)`. Then fill a `KindSpec` (`kinds/_base.py` documents
+each field):
+
+| Field | Used by |
+|---|---|
+| `name`, `cls`, `collection`, `id_field`, `from_dict` | `Page` storage, save and load, the shared-id refusal |
+| `bbox` | `geometry.bbox`: hit regions, `find(region=...)`, the agent's `box` |
+| `drawn_bbox` | `fit="content"`, `page_bounds` (only when the drawn box differs) |
+| `svg`, `pdf` | `export.page_to_svg` (PNG rasterises that) and `page_to_pdf`, in z order. Write into `SvgOut.parts`; `SvgOut.fonts` and `take_clip()` are there for text |
+| `summary` | the kind's fields in a `page_get` / `find` entry |
+| `search_text` | `find(text=...)` |
+| `layout` | the snapshot's `layout` map (`textlayout.page_layout`), for a kind with a text body |
+
+Layering (ADR 0011): a kind module is imported by `types.py`, so at top
+level it may import only `kinds._base`, `kinds._render` and lower modules.
+Import `textlayout` (or anything above `types`) inside the function that
+needs it, as `kinds/text.py` does.
+
+Nothing else on the Python side needs a branch for the kind: `Page`,
+`Document` (`kind_of`, z order, copies, snapshots), `export`, `geometry` and
+the agent bodies all go through the registry.
+
+## The ops (`ops/<kind>.py`)
+
+As `adding-an-op.md`, with one simplification: an op that only changes one
+page may carry its own `apply(self, page: Page) -> None` instead of a
+`_<op>` method in `document.py`. `Document` calls `_<op>` when it exists,
+else `op.apply(page)`. Raise `DocumentError` to refuse; inside a batch the
+page is a copy, so a refusal leaves the Document unchanged. Adding the
+object goes through `page.add(obj)` (top of the stack) or
+`page.insert_above(obj, ref_id)`, removing through `page.remove(id)`; those
+keep `z_order` and `z` right.
+
+The footprint (`creates=`, `targets=`, `whole_page=`) is not optional:
+batches use it for id assignment, staleness and agent ownership.
+
+## The board module (`static/kinds/<kind>.js`)
+
+Its default export is the object `kinds/index.js` describes and checks at
+load. In short:
+
+- `name`, `collection`, `idKey` as in Python; `ink: false`.
+- `box: true` when the object is an `x, y, width, height` rectangle: it then
+  gets the board's resize handles, lock icon and absolute-box moves, and
+  must give `transformOp(id, obj, pageId)` and `lockOp(id, locked, pageId)`.
+  `kinds/box.js` has `boxBounds`, `pointInBox` and `boxMove(transformOp)`.
+  A kind that is not a box (connectors) gets an outline from `bounds` and
+  writes its own `move` (`capture`, `apply`, `commit`, `before`).
+- `draw(ctx, obj, b)` paints in page coordinates; the board has already
+  applied the camera. `b` is the board's kind services (`board.js`,
+  "Kind services"); ask for what you need there rather than reaching into
+  board state. Keep `draw` free of allocation where you can: it runs every
+  frame for every object.
+- `onLoad(obj, b)` (optional): a snapshot brought this object in (images
+  start fetching their asset).
+- `bounds`, `pickBounds`, `hit(obj, x, y, radius)`, `eraseOp(id, pageId)`,
+  `styleOps(ids, partial, objs, pageId)` (return `[]` if the selection's
+  colour and width do not apply).
+- `ops`: one handler `name(page, op, b)` per op, mirroring the Document's
+  handler on the board's copy. Use `b.pushZ` / `b.insertZAbove` /
+  `b.dropZ` for the stack and `b.objectErased(kind, id)` when an object
+  leaves. `tests/test_kinds.py` checks every registered op except
+  `clear_page` and `set_background` has exactly one handler in
+  `static/kinds/`.
+- `undo`: `snapshot(obj, pageId)` returns the ops that re-create the object
+  (used when `clear_page` is undone, in `z_order`); `invert[op](op, page,
+  pageId)` returns the ops that undo `op`, read from the page before it
+  applies; `applicable[op](op, page)` returns the op trimmed to what still
+  applies, or `null` (ADR 0015, decision 5). An op with no `invert` entry is
+  not undoable.
+
+Tools (the pen, the text editor, a future shape tool) stay in `board.js`.
+A new creation tool is a `board.js` change on top of the kind module.
+
+Live ink is the one exception to the registry: strokes are baked into
+cached layer canvases and indexed spatially, and the pen draws with
+`brush.js`. Those paths stay direct in `board.js` for speed
+(`kinds/stroke.js` header); a new kind is never `ink`.
+
+## Export, layout, tests
+
+- If the kind has a text body, share the wrap rule: measure with
+  `textlayout.py` on the host and `textwrap.js` on the board, and give the
+  kind a `layout` hook. Do not change the wrap rule itself without updating
+  `tests/fixtures/wrap_cases.json` on both sides.
+- Tests for the kind: round-trip, Document behaviour of each op, a batch
+  that refuses half way leaves nothing (`EVERY_OP` covers the generic case),
+  SVG output, and the agent summary.
+
+## Gates
+
+`ruff check src tests`, `pytest` (`guides/python-env.md`), `pyright` adds no
+errors, `node --check` on every changed `.js`. Then look at it in a browser
+(`.claude/skills/apesketch-board-feature/SKILL.md`, section 4): draw or
+place the object, select, move, resize, lock, erase, undo and redo each step,
+clear the page and undo, and a second tab shows every step live.

@@ -24,24 +24,30 @@ edited (ADR 0011). Checklist:
      dict (use `require_str`, `points_from_raw`, `blocks_tuple`).
 3. **Export it** from `ops/__init__.py`: import, add to the `Op`
    union and `__all__`.
-4. **Handle it in `document.py`**: add a method named exactly
-   `_<kind>` — the naming convention is the dispatch. Don't name an
-   op kind after an existing private Document attribute/method
-   (`ops`, `pages`, `ensure_page`, ...).
+4. **Handle it**: either add a method to `document.py` named exactly
+   `_<kind>` — the naming convention is the dispatch — or, for an op
+   that changes one page, give the op class `apply(self, page)`, which
+   `Document` calls when it has no `_<kind>` (new object kinds keep their
+   ops' behaviour with the ops this way; `adding-an-object-kind.md`).
+   Don't name an op kind after an existing private Document
+   attribute/method (`ops`, `pages`, `ensure_page`, ...).
 5. **Tests**:
    - add a sample instance to `SAMPLES` in `tests/test_ops.py`
      (the registry-coverage test fails until you do);
    - add a case to `EVERY_OP` in `tests/test_batch.py` (same kind of
      coverage test): it proves a batch holding the op commits whole or
-     not at all. A new object kind is also copied in `Page.copy`
-     (`types.py`), which is how a batch stays atomic;
+     not at all. `Page.copy` (`types.py`) copies every registered kind
+     through its own `copy`, which is how a batch stays atomic;
    - add behavior tests for the Document handler in the matching
      `tests/test_*.py`.
-6. **Client**: handle the kind in `board.js` `applyLocalOp` (and emit
-   it where the tool commits). Update `AProjects/memory/glossary.md`
+6. **Client**: mirror the op in its kind's board module
+   (`static/kinds/<kind>.js`, `ops`), give it an undo inverse there
+   (`undo.invert`, `undo.applicable`; ADR 0015), and emit it where the
+   tool commits in `board.js`. Page ops (`clear_page`, `set_background`)
+   stay in `board.js` `applyLocalOp` and `history.js`. Update `AProjects/memory/glossary.md`
    if the op introduces a new concept.
-7. **Exports**: if the op changes what a page *looks like*, update
-   `apeSketch/export.py` (SVG) too.
+7. **Exports**: if the op changes what a page *looks like*, the kind's
+   `svg` / `pdf` drawing in `apeSketch/kinds/<kind>.py` shows it.
 
 Run: `ruff check src tests` and `pytest` (see
 `guides/python-env.md` for the venv).
