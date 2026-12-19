@@ -37,6 +37,7 @@ from apeSketch.errors import (
     RevertError,
     StaleError,
 )
+from apeSketch.historylog import HISTORY_LIMIT_DEFAULT
 from apeSketch.mathrender import Pins
 from apeSketch.ops import Op, op_from_dict, op_to_dict
 from apeSketch.textlayout import pages_layout
@@ -57,6 +58,8 @@ _BATCH_FIELDS = frozenset(
 )
 
 _REVERT_FIELDS = frozenset({"rev", "author", "note", "allow_foreign"})
+
+_RESTORE_FIELDS = frozenset({"rev", "page", "author", "note", "allow_foreign"})
 
 
 def error_response(exc: DocumentError) -> tuple[int, dict[str, Any]]:
@@ -529,6 +532,97 @@ class SketchSession:
         return self.revert(
             rev, author=author.strip(), note=note, allow_foreign=allow_foreign
         )
+
+    # ---- the log and restoring a page (ADR 0016 A2, spec item 16)
+
+    def restore(
+        self,
+        rev: int,
+        *,
+        page_id: str | None = None,
+        author: str = "",
+        note: str = "",
+        allow_foreign: Collection[str] = (),
+    ) -> dict[str, Any]:
+        """Make a page look as it did after revision ``rev``, as one new revision.
+
+        ``Document.restore_batch``; returns ``{"rev", "restored", "page",
+        "applied", "touched"}``. Boards hear of it as a rollback: an ``erase``
+        batch when the restore only takes away what was added since, else one
+        ``snapshot``.
+        """
+        with self._lock:
+            result = self.document.restore_batch(
+                rev, page_id=page_id, author=author, note=note, allow_foreign=allow_foreign
+            )
+            touched = {*result.revision.touched, *result.revision.pages}
+            released = self.claim_store.release_committed(result.revision.author, touched)
+            if result.wire is None:
+                self.broadcast_snapshot()
+            else:
+                self._broadcast(
+                    {
+                        "type": "batch",
+                        "rev": result.rev,
+                        "author": result.revision.author,
+                        "note": result.revision.note,
+                        "ops": [op_to_dict(op) for op in result.wire],
+                    }
+                )
+                if released:
+                    self._broadcast_claims()
+            response: dict[str, Any] = {
+                "rev": result.rev,
+                "restored": result.reverted,
+                "page": result.revision.pages[0],
+                "applied": len(result.ops),
+                "touched": {
+                    page_id: list(ids) for page_id, ids in result.revision.touched.items()
+                },
+            }
+        self._notify_change()
+        return response
+
+    def restore_payload(self, payload: Mapping[str, Any]) -> dict[str, Any]:
+        """Apply a ``POST /api/history/restore`` body: ``{rev, page?, author?, note?, ...}``."""
+        unknown = sorted(set(payload) - _RESTORE_FIELDS)
+        if unknown:
+            raise BatchError(f"unknown restore field(s): {', '.join(unknown)}")
+        rev: object = payload.get("rev")
+        if not isinstance(rev, int) or isinstance(rev, bool):
+            raise BatchError("rev must be an int: the revision to restore the page to")
+        page: object = payload.get("page")
+        if page is not None and (not isinstance(page, str) or not page):
+            raise BatchError("page must be a page id")
+        author: object = payload.get("author", "")
+        note: object = payload.get("note", "")
+        if not isinstance(author, str) or not isinstance(note, str):
+            raise BatchError("author and note must be strings")
+        if len(author) > AUTHOR_MAX:
+            raise BatchError(f"author must be at most {AUTHOR_MAX} characters")
+        allow_raw: object = payload.get("allow_foreign", [])
+        if not isinstance(allow_raw, list):
+            raise BatchError("allow_foreign must be a list of ids")
+        allow_foreign: list[str] = []
+        for item in cast("list[object]", allow_raw):
+            if not isinstance(item, str):
+                raise BatchError("allow_foreign must be a list of ids")
+            allow_foreign.append(item)
+        return self.restore(
+            rev, page_id=page, author=author.strip(), note=note, allow_foreign=allow_foreign
+        )
+
+    def history(
+        self, *, page_id: str | None = None, limit: int | None = None, before: int | None = None
+    ) -> dict[str, Any]:
+        """The recorded revisions newest first (``history_page``), with the session id."""
+        out = self.document.history_page(
+            page_id=page_id,
+            limit=HISTORY_LIMIT_DEFAULT if limit is None else limit,
+            before=before,
+        )
+        out["session_id"] = self.session_id
+        return out
 
     # ---- claims (display only; ADR 0016 §9)
 

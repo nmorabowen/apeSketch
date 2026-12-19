@@ -12,6 +12,11 @@ LAN peers read with a token and only while pairing is on (ADR 0016 §6).
 back as a new revision (ADR 0016 A2; ``SketchSession.revert``, which also says
 what the boards are sent).
 
+``GET /api/history?page=&limit=&before=`` lists the recorded revisions newest
+first (``historylog.history_page``) and ``POST /api/history/restore {rev, page?,
+author?, note?, allow_foreign?}`` makes one page look as it did after a revision,
+as one new revision (``SketchSession.restore``).
+
 For agents (spec 0.7): ``GET /api/changes?since=N`` (the revision journal),
 ``GET /api/wait?rev=N&timeout=s`` (long-poll until the revision moves),
 ``GET /api/claims``, and ``POST /api/claims`` / ``/api/claims/release`` (an
@@ -108,6 +113,10 @@ def _int(query: dict[str, list[str]], key: str) -> int:
     if value < 0:
         raise DocumentError(f"{key} must be a non-negative integer")
     return value
+
+
+def _opt_int(query: dict[str, list[str]], key: str) -> int | None:
+    return None if (_first(query, key) or "").strip() == "" else _int(query, key)
 
 
 def _float(query: dict[str, list[str]], key: str, default: float) -> float:
@@ -504,6 +513,20 @@ class SessionHttpHandler(BaseHTTPRequestHandler):
         if path in ("/api/changes", "/api/wait", "/api/claims"):
             self._send_agent_read(path, parse_qs(parsed.query))
             return
+        if path == "/api/history":
+            query = parse_qs(parsed.query)
+            try:
+                self._send_json(
+                    200,
+                    self.server.session.history(
+                        page_id=_first(query, "page") or None,
+                        limit=_opt_int(query, "limit"),
+                        before=_opt_int(query, "before"),
+                    ),
+                )
+            except DocumentError as exc:
+                self._send_json(400, {"error": str(exc)})
+            return
         if path == "/api/perf/summary":
             self._send_json(200, summarize(directory=self.server.instance.perf))
             return
@@ -800,6 +823,20 @@ class SessionHttpHandler(BaseHTTPRequestHandler):
             try:
                 payload = self.server.auth.stamp_batch(caller, self._read_json_object())
                 self._send_json(200, self.server.session.revert_payload(payload))
+            except json.JSONDecodeError:
+                self._send_json(400, {"error": "invalid JSON"})
+            except AuthError as exc:
+                self._send_auth_error(exc)
+            except DocumentError as exc:
+                self._send_json(*error_response(exc))
+            return
+        if parsed.path == "/api/history/restore":
+            # Make one page look as it did after revision rev, as one new revision:
+            # 200 {rev, restored, page, applied, touched}; 409 revert_refused (no_records,
+            # empty, conflict); 404 unknown rev; 400 + foreign for allow_foreign.
+            try:
+                payload = self.server.auth.stamp_batch(caller, self._read_json_object())
+                self._send_json(200, self.server.session.restore_payload(payload))
             except json.JSONDecodeError:
                 self._send_json(400, {"error": "invalid JSON"})
             except AuthError as exc:

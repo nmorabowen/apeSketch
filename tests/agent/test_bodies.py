@@ -28,6 +28,8 @@ SPEC_TOOLS = {
     "render",
     "apply",
     "revert",
+    "history",
+    "restore",
     "find",
     "changes_since",
     "wait_for_change",

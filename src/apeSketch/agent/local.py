@@ -459,6 +459,23 @@ class LocalBackend:
         saved = self._save()
         return {**result, "saved": saved}
 
+    def history(
+        self, page_id: str | None, limit: int | None, before: int | None
+    ) -> dict[str, Any]:
+        try:
+            return self.session.history(page_id=page_id, limit=limit, before=before)
+        except DocumentError as exc:
+            raise document_error(exc) from None
+
+    def restore(self, body: dict[str, Any]) -> dict[str, Any]:
+        self._writable()
+        try:
+            result = self.session.restore_payload({**body, "author": self.actor})
+        except DocumentError as exc:
+            raise document_error(exc) from None
+        saved = self._save()
+        return {**result, "saved": saved}
+
     def changes_since(self, rev: int) -> dict[str, Any]:
         out = self.session.document.changes_since(rev).to_dict()
         out["session_id"] = self.session.session_id
