@@ -548,6 +548,7 @@ export function createTableTool(deps) {
     const cell = { rowId: "r1", colId: "c1" };
     focus = { tableId, ...cell };
     deps.created(tableId, cell);
+    deps.status("Tab, Shift+Tab and Enter move between cells");
   }
 
   function endResize(commit) {

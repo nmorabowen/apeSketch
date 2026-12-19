@@ -15,6 +15,10 @@ edited (ADR 0011). Checklist:
      off objects it did not create; `register` refuses a class without
      one. `pen=True` is for live pen ops only: they are never refused
      as stale.
+     An op that changes an object only *in part* (a table's cell, row
+     or column) names the object in `within=` and the parts with
+     `expand` / `reads` / `assigns=`: `adding-an-object-kind.md`, "Parts
+     of an object".
    - `@register` decorator (from `ops._base`)
    - `__post_init__` validation (use `require_id`, raise
      `DocumentError`)

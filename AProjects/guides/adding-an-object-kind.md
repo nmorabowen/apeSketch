@@ -137,6 +137,94 @@ frames with no change there. Two things a new op must get right:
   file re-saves byte for byte; a missing map loads as empty, and the
   document schema must not require it.
 
+### Parts of an object: several writers inside one table (spec item 13)
+
+A table is the first object that several writers change at once *inside*:
+one agent fills a column while another adds rows and a person fixes a cell.
+The rules above treat an object as one thing, which would make every one of
+those batches stale against the others. Tables keep the object whole where
+that is right and split it where it is not.
+
+**Identity.** Rows and columns have ids of their own (`TableRow.id`,
+`TableColumn.id`), unique inside the table across both (a row and a column
+never share one), and a cell is `(row_id, col_id)`. An index would change
+under a writer's feet: with "row 3" a row inserted above by someone else
+sends the edit to the wrong row and nothing can tell. An id stays with its
+row. Ids are caller-chosen or host-assigned exactly like object ids: in a
+batch `row_id: ""` gets `<actor tag>-<n>`, and `$k` names the row or column
+op `k` of the batch made. Position is given by `before` (the id the new row
+or column goes in front of; none appends), never by a number.
+
+**Part ids.** A footprint names a part of an object with a path under the
+object's id (`ops._base.part_id`, separator `/`, which no id may contain):
+
+| part id | names |
+|---|---|
+| `T/<row>` | a row, and everything in it |
+| `T/<col>` | a column's existence |
+| `T/<row>/<col>` | one cell |
+| `T/<col>/@` | a column's settings (width, align) |
+| `T/@` | the table's settings (style, `header_rows`) |
+
+They work like group pseudo-ids (journaled names that are not page objects)
+with one addition: they nest. `History.last_touched(page, id)` answers the
+latest revision that wrote `id`, anything that holds it (`part_ancestors`),
+or anything inside it; with `inside=False` (a read) only the id and what
+holds it. So a write conflicts up and down the path, never sideways:
+
+- `T/r1/c1` and `T/r2/c1`: unrelated, both batches commit;
+- `T/r1/c1` and `T/r1` (the row is deleted): `STALE`, in either order;
+- `T/r1/c1` and `T` (the table is moved, erased, locked, restacked): `STALE`,
+  as for any object changed twice;
+- `T/c1/@` and `T/r1/c1`: unrelated (resizing a column does not disturb a
+  writer of its cells), but `T/c1/@` and `T/c1` (the column is deleted) are.
+
+Deleting a column cannot lean on nesting, since cells sit under rows:
+`delete_column` writes `T/<col>` and `T/<row>/<col>` for every row it has
+(`expand(page)` reads them from the page), so it meets a cell edit in that
+column from either side.
+
+**Three footprint fields** carry this (`ops/_base.py`; `ops/table.py` has the
+table of what each op writes and reads):
+
+- `within=("table_id",)`: the object the op changes *in part*. The lock and
+  `allow_foreign` are checked on it exactly as on a target, and `$k` resolves
+  there, but it is neither journaled nor a staleness target: the op says
+  which parts it writes with `expand`. This is what keeps the lock and
+  ownership on the whole table (a locked table refuses every table op; an
+  agent names the *table* id in `allow_foreign`, never a part) while
+  staleness looks at parts. Part ids never reach the lock or the foreign
+  check, so neither needed to learn about them.
+- `reads(self, page)`: part ids the op depends on without changing them:
+  the row an inserted row goes `before`, the columns whose cells it fills.
+  A read is stale when the part (or what holds it) was written since the
+  base, but two reads never conflict. That is why two agents may insert
+  `before` the same row and both commit (the later lands nearer the anchor),
+  while inserting before a row that was deleted meanwhile is `STALE` instead
+  of a row silently appended somewhere else.
+- `assigns="row_id"`: the field holding the id of a part the op makes. It
+  gets host assignment and `$k` like `creates`, but it is not a page object:
+  no author is stamped and it never counts as created.
+
+**Why not something simpler.** Whole-table staleness makes every concurrent
+batch but one fail, which is the case the item exists for. Making rows or
+cells page objects would give them z-order, locks, authors, groups and
+frames they must not have, and one table would be hundreds of objects in
+every snapshot. Index addressing with operational transforms needs every
+writer to see every other op in order, which the read-plan-apply loop
+(ADR 0016 §9) does not give. Stable ids plus nested part ids need no
+transform at all: an op either still means what its writer meant, or it is
+refused and the writer reads again.
+
+**What a reader of the journal sees.** `changes_since` and a `STALE`
+answer's `changed` list part ids (`"tb/r2/c1"`). Split on `/`: the first
+piece is the object to read again.
+
+A new kind with parts needs: ids on the parts, `within` + `expand` (+
+`reads`, `assigns`) on its ops, `check_part_id`-style validation that keeps
+`/` and `@` out of ids, and concurrency tests for each pair of ops
+(`tests/test_tables.py`, "several writers").
+
 ## The board module (`static/kinds/<kind>.js`)
 
 Its default export is the object `kinds/index.js` describes and checks at
@@ -250,3 +338,34 @@ The checklist above is right; these are the places it did not say enough.
 - **The browser pane paints lazily.** `requestAnimationFrame` callbacks (the
   text editor opens in one) fire only when something takes a screenshot, so
   take one after a double click before typing.
+
+## Things tables ran into (spec item 13)
+
+- **Layout written twice.** `tablelayout.py` and `static/kinds/table.js` are
+  held together by `tests/fixtures/table_cases.json` (generated by Python
+  with `APESKETCH_WRITE_TABLE_FIXTURE=1`, reproduced under node by
+  `tests/fixtures/table_check.mjs`). A cell wraps at its column width less
+  twice the padding with the shared wrap rule; a row is as tall as its
+  tallest cell; the table's box is the sum, which is what connectors bind
+  to. Nothing derived is stored, so a table op that changes the size never
+  writes a connector.
+- **Board handlers against the host.** `tests/js/table_board.mjs` applies a
+  script of every table op through the kind module and `history.js`; the
+  pytest checks that each step leaves the table the host has after the same
+  ops, that every undo and redo op validates and replays on the host, and
+  that an undo is trimmed to what another writer left (`undo.applicable`:
+  a re-inserted row drops cells of columns that are gone and its `before`
+  if that row is gone; any table op on a locked table is dropped).
+- **The editor in a cell.** The text editor takes a fourth target
+  (`editingKind === "table"`, `editingCell`). Header cells are bold by
+  style, not by run: build the editor DOM with `bold: false` defaults and
+  put the weight on the element, or closing the editor bakes `bold` into
+  every run. What `htmlToBlocks` reads back has null run fields and often a
+  blank last paragraph; `tabletool.js` `tidyBlocks` reduces it to the stored
+  form, so an untouched cell sends nothing.
+- **Focus without a frame.** Moving between cells (Tab, Enter) must focus
+  the next editor synchronously: keys typed before the next animation frame
+  were lost.
+- **Menus and capture listeners.** A document-level capture `pointerdown`
+  that closes a popup also runs for presses *inside* it, before the button's
+  `click`: test `menu.contains(ev.target)`.
