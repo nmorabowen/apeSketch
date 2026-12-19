@@ -24,7 +24,9 @@ import {
   INDENT_PX,
   MARKER_PX,
   blockMaxWidth,
+  drawLineRuns,
   ensureTextBlocks,
+  mathGeneration,
   measureContext,
   prepareTextContext,
   textFontCss,
@@ -188,7 +190,9 @@ function inkWidth(ctx, line) {
 
 /**
  * The label wrapped at label_width (textlayout.layout_blocks): per block its
- * lines {runs, width, ink, height}, the text width and height (padding in).
+ * lines {runs, width, ink, height, rise}, the text width and height (padding
+ * in). Inline math is one part as wide as the host's render (textwrap.js's
+ * math table); until the render comes it is measured as its source text.
  */
 export function layoutLabel(conn, ctx = measureContext()) {
   prepareTextContext(ctx);
@@ -203,6 +207,7 @@ export function layoutLabel(conn, ctx = measureContext()) {
       width: line.width,
       ink: inkWidth(ctx, line),
       height: line.height,
+      rise: line.rise || 0,
     }));
     for (const line of lines) {
       height += line.height;
@@ -252,7 +257,7 @@ export function placeLabelLines(conn, layout, box) {
         x += MARKER_PX;
         marker = "";
       }
-      out.push({ top: y, x, runs: line.runs, marker: markerAt });
+      out.push({ top: y, x, runs: line.runs, marker: markerAt, rise: line.rise || 0 });
       y += line.height;
     }
     y += BLOCK_GAP;
@@ -264,7 +269,8 @@ const layoutCache = new WeakMap();
 
 function cachedLayout(conn) {
   if (!hasLabel(conn)) return null;
-  const key = [conn.label_size, conn.label_color, conn.label_width].join("|");
+  // A math render arriving re-wraps the label (the table's generation is in the key).
+  const key = [conn.label_size, conn.label_color, conn.label_width, mathGeneration()].join("|");
   const hit = layoutCache.get(conn);
   if (hit && hit.key === key && hit.blocks === conn.label_blocks && hit.label === conn.label) {
     return hit.layout;
@@ -344,15 +350,9 @@ export function drawConnector(ctx, conn, b, page = pageFor(conn)) {
         if (line.marker) {
           ctx.font = textFontCss(line.marker.size, false, false);
           ctx.fillStyle = conn.label_color || LABEL_COLOR;
-          ctx.fillText(line.marker.text, line.marker.x, line.top);
+          ctx.fillText(line.marker.text, line.marker.x, line.top + line.rise);
         }
-        let x = line.x;
-        for (const run of line.runs) {
-          ctx.font = textFontCss(run.font_size, run.bold, run.italic);
-          ctx.fillStyle = run.color;
-          ctx.fillText(run.text, x, line.top);
-          x += ctx.measureText(run.text).width;
-        }
+        drawLineRuns(ctx, line.runs, line.x, line.top, line.rise, b && b.mathImage);
       }
     }
   }

@@ -116,7 +116,7 @@ Connectors join two objects with a line that follows them. `add_connector`
 `{"object_id": id, "side": "auto", "anchor": 0.5}` (`side` = `top | right |
 bottom | left | center | auto`; `anchor` 0..1 along that side; `auto` faces
 the other end), or free, `{"x": .., "y": ..}`. Bind to any object with a box
-(shape, text, image, frame, stroke), never to a connector or itself; `$k`
+(shape, text, image, frame, stroke, equation), never to a connector or itself; `$k`
 works for an object made earlier in the batch, and binding to another actor's
 object needs no `allow_foreign` (it does not change that object).
 `set_connector_ends` (`connector_id`, `start` and/or `end`),
@@ -166,7 +166,7 @@ any of `source`, `font_size`, `color`, `x`, `y`, `width`/`height`) changes it,
 and a new source without a box takes its natural size. Inside text (a text
 box, a shape's body), a run `{"text": "<source>", "math": true}` in `blocks`
 is inline math: it wraps as one piece and sits on the line's baseline (in
-`content` write it `$source$`). Move, erase, lock, group and frame it like
+`content` write it `$source$`). A connector's `label_blocks` take it too. Move, erase, lock, group and frame it like
 anything else. Three engineering examples:
 
 | Meaning | Source |

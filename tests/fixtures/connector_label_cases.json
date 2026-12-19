@@ -1,0 +1,974 @@
+{
+ "about": "Connector labels with inline math as Python lays them out (tests/fixtures/make_connector_label_cases.py); tests/fixtures/connector_label_check.mjs checks the board against them.",
+ "cases": [
+  {
+   "id": "l01",
+   "name": "math mid label",
+   "connector": {
+    "label_blocks": [
+     {
+      "kind": "p",
+      "indent": 0,
+      "runs": [
+       {
+        "text": "Corte "
+       },
+       {
+        "text": "V_u <= phi V_n",
+        "math": true
+       },
+       {
+        "text": " en el apoyo"
+       }
+      ]
+     }
+    ],
+    "label_size": 16.0,
+    "label_color": "#111111",
+    "label_width": 200.0
+   },
+   "points": [
+    [
+     0,
+     0
+    ],
+    [
+     300,
+     0
+    ]
+   ],
+   "math": [
+    {
+     "source": "V_u <= phi V_n",
+     "font_size": 16,
+     "color": "#111111",
+     "width": 78.4,
+     "height": 15.2,
+     "baseline": 11.1
+    }
+   ],
+   "widths": [
+    {
+     "text": "Corte",
+     "font_size": 16.0,
+     "bold": false,
+     "italic": false,
+     "width": 32.08
+    },
+    {
+     "text": " ",
+     "font_size": 16.0,
+     "bold": false,
+     "italic": false,
+     "width": 3.648
+    },
+    {
+     "text": "en",
+     "font_size": 16.0,
+     "bold": false,
+     "italic": false,
+     "width": 14.592
+    },
+    {
+     "text": "el",
+     "font_size": 16.0,
+     "bold": false,
+     "italic": false,
+     "width": 10.208
+    },
+    {
+     "text": "apoyo",
+     "font_size": 16.0,
+     "bold": false,
+     "italic": false,
+     "width": 35.744
+    }
+   ],
+   "expected": {
+    "box": [
+     53.19199999999999,
+     -15.0,
+     246.808,
+     15.0
+    ],
+    "lines": [
+     {
+      "top": -11.0,
+      "rise": 0.0,
+      "runs": [
+       {
+        "text": "Corte",
+        "x": 57.19199999999999,
+        "width": 32.08,
+        "math": false
+       },
+       {
+        "text": " ",
+        "x": 89.27199999999999,
+        "width": 3.648,
+        "math": false
+       },
+       {
+        "text": "V_u <= phi V_n",
+        "x": 92.91999999999999,
+        "width": 78.4,
+        "math": true
+       },
+       {
+        "text": " ",
+        "x": 171.32,
+        "width": 3.648,
+        "math": false
+       },
+       {
+        "text": "en",
+        "x": 174.96800000000002,
+        "width": 14.592,
+        "math": false
+       },
+       {
+        "text": " ",
+        "x": 189.56,
+        "width": 3.648,
+        "math": false
+       },
+       {
+        "text": "el",
+        "x": 193.20800000000003,
+        "width": 10.208,
+        "math": false
+       },
+       {
+        "text": " ",
+        "x": 203.416,
+        "width": 3.648,
+        "math": false
+       },
+       {
+        "text": "apoyo",
+        "x": 207.06400000000002,
+        "width": 35.744,
+        "math": false
+       }
+      ],
+      "marker": null
+     }
+    ]
+   }
+  },
+  {
+   "id": "l02",
+   "name": "tall math raises its line and wraps",
+   "connector": {
+    "label_blocks": [
+     {
+      "kind": "p",
+      "indent": 0,
+      "runs": [
+       {
+        "text": "Carga distribuida "
+       },
+       {
+        "text": "w = frac(P, L)",
+        "math": true
+       },
+       {
+        "text": " sobre toda la viga"
+       }
+      ]
+     }
+    ],
+    "label_size": 16.0,
+    "label_color": "#111111",
+    "label_width": 140.0
+   },
+   "points": [
+    [
+     40,
+     20
+    ],
+    [
+     40,
+     220
+    ],
+    [
+     260,
+     220
+    ]
+   ],
+   "math": [
+    {
+     "source": "w = frac(P, L)",
+     "font_size": 16,
+     "color": "#111111",
+     "width": 46.0,
+     "height": 19.5,
+     "baseline": 14.0
+    }
+   ],
+   "widths": [
+    {
+     "text": "Carga",
+     "font_size": 16.0,
+     "bold": false,
+     "italic": false,
+     "width": 35.728
+    },
+    {
+     "text": " ",
+     "font_size": 16.0,
+     "bold": false,
+     "italic": false,
+     "width": 3.648
+    },
+    {
+     "text": "distribuida",
+     "font_size": 16.0,
+     "bold": false,
+     "italic": false,
+     "width": 62.0
+    },
+    {
+     "text": "sobre",
+     "font_size": 16.0,
+     "bold": false,
+     "italic": false,
+     "width": 32.816
+    },
+    {
+     "text": "toda",
+     "font_size": 16.0,
+     "bold": false,
+     "italic": false,
+     "width": 25.536
+    },
+    {
+     "text": "la",
+     "font_size": 16.0,
+     "bold": false,
+     "italic": false,
+     "width": 10.208
+    },
+    {
+     "text": "viga",
+     "font_size": 16.0,
+     "bold": false,
+     "italic": false,
+     "width": 24.8
+    }
+   ],
+   "expected": {
+    "box": [
+     -16.751999999999995,
+     184.14699331848553,
+     116.752,
+     255.85300668151447
+    ],
+    "lines": [
+     {
+      "top": 188.14699331848553,
+      "rise": 0.0,
+      "runs": [
+       {
+        "text": "Carga",
+        "x": -0.6880000000000024,
+        "width": 35.728,
+        "math": false
+       },
+       {
+        "text": " ",
+        "x": 35.04,
+        "width": 3.648,
+        "math": false
+       },
+       {
+        "text": "distribuida",
+        "x": 38.688,
+        "width": 62.0,
+        "math": false
+       },
+       {
+        "text": " ",
+        "x": 100.688,
+        "width": 3.648,
+        "math": false
+       }
+      ],
+      "marker": null
+     },
+     {
+      "top": 208.14699331848553,
+      "rise": 1.7060133630289531,
+      "runs": [
+       {
+        "text": "w = frac(P, L)",
+        "x": -12.751999999999995,
+        "width": 46.0,
+        "math": true
+       },
+       {
+        "text": " ",
+        "x": 33.248000000000005,
+        "width": 3.648,
+        "math": false
+       },
+       {
+        "text": "sobre",
+        "x": 36.89600000000001,
+        "width": 32.816,
+        "math": false
+       },
+       {
+        "text": " ",
+        "x": 69.712,
+        "width": 3.648,
+        "math": false
+       },
+       {
+        "text": "toda",
+        "x": 73.36,
+        "width": 25.536,
+        "math": false
+       },
+       {
+        "text": " ",
+        "x": 98.896,
+        "width": 3.648,
+        "math": false
+       },
+       {
+        "text": "la",
+        "x": 102.544,
+        "width": 10.208,
+        "math": false
+       },
+       {
+        "text": " ",
+        "x": 112.752,
+        "width": 3.648,
+        "math": false
+       }
+      ],
+      "marker": null
+     },
+     {
+      "top": 229.85300668151447,
+      "rise": 0.0,
+      "runs": [
+       {
+        "text": "viga",
+        "x": 37.6,
+        "width": 24.8,
+        "math": false
+       }
+      ],
+      "marker": null
+     }
+    ]
+   }
+  },
+  {
+   "id": "l03",
+   "name": "math without a render is its source",
+   "connector": {
+    "label_blocks": [
+     {
+      "kind": "p",
+      "indent": 0,
+      "runs": [
+       {
+        "text": "sin render "
+       },
+       {
+        "text": "x_(i+1) = x_i - f(x_i)",
+        "math": true
+       }
+      ]
+     }
+    ],
+    "label_size": 16.0,
+    "label_color": "#111111",
+    "label_width": 150.0
+   },
+   "points": [
+    [
+     0,
+     0
+    ],
+    [
+     120,
+     90
+    ]
+   ],
+   "math": [],
+   "widths": [
+    {
+     "text": "sin",
+     "font_size": 16.0,
+     "bold": false,
+     "italic": false,
+     "width": 17.504
+    },
+    {
+     "text": " ",
+     "font_size": 16.0,
+     "bold": false,
+     "italic": false,
+     "width": 3.648
+    },
+    {
+     "text": "render",
+     "font_size": 16.0,
+     "bold": false,
+     "italic": false,
+     "width": 37.92
+    },
+    {
+     "text": "x_(i+1) = x_i - f(x_i)",
+     "font_size": 16.0,
+     "bold": false,
+     "italic": false,
+     "width": 115.216
+    }
+   ],
+   "expected": {
+    "box": [
+     -1.607999999999997,
+     20.0,
+     121.608,
+     70.0
+    ],
+    "lines": [
+     {
+      "top": 24.0,
+      "rise": 0.0,
+      "runs": [
+       {
+        "text": "sin",
+        "x": 30.464000000000006,
+        "width": 17.504,
+        "math": false
+       },
+       {
+        "text": " ",
+        "x": 47.968,
+        "width": 3.648,
+        "math": false
+       },
+       {
+        "text": "render",
+        "x": 51.61600000000001,
+        "width": 37.92,
+        "math": false
+       },
+       {
+        "text": " ",
+        "x": 89.536,
+        "width": 3.648,
+        "math": false
+       }
+      ],
+      "marker": null
+     },
+     {
+      "top": 44.0,
+      "rise": 0.0,
+      "runs": [
+       {
+        "text": "x_(i+1) = x_i - f(x_i)",
+        "x": 2.39200000000001,
+        "width": 115.216,
+        "math": false
+       }
+      ],
+      "marker": null
+     }
+    ]
+   }
+  },
+  {
+   "id": "l04",
+   "name": "list with styled math",
+   "connector": {
+    "label_blocks": [
+     {
+      "kind": "p",
+      "indent": 0,
+      "runs": [
+       {
+        "text": "Verificar:"
+       }
+      ]
+     },
+     {
+      "kind": "ul",
+      "indent": 0,
+      "runs": [
+       {
+        "text": "flexion "
+       },
+       {
+        "text": "M_u <= phi M_n",
+        "math": true,
+        "font_size": 20,
+        "color": "#1a4f8a"
+       }
+      ]
+     },
+     {
+      "kind": "ol",
+      "indent": 1,
+      "runs": [
+       {
+        "text": "cortante "
+       },
+       {
+        "text": "V_u <= phi V_n",
+        "math": true
+       }
+      ]
+     }
+    ],
+    "label_size": 14.0,
+    "label_color": "#333333",
+    "label_width": 180.0
+   },
+   "points": [
+    [
+     0,
+     0
+    ],
+    [
+     0,
+     160
+    ]
+   ],
+   "math": [
+    {
+     "source": "M_u <= phi M_n",
+     "font_size": 20,
+     "color": "#1a4f8a",
+     "width": 100.1,
+     "height": 18.7,
+     "baseline": 13.66
+    },
+    {
+     "source": "V_u <= phi V_n",
+     "font_size": 14,
+     "color": "#333333",
+     "width": 68.6,
+     "height": 13.3,
+     "baseline": 9.71
+    }
+   ],
+   "widths": [
+    {
+     "text": "Verificar:",
+     "font_size": 14.0,
+     "bold": false,
+     "italic": false,
+     "width": 46.578
+    },
+    {
+     "text": "flexion",
+     "font_size": 14.0,
+     "bold": false,
+     "italic": false,
+     "width": 33.824
+    },
+    {
+     "text": " ",
+     "font_size": 14.0,
+     "bold": false,
+     "italic": false,
+     "width": 3.192
+    },
+    {
+     "text": "cortante",
+     "font_size": 14.0,
+     "bold": false,
+     "italic": false,
+     "width": 41.482
+    }
+   ],
+   "expected": {
+    "box": [
+     -81.55799999999999,
+     43.0,
+     81.55799999999999,
+     117.0
+    ],
+    "lines": [
+     {
+      "top": 47.0,
+      "rise": 0.0,
+      "runs": [
+       {
+        "text": "Verificar:",
+        "x": -23.289,
+        "width": 46.578,
+        "math": false
+       }
+      ],
+      "marker": null
+     },
+     {
+      "top": 66.5,
+      "rise": 0.0,
+      "runs": [
+       {
+        "text": "flexion",
+        "x": -59.55799999999999,
+        "width": 33.824,
+        "math": false
+       },
+       {
+        "text": " ",
+        "x": -25.733999999999995,
+        "width": 3.192,
+        "math": false
+       },
+       {
+        "text": "M_u <= phi M_n",
+        "x": -22.541999999999994,
+        "width": 100.1,
+        "math": true
+       }
+      ],
+      "marker": {
+       "text": "\u2022",
+       "x": -77.55799999999999
+      }
+     },
+     {
+      "top": 93.5,
+      "rise": 0.0,
+      "runs": [
+       {
+        "text": "cortante",
+        "x": -38.637,
+        "width": 41.482,
+        "math": false
+       },
+       {
+        "text": " ",
+        "x": 2.844999999999999,
+        "width": 3.192,
+        "math": false
+       },
+       {
+        "text": "V_u <= phi V_n",
+        "x": 6.036999999999999,
+        "width": 68.6,
+        "math": true
+       }
+      ],
+      "marker": {
+       "text": "1.",
+       "x": -56.637
+      }
+     }
+    ]
+   }
+  },
+  {
+   "id": "l05",
+   "name": "math wider than the wrap width keeps whole",
+   "connector": {
+    "label_blocks": [
+     {
+      "kind": "p",
+      "indent": 0,
+      "runs": [
+       {
+        "text": "K "
+       },
+       {
+        "text": "K = mat(k, -k; -k, k)",
+        "math": true
+       },
+       {
+        "text": " ok"
+       }
+      ]
+     }
+    ],
+    "label_size": 16.0,
+    "label_color": "#111111",
+    "label_width": 60.0
+   },
+   "points": [
+    [
+     10,
+     10
+    ],
+    [
+     210,
+     60
+    ]
+   ],
+   "math": [
+    {
+     "source": "K = mat(k, -k; -k, k)",
+     "font_size": 16,
+     "color": "#111111",
+     "width": 94.1,
+     "height": 28.7,
+     "baseline": 18.3
+    }
+   ],
+   "widths": [
+    {
+     "text": "K",
+     "font_size": 16.0,
+     "bold": false,
+     "italic": false,
+     "width": 8.752
+    },
+    {
+     "text": " ",
+     "font_size": 16.0,
+     "bold": false,
+     "italic": false,
+     "width": 3.648
+    },
+    {
+     "text": "ok",
+     "font_size": 16.0,
+     "bold": false,
+     "italic": false,
+     "width": 13.856
+    }
+   ],
+   "expected": {
+    "box": [
+     58.95,
+     -4.350000000000001,
+     161.05,
+     74.35
+    ],
+    "lines": [
+     {
+      "top": -0.3500000000000014,
+      "rise": 0.0,
+      "runs": [
+       {
+        "text": "K",
+        "x": 105.62400000000001,
+        "width": 8.752,
+        "math": false
+       },
+       {
+        "text": " ",
+        "x": 114.376,
+        "width": 3.648,
+        "math": false
+       }
+      ],
+      "marker": null
+     },
+     {
+      "top": 19.65,
+      "rise": 6.006013363028954,
+      "runs": [
+       {
+        "text": "K = mat(k, -k; -k, k)",
+        "x": 62.95000000000001,
+        "width": 94.1,
+        "math": true
+       },
+       {
+        "text": " ",
+        "x": 157.05,
+        "width": 3.648,
+        "math": false
+       }
+      ],
+      "marker": null
+     },
+     {
+      "top": 48.35,
+      "rise": 0.0,
+      "runs": [
+       {
+        "text": "ok",
+        "x": 103.072,
+        "width": 13.856,
+        "math": false
+       }
+      ],
+      "marker": null
+     }
+    ]
+   }
+  },
+  {
+   "id": "l06",
+   "name": "bold label size 22 with two math runs",
+   "connector": {
+    "label_blocks": [
+     {
+      "kind": "p",
+      "indent": 0,
+      "runs": [
+       {
+        "text": "Se cumple ",
+        "bold": true
+       },
+       {
+        "text": "phi M_n",
+        "math": true
+       },
+       {
+        "text": " y "
+       },
+       {
+        "text": "phi V_n",
+        "math": true
+       }
+      ]
+     }
+    ],
+    "label_size": 22.0,
+    "label_color": "#111111",
+    "label_width": 220.0
+   },
+   "points": [
+    [
+     -50,
+     30
+    ],
+    [
+     150,
+     30
+    ]
+   ],
+   "math": [
+    {
+     "source": "phi M_n",
+     "font_size": 22,
+     "color": "#111111",
+     "width": 44.2,
+     "height": 17.6,
+     "baseline": 15.9
+    },
+    {
+     "source": "phi V_n",
+     "font_size": 22,
+     "color": "#111111",
+     "width": 42.8,
+     "height": 17.6,
+     "baseline": 15.9
+    }
+   ],
+   "widths": [
+    {
+     "text": "Se",
+     "font_size": 22.0,
+     "bold": true,
+     "italic": false,
+     "width": 22.066
+    },
+    {
+     "text": " ",
+     "font_size": 22.0,
+     "bold": true,
+     "italic": false,
+     "width": 5.016
+    },
+    {
+     "text": "cumple",
+     "font_size": 22.0,
+     "bold": true,
+     "italic": false,
+     "width": 63.162
+    },
+    {
+     "text": " ",
+     "font_size": 22.0,
+     "bold": false,
+     "italic": false,
+     "width": 5.016
+    },
+    {
+     "text": "y",
+     "font_size": 22.0,
+     "bold": false,
+     "italic": false,
+     "width": 9.02
+    }
+   ],
+   "expected": {
+    "box": [
+     -54.656000000000006,
+     11.25,
+     154.656,
+     48.75
+    ],
+    "lines": [
+     {
+      "top": 15.25,
+      "rise": 0.0,
+      "runs": [
+       {
+        "text": "Se",
+        "x": -50.656000000000006,
+        "width": 22.066,
+        "math": false
+       },
+       {
+        "text": " ",
+        "x": -28.590000000000007,
+        "width": 5.016,
+        "math": false
+       },
+       {
+        "text": "cumple",
+        "x": -23.574000000000005,
+        "width": 63.162,
+        "math": false
+       },
+       {
+        "text": " ",
+        "x": 39.587999999999994,
+        "width": 5.016,
+        "math": false
+       },
+       {
+        "text": "phi M_n",
+        "x": 44.604,
+        "width": 44.2,
+        "math": true
+       },
+       {
+        "text": " ",
+        "x": 88.804,
+        "width": 5.016,
+        "math": false
+       },
+       {
+        "text": "y",
+        "x": 93.82,
+        "width": 9.02,
+        "math": false
+       },
+       {
+        "text": " ",
+        "x": 102.84,
+        "width": 5.016,
+        "math": false
+       },
+       {
+        "text": "phi V_n",
+        "x": 107.856,
+        "width": 42.8,
+        "math": true
+       }
+      ],
+      "marker": null
+     }
+    ]
+   }
+  }
+ ]
+}

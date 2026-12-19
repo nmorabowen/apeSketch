@@ -142,6 +142,39 @@ function clone(v) {
   sentAll.push(...b.sent);
 }
 
+// ---- bound to an equation: follows it, is freed when it goes, binds again on undo
+{
+  const b = harness.board();
+  await b.send([
+    shape("a", 0, 0),
+    {
+      op: "add_equation",
+      equation_id: "eq",
+      source: "M_u <= phi M_n",
+      x: 300,
+      y: 100,
+      width: 140,
+      height: 26,
+      page_id: "p0",
+    },
+    connector({ end: { object_id: "eq", side: "left" } }),
+  ]);
+  const before = points(b);
+  await b.send([{ op: "move", ids: ["eq"], dx: 100, dy: 50, page_id: "p0" }]);
+  const moved = points(b);
+  await b.send([{ op: "erase", ids: ["eq"], page_id: "p0" }]);
+  const erased = clone(b.page.connectors.c.end);
+  b.history.undo();
+  out.equation = {
+    before,
+    moved,
+    erased,
+    undone: clone(b.page.connectors.c.end),
+    back: !!(b.page.equations && b.page.equations.eq),
+  };
+  sentAll.push(...b.sent);
+}
+
 // ---- applicable mirrors the host's refusals
 {
   const b = await makeBoard();

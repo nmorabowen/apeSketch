@@ -1,9 +1,11 @@
 """Connectors (spec item 8): routing, binding, the erase-frees-end rule, ops, export, concurrency.
 
 The board half runs under node: ``tests/fixtures/connector_check.mjs`` checks
-``static/kinds/routing.js`` against the shared fixture, and
+``static/kinds/routing.js`` against the shared fixture,
+``tests/fixtures/connector_label_check.mjs`` checks the board's label layout
+(inline math included) against ``connector_label_cases.json``, and
 ``tests/js/connector_board.mjs`` runs the kind module and history.js (undo of an
-erase binds the freed end again). Both are skipped where node is not installed.
+erase binds the freed end again). They are skipped where node is not installed.
 """
 
 from __future__ import annotations
@@ -20,7 +22,9 @@ from xml.etree import ElementTree
 import pytest
 
 import apeSketch.host
+from apeSketch import mathrender
 from apeSketch.agent.bodies import object_summary
+from apeSketch.assets import AssetStore
 from apeSketch.document import Document
 from apeSketch.errors import BatchError, DocumentError, StaleError
 from apeSketch.export import page_to_pdf, page_to_png, page_to_svg, png_available, render_available
@@ -29,7 +33,7 @@ from apeSketch.kinds.connector import ConnectorEnd, ConnectorObject, routed
 from apeSketch.routing import ELBOW_GAP, EndGeom, clip_point, facing_side, midpoint, route
 from apeSketch.schema import LAYOUT_SCHEMA, all_schemas, load_schema
 from apeSketch.textlayout import page_layout, pages_layout
-from apeSketch.types import Page
+from apeSketch.types import EquationObject, Page
 
 FIXTURES = Path(__file__).parent / "fixtures"
 FIXTURE = FIXTURES / "connector_cases.json"
@@ -40,9 +44,14 @@ SVG = "{http://www.w3.org/2000/svg}"
 A = "agent:a#1"
 B = "agent:b#2"
 LINE = [[0, 0, 0, 0.5], [40, 0, 1, 0.5]]
+LABEL_FIXTURE = FIXTURES / "connector_label_cases.json"
+HAS_TYPST = mathrender.available()
+needs_typst = pytest.mark.skipif(not HAS_TYPST, reason="the [math] extra (typst) is not installed")
+FLEXURE = "M_u <= phi M_n"
 
 sys.path.insert(0, str(FIXTURES))
 from make_connector_cases import build, end_geom  # noqa: E402
+from make_connector_label_cases import build as build_labels  # noqa: E402
 
 
 def _shape(shape_id: str, x: float, y: float, w: float = 100, h: float = 60) -> dict[str, Any]:
@@ -514,6 +523,105 @@ def test_a_connector_with_a_missing_target_still_draws() -> None:
     assert 'data-connector-id="c"' in page_to_svg(page)
 
 
+# ---------------------------------------------------------------- equations and inline math
+
+
+def _equation(doc: Document, equation_id: str = "eq") -> None:
+    """An equation at (300, 100), 140x26, put on the page directly (no typst needed)."""
+    doc.page().add(
+        EquationObject(equation_id=equation_id, source=FLEXURE, x=300, y=100, width=140,
+                       height=26, author="human")
+    )  # fmt: skip
+
+
+def test_a_connector_bound_to_an_equation_follows_it_and_is_freed_when_it_goes() -> None:
+    doc = Document()
+    doc.apply_dict(_shape("a", 0, 0))
+    _equation(doc)
+    doc.apply_dict({"op": "add_connector", "connector_id": "c", "start": {"object_id": "a"},
+                    "end": {"object_id": "eq", "side": "left"}})  # fmt: skip
+    assert points(doc) == [(100.0, 30.0), (300.0, 113.0)]
+    stored = conn(doc).to_dict()
+    result = doc.apply_batch([{"op": "move", "ids": ["eq"], "dx": 100, "dy": 50}])
+    assert result.revision.touched == {"p0": ("eq",)}
+    assert conn(doc).to_dict() == stored
+    assert page_layout(doc.page())["c"]["points"] == [[100.0, 30.0], [400.0, 163.0]]
+    assert svg_path(doc) == "M100,30 L400,163"
+    result = doc.apply_batch([{"op": "erase", "ids": ["eq"]}])
+    assert result.revision.touched == {"p0": ("eq", "c")}
+    assert conn(doc).end == ConnectorEnd.free(400, 163)
+
+
+@needs_typst
+def test_an_equation_made_in_the_same_batch_binds_by_ref() -> None:
+    doc = Document()
+    result = doc.apply_batch(
+        [{"op": "add_equation", "equation_id": "", "source": FLEXURE, "x": 300, "y": 100},
+         {"op": "add_connector", "connector_id": "", "start": {"x": 0, "y": 0},
+          "end": {"object_id": "$0", "side": "left"}}],
+        author=A,
+    )  # fmt: skip
+    eq = doc.page().equations[result.ids[0]]
+    assert conn(doc, result.ids[1]).end.object_id == eq.equation_id
+    assert points(doc, result.ids[1])[-1] == pytest.approx((eq.x, eq.y + eq.height / 2))
+
+
+def test_the_label_fixture_is_what_python_writes_now() -> None:
+    """Regenerate with ``PYTHONPATH=src python tests/fixtures/make_connector_label_cases.py``."""
+    saved = json.loads(LABEL_FIXTURE.read_text(encoding="utf-8"))
+    assert build_labels() == saved
+    assert any(line["rise"] > 0 for case in saved["cases"] for line in case["expected"]["lines"])
+    assert any(
+        run["math"]
+        for case in saved["cases"]
+        for line in case["expected"]["lines"]
+        for run in line["runs"]
+    )
+
+
+@pytest.mark.skipif(NODE is None, reason="node is not installed")
+def test_the_board_lays_out_labels_with_inline_math_the_same() -> None:
+    assert NODE is not None
+    run = subprocess.run(
+        [NODE, str(FIXTURES / "connector_label_check.mjs"), str(STATIC), str(LABEL_FIXTURE)],
+        capture_output=True, text=True, check=True, timeout=60,
+    )  # fmt: skip
+    result = json.loads(run.stdout)
+    assert result["mismatches"] == []
+    assert result["missing"] == []
+    assert result["checked"] > 200
+
+
+MATH_LABEL = [
+    {"kind": "p", "indent": 0, "runs": [{"text": "Corte "}, {"text": FLEXURE, "math": True}]}
+]
+
+
+@needs_typst
+def test_a_label_with_inline_math_lays_out_and_exports_the_render(tmp_path: Path) -> None:
+    doc = _board()
+    doc.apply_dict({"op": "set_connector_style", "connector_id": "c", "label": "Corte",
+                    "label_blocks": MATH_LABEL})  # fmt: skip
+    entry = page_layout(doc.page())["c"]
+    plain = page_layout(_board(label="Corte ").page())["c"]
+    math = mathrender.metrics(FLEXURE, 16, color="#111111")
+    assert math is not None
+    assert entry["label"]["width"] == pytest.approx(plain["label"]["width"] + math.width, abs=4)
+    svg = page_to_svg(doc.page(), assets=AssetStore(tmp_path))
+    root = ElementTree.fromstring(svg)
+    group = next(g for g in root.iter(f"{SVG}g") if g.get("data-connector-id") == "c")
+    assert [el.get("data-math") for el in group.iter(f"{SVG}image")] == ["1"]
+
+
+@needs_typst
+def test_a_label_whose_math_does_not_compile_is_refused() -> None:
+    doc = _board()
+    bad = [{"kind": "p", "indent": 0, "runs": [{"text": "frac(1,", "math": True}]}]
+    with pytest.raises(mathrender.MathSourceError):
+        doc.apply_dict({"op": "set_connector_style", "connector_id": "c", "label_blocks": bad})
+    assert conn(doc).label == ""
+
+
 # ---------------------------------------------------------------- the board, under node
 
 
@@ -568,6 +676,15 @@ def test_board_moves_free_ends_with_a_group(board: dict[str, Any]) -> None:
     case = board["group_move"]
     assert case["moved"] == {"x": 510, "y": 50}
     assert case["undone"] == {"x": 500, "y": 30}
+
+
+def test_board_binds_to_an_equation_and_frees_it_on_erase(board: dict[str, Any]) -> None:
+    case = board["equation"]
+    assert case["before"] == [[100, 30], [300, 113]]
+    assert case["moved"] == [[100, 30], [400, 163]]
+    assert case["erased"] == {"x": 400, "y": 163}
+    assert case["undone"] == {"object_id": "eq", "side": "left", "anchor": 0.5}
+    assert case["back"] is True
 
 
 def test_board_applicable_mirrors_the_host(board: dict[str, Any]) -> None:
