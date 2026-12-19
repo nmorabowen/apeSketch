@@ -1409,7 +1409,9 @@
   <aside class="dock dock-export" id="dock-export" aria-label="Export and record" hidden>
     <div class="label">Export</div>
     <button type="button" class="export-action" id="btn-export-png" title="Download viewport PNG">PNG</button>
-    <button type="button" class="export-action" id="btn-export-svg" title="Download board SVG">SVG</button>
+    <button type="button" class="export-action" id="btn-export-svg" title="Download this page as SVG">SVG</button>
+    <button type="button" class="export-action" id="btn-export-pdf" title="Download this page as PDF">PDF</button>
+    <button type="button" class="export-action" id="btn-export-pdf-all" title="Download every page as one PDF">PDF, all pages</button>
     <button type="button" class="export-action" id="btn-export-json" title="Download document JSON">JSON</button>
     <div class="sep" aria-hidden="true"></div>
     <div class="label">Record</div>
@@ -1490,6 +1492,8 @@
       <svg viewBox="0 0 24 24" aria-hidden="true"><path d="M12 4v10"/><path d="M8 10l4 4 4-4"/><path d="M5 20h14"/></svg>
     </button>
   </div>
+
+  <nav class="dock dock-pages" id="dock-pages" aria-label="Pages" hidden></nav>
 
   <div class="dock dock-meta" aria-live="polite">
     <span id="status">connecting…</span>

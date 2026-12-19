@@ -5,6 +5,7 @@
 | **Document** | Canonical ink store in Python; source of truth |
 | **Op** | Serializable mutation applied to the Document |
 | **Session** | Live authority that accepts Ops and serves clients |
+| **Page** | One drawing surface of a board, with its own objects and z-order; a board has one or more, in an order (`page_order`), each with an optional name. Which page a device shows is that device's own, never Document state; `active_page_id` is only the default page (spec item 17) |
 | **Revision** | The Document's change counter. One op applied alone or one whole batch is one revision |
 | **Batch** | A list of Ops that commits whole or not at all, as one revision, with an author and a note (`Document.apply_batch`, `POST /api/ops`, WS `batch`; [ADR 0016](../adrs/0016-shared-engineering-whiteboard.md) §3, spec 0.2) |
 | **Journal** | In-memory record per revision: author, note, kind (`op` or `batch`), op count, ids touched per page. `Document.changes_since(rev)` reads it. Not saved to the file |

@@ -28,6 +28,7 @@ const ACCENT_SOFT = "rgba(47, 93, 80, 0.12)";
 /**
  * @param {object} deps
  * @param {() => object|null} deps.page          the active page
+ * @param {() => string} [deps.pageId]       the active page's id (spec item 17; default p0)
  * @param {() => number} deps.scale              view scale (screen px per page px)
  * @param {(page: object) => Set<string>} deps.hidden   ids a collapsed frame hides
  * @param {(op: object) => void} deps.sendOp     record undo, apply, send
@@ -39,6 +40,7 @@ const ACCENT_SOFT = "rgba(47, 93, 80, 0.12)";
  * @param {() => void} deps.redraw               schedule a board paint
  */
 export function createConnectorTool(deps) {
+  const pageId = () => (deps.pageId ? deps.pageId() : "p0");
   let drag = null; // the tool's create drag
   let endDrag = null; // a selected connector's end being moved
   let hover = null; // the object the tool points at, with the anchor it offers
@@ -121,7 +123,7 @@ export function createConnectorTool(deps) {
       end: endFor(d.target, d.cur.x, d.cur.y),
       ...deps.defaults(),
       author: deps.author(),
-      page_id: "p0",
+      page_id: pageId(),
     });
     deps.created(id);
     return id;
@@ -173,7 +175,7 @@ export function createConnectorTool(deps) {
       deps.redraw();
       return;
     }
-    deps.sendOp({ op: "set_connector_ends", connector_id: g.id, [g.which]: next, page_id: "p0" });
+    deps.sendOp({ op: "set_connector_ends", connector_id: g.id, [g.which]: next, page_id: pageId() });
     deps.status(isBound(next) ? "end bound" : "end free");
   }
 
