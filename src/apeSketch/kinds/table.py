@@ -64,6 +64,14 @@ DEFAULT_COLUMN_WIDTH = 120.0
 MIN_COLUMN_WIDTH = 16.0
 MAX_ROWS = 1000
 MAX_COLUMNS = 200
+MAX_CELLS = 10_000
+"""Rows x columns, at most, whatever the shape (``100 x 100``, ``1000 x 10``, ``50 x 200``).
+
+Every cell is a text box to lay out (for a snapshot, an export, the board's
+draw), so this bound keeps one table from stalling a board: a full table of
+100-character cells lays out in about a second, once (``tablelayout.cached_layout``
+keeps it until the table changes). ``add_table``, ``insert_row`` and
+``insert_column`` refuse past it; a saved file is read as it was written."""
 DEFAULT_FONT_SIZE = 16.0
 DEFAULT_CELL_PADDING = 4.0
 """Between a cell's edge and its text box, each side. The text layout adds its own 4 px
@@ -285,6 +293,31 @@ class TableRow:
 _BLANK = TableCell()
 
 
+class LayoutSlot:
+    """Where a table's measured grid is kept (``tablelayout.cached_layout``).
+
+    One slot is shared by a table and its copies (``TableObject.copy``): a copy
+    has the same content, so a layout made for either is right for both, and a
+    snapshot (which lays out a copy) fills the slot of the live table too. A
+    table that changes takes a fresh slot (``TableObject.touch``) and leaves
+    the old one to the copies, which still hold the old content.
+    """
+
+    __slots__ = ("entry", "previous")
+
+    def __init__(self, previous: Any = None) -> None:
+        self.entry: tuple[object, Any] | None = None
+        """``(key, layout)``, written in one assignment."""
+        self.previous: Any = previous
+        """The last layout of an earlier content of the table: its unchanged cells are
+        reused (``tablelayout.layout_table``'s ``reuse``)."""
+
+    def successor(self) -> LayoutSlot:
+        """The slot for the table once it changes: empty, remembering the last layout."""
+        entry = self.entry
+        return LayoutSlot(entry[1] if entry is not None else self.previous)
+
+
 # ---------------------------------------------------------------- the object
 
 
@@ -311,18 +344,31 @@ class TableObject:
     locked: bool = False
     z: int = 0
     group_id: str | None = None
+    layout_slot: LayoutSlot = field(
+        default_factory=LayoutSlot, init=False, repr=False, compare=False
+    )
+    """The cached layout (``LayoutSlot``); never saved, never compared."""
 
     @property
     def id(self) -> str:
         return self.table_id
+
+    def touch(self) -> None:
+        """The content is about to change: drop the cached layout (copies keep theirs).
+
+        Every op that changes a table's cells, rows, columns or style calls it
+        (``ops/table.py``). Moving a table needs no call: the layout is
+        measured from the table's corner.
+        """
+        self.layout_slot = self.layout_slot.successor()
 
     @property
     def kind(self) -> ObjectKind:
         return self.KIND
 
     def copy(self) -> TableObject:
-        """An independent copy: columns, rows, cells, blocks and runs."""
-        return TableObject(
+        """An independent copy: columns, rows, cells, blocks and runs (the layout slot shared)."""
+        out = TableObject(
             table_id=self.table_id,
             x=self.x,
             y=self.y,
@@ -341,6 +387,8 @@ class TableObject:
             z=self.z,
             group_id=self.group_id,
         )
+        out.layout_slot = self.layout_slot
+        return out
 
     # ---- addressing
 
@@ -503,6 +551,15 @@ def parse_columns(raw: object) -> list[TableColumn]:
     return columns
 
 
+def check_cell_count(rows: int, columns: int) -> None:
+    """``ValueError`` when a table of ``rows`` x ``columns`` would hold more than ``MAX_CELLS``."""
+    if rows * columns > MAX_CELLS:
+        raise ValueError(
+            f"a table holds at most {MAX_CELLS} cells (rows x columns); "
+            f"{rows} x {columns} would be {rows * columns}"
+        )
+
+
 def put_cell(cells: dict[str, TableCell], col_id: str, cell: TableCell) -> None:
     """Store ``cell`` under ``col_id``; a blank cell is stored as no entry (one form in memory
     and on disk, so a table equals itself after a save and a load)."""
@@ -585,9 +642,9 @@ def parse_grid(columns_raw: object, rows_raw: object) -> tuple[list[TableColumn]
 
 def table_bbox(table: TableObject) -> BBox:
     """The table's box: its column widths by its laid-out row heights."""
-    from apeSketch.tablelayout import layout_table
+    from apeSketch.tablelayout import cached_layout
 
-    laid = layout_table(table)
+    laid = cached_layout(table)
     return BBox.from_rect(table.x, table.y, laid.width, laid.height)
 
 
@@ -620,9 +677,9 @@ def _grid_segments(table: TableObject, laid: Any) -> list[tuple[float, float, fl
 def table_svg(table: TableObject, out: SvgOut) -> None:
     """Fills, then the grid, then each cell's text clipped to its cell."""
     from apeSketch.kinds.text import lines_svg
-    from apeSketch.tablelayout import draw_cells, layout_table
+    from apeSketch.tablelayout import cached_layout, draw_cells
 
-    laid = layout_table(table)
+    laid = cached_layout(table)
     parts: list[str] = [f'<g data-table-id="{xml_escape(table.table_id)}">']
     cells = draw_cells(table, laid)
     for cell in cells:
@@ -663,10 +720,10 @@ def table_svg(table: TableObject, out: SvgOut) -> None:
 
 def table_pdf(table: TableObject, out: PdfOut) -> None:
     from apeSketch.kinds.text import lines_pdf
-    from apeSketch.tablelayout import draw_cells, layout_table
+    from apeSketch.tablelayout import cached_layout, draw_cells
 
     pdf = out.pdf
-    laid = layout_table(table)
+    laid = cached_layout(table)
     cells = draw_cells(table, laid)
     for cell in cells:
         if cell.fill is not None:

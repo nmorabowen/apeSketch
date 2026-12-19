@@ -12,7 +12,7 @@
  * connector or to itself.
  *
  * Erasing a bound object frees the end at the point it had (structure.js
- * pinBindings / releaseBindings around every op, as Document._dispatch does);
+ * pinErased / releaseBindings around every op that erases, as Document._dispatch does);
  * undoing the erase binds it again (structure.js structureOps -> bindOps).
  *
  * The kind interface hands draw / bounds / hit only the object, so the module

@@ -5580,8 +5580,9 @@ import { createTableTool, tidyBlocks as tidyCellBlocks } from "./tabletool.js";
     const page = ensureZOrder(documentState.pages[pageId]);
     const handler = Kinds.OP_HANDLERS[op.op];
     // A connector end bound to an object this op erases is freed where it was
-    // drawn, as the host does (kinds/connector.js). Live ink erases nothing.
-    const pins = PEN_OPS.has(op.op) ? null : Kinds.pinBindings(page);
+    // drawn, as the host does (kinds/connector.js). Only an op that erases
+    // something bound pins anything (live ink and edits erase nothing).
+    const pins = PEN_OPS.has(op.op) ? null : Kinds.pinErased(page, op);
     if (handler) {
       handler(page, op, kindServices);
     } else if (op.op === "clear_page") {

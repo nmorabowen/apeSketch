@@ -25,11 +25,11 @@
 import {
   ALIGNS,
   DEFAULT_COLUMN_WIDTH,
-  MAX_COLUMNS,
   MAX_ROWS,
   MIN_COLUMN_WIDTH,
   TABLE_DEFAULTS,
   cachedLayout,
+  canGrow,
   cellAt,
   cellBlocks,
   cellOf,
@@ -303,7 +303,7 @@ export function createTableTool(deps) {
   }
 
   function insertRow(table, before) {
-    if (table.rows.length >= MAX_ROWS) return deps.status("the table is full");
+    if (!canGrow(table, 1, 0)) return deps.status("the table is full");
     const rowId = newPartId(table, "r");
     const op = { op: "insert_row", table_id: table.table_id, row_id: rowId, page_id: "p0" };
     if (before != null) op.before = before;
@@ -312,7 +312,7 @@ export function createTableTool(deps) {
   }
 
   function insertColumn(table, before, like) {
-    if (table.columns.length >= MAX_COLUMNS) return deps.status("the table is full");
+    if (!canGrow(table, 0, 1)) return deps.status("the table is full");
     const model = columnOf(table, like) || {};
     const colId = newPartId(table, "c");
     const op = {

@@ -139,7 +139,10 @@ Tables hold text in a grid. `add_table` (`table_id`, `x`, `y`, `columns`,
 default, at least 16), `rows` a count or a list of `{id, cells}` or of bare
 lists of cells in column order. A cell is a string or `{content | blocks,
 fill}`, with the same `blocks` and runs as a text box (inline math too).
-The first `header_rows` rows are drawn bold on `header_fill`.
+The first `header_rows` rows are drawn bold on `header_fill`. A table
+holds at most 10 000 cells (rows x columns; at most 1000 rows and 200
+columns): `add_table`, `insert_row` and `insert_column` past that are
+refused, so split a bigger dataset into several tables.
 Rows and columns have **ids** (`r1`, `c1`, ... when you give none; read
 them from `page_get`: `columns[].id`, `rows[].id`, `rows[].cells` by column
 id), and every op names a cell by `row_id` and `col_id`, never by position,
@@ -227,6 +230,7 @@ read before the move comes back `STALE`, and moving another actor's members
 needs their ids in `allow_foreign`. Joining or leaving a group changes the
 group, so a batch that moves, erases or locks a member read before that is
 `STALE` too (the group id is in `changed`). Numbers must be finite: `NaN` and
-`Infinity` are refused.
+`Infinity` are refused. An object or group id may not contain `/` (it
+names a part of a table, `<table>/<row>`).
 `page_id` defaults to `p0`. The full vocabulary and its JSON Schema are in
 `apeSketch/schema/ops.v1.json`.

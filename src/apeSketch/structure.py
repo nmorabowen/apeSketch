@@ -237,21 +237,31 @@ def refuse_locked_holders(page: Page, ids: Iterable[str]) -> None:
 # ---------------------------------------------------------------- bindings
 
 
-def pin_bindings(page: Page) -> dict[str, object]:
-    """Where every bound end on ``page`` is now (``KindSpec.pin``), by object id.
+def pin_bindings(page: Page, only: Iterable[str] | None = None) -> dict[str, object]:
+    """Where the bound ends on ``page`` are now (``KindSpec.pin``), by object id.
 
-    ``Document._dispatch`` notes this before an op and hands it to
-    :func:`release_bindings` after: an end whose object the op erased is freed
-    at the point it had (a connector, ``kinds/connector.py``). Every end is
-    noted from the page as it was before the op, so an op that erases several
-    objects frees each end exactly where it was drawn.
+    ``Document._dispatch`` notes this before an op that erases something and
+    hands it to :func:`release_bindings` after: an end whose object the op
+    erased is freed at the point it had (a connector, ``kinds/connector.py``).
+    Every end is noted from the page as it was before the op, so an op that
+    erases several objects frees each end exactly where it was drawn.
+
+    ``only`` limits it to those objects (``ops._base.bound_to`` what the op
+    erases): pinning routes a connector, which measures what its ends are
+    bound to, so pinning every connector before every op made one unrelated
+    op cost a layout of every bound table.
     """
+    wanted = None if only is None else set(only)
     pins: dict[str, object] = {}
+    if wanted is not None and not wanted:
+        return pins
     for spec in kind_specs():
         hook = spec.pin
         if hook is None:
             continue
         for oid, obj in page.by_kind[spec.name].items():
+            if wanted is not None and oid not in wanted:
+                continue
             pinned = hook(obj)
             if pinned:
                 pins[oid] = pinned

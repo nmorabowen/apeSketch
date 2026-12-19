@@ -83,12 +83,22 @@ def _checked(check: Callable[..., Any], *args: Any) -> Any:
 
 
 def _table(page: Page, table_id: str) -> TableObject:
-    """The table ``table_id``. A locked one is refused before any op here runs
-    (``Document._refuse_locked``, through ``Footprint.within``)."""
+    """The table ``table_id``, to change: its cached layout is dropped (``TableObject.touch``).
+
+    A locked one is refused before any op here runs (``Document._refuse_locked``,
+    through ``Footprint.within``). Every op here that changes a table gets it
+    from this function, so none can leave a stale layout behind.
+    """
     found = page.tables.get(table_id)
     if found is None:
         raise DocumentError(f"unknown table {table_id!r}")
+    found.touch()
     return found
+
+
+def _refuse_cells(rows: int, columns: int) -> None:
+    """Refuse a table of more than ``MAX_CELLS`` cells (``kinds/table.py``)."""
+    _checked(table_kind.check_cell_count, rows, columns)
 
 
 def _row(table: TableObject, row_id: str) -> TableRow:
@@ -192,6 +202,7 @@ class AddTable:
         object.__setattr__(self, "page_id", require_id("page_id", self.page_id))
         object.__setattr__(self, "layer", self.layer.strip() or "tables")
         columns, rows = _checked(table_kind.parse_grid, list(self.columns), list(self.rows))
+        _refuse_cells(len(rows), len(columns))
         object.__setattr__(self, "columns", tuple(c.to_dict() for c in columns))
         object.__setattr__(self, "rows", tuple(r.to_dict() for r in rows))
         object.__setattr__(self, "x", _checked(table_kind.check_number, "x", self.x))
@@ -224,6 +235,7 @@ class AddTable:
     @classmethod
     def from_payload(cls, data: dict[str, Any], page_id: str) -> AddTable:
         columns, rows = _checked(table_kind.parse_grid, data.get("columns"), data.get("rows"))
+        _refuse_cells(len(rows), len(columns))
         author = data.get("author", "")
         layer = data.get("layer", "tables")
         if not isinstance(author, str) or not isinstance(layer, str):
@@ -407,6 +419,7 @@ class InsertRow:
             )
         if len(table.rows) >= table_kind.MAX_ROWS:
             raise DocumentError(f"a table has at most {table_kind.MAX_ROWS} rows")
+        _refuse_cells(len(table.rows) + 1, len(table.columns))
         at = len(table.rows)
         if self.before is not None:
             at = table.row_index(self.before)
@@ -546,6 +559,7 @@ class InsertColumn:
             )
         if len(table.columns) >= table_kind.MAX_COLUMNS:
             raise DocumentError(f"a table has at most {table_kind.MAX_COLUMNS} columns")
+        _refuse_cells(len(table.rows), len(table.columns) + 1)
         at = len(table.columns)
         if self.before is not None:
             at = table.column_index(self.before)
@@ -559,7 +573,7 @@ class InsertColumn:
         for row in table.rows:
             cell = filled.get(row.id)
             if cell is not None:
-                row.cells[self.col_id] = cell
+                table_kind.put_cell(row.cells, self.col_id, cell)
 
 
 @register

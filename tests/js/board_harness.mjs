@@ -69,7 +69,7 @@ export async function loadBoard(staticDir) {
     // clear_page is a page op: board.js applyLocalOp runs Kinds.clearPage for it,
     // and frees connector ends bound to what an op erases (pin / release).
     const apply = (op) => {
-      const pins = PEN.has(op.op) ? null : Kinds.pinBindings(page);
+      const pins = PEN.has(op.op) ? null : Kinds.pinErased(page, op);
       if (op.op === "clear_page") Kinds.clearPage(page, b);
       else Kinds.OP_HANDLERS[op.op](page, op, b);
       if (pins) Kinds.releaseBindings(page, pins);
