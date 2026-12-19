@@ -25,7 +25,9 @@ def _board() -> Document:
 
 
 @pytest.mark.parametrize(("ids", "dx", "dy"), [(["sh"], 20, 0), (["s"], 0, 5), (["sh", "s"], 0, 5)])
-def test_a_move_past_the_limit_is_refused_and_moves_nothing(ids: list[str], dx: float, dy: float) -> None:
+def test_a_move_past_the_limit_is_refused_and_moves_nothing(
+    ids: list[str], dx: float, dy: float
+) -> None:
     doc = _board()
     before = json.dumps(doc.to_dict(), sort_keys=True)
     with pytest.raises(DocumentError, match="coordinate limit"):
