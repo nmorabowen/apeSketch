@@ -84,7 +84,12 @@
         "color": { "type": "string" },
         "width": { "type": "number" },
         "kind": { "enum": ["pen", "fountain", "chalk"] },
-        "tip": { "enum": ["round", "square", "chisel"] }
+        "tip": { "enum": ["round", "square", "chisel"] },
+        "dash": { "enum": ["solid", "dashed", "dotted", "dashdot"], "description": "Pattern lengths scale with the stroke width. Default solid." },
+        "head_start": { "enum": ["none", "arrow", "triangle", "dot", "bar"], "description": "Head at the first point (open strokes only). Default none." },
+        "head_end": { "enum": ["none", "arrow", "triangle", "dot", "bar"], "description": "Head at the last point (open strokes only). Default none." },
+        "closed": { "type": "boolean", "description": "Join the last point back to the first. Default false." },
+        "fill": { "type": ["string", "null"], "description": "Fill colour, drawn only when closed. Default none (null or absent)." }
       },
       "additionalProperties": false
     },
@@ -507,21 +512,32 @@
       ]
     },
     "set_stroke_style": {
-      "description": "Recolour and/or rewidth strokes; kind and tip are kept, and so is z. Needs color or width. Refused, changing none, when any stroke is unknown or locked.",
+      "description": "Restyle strokes. Every field but stroke_ids is optional and a field left out stays as it is (kind, tip and z always do), but at least one is needed. fill is a colour, or \"none\" (or null) to take the fill away; it shows only while closed. Refused, changing none, when any stroke is unknown or locked.",
       "type": "object",
       "properties": {
         "op": { "const": "set_stroke_style" },
         "stroke_ids": { "$ref": "#/$defs/stroke_ids" },
         "color": { "$ref": "#/$defs/color" },
         "width": { "$ref": "#/$defs/positive" },
+        "dash": { "enum": ["solid", "dashed", "dotted", "dashdot"] },
+        "head_start": { "enum": ["none", "arrow", "triangle", "dot", "bar"] },
+        "head_end": { "enum": ["none", "arrow", "triangle", "dot", "bar"] },
+        "closed": { "type": "boolean" },
+        "fill": { "anyOf": [{ "$ref": "#/$defs/color" }, { "const": "none" }, { "type": "null" }] },
         "page_id": { "$ref": "#/$defs/page_id" }
       },
       "required": ["op", "stroke_ids"],
-      "anyOf": [{ "required": ["color"] }, { "required": ["width"] }],
+      "anyOf": [
+        { "required": ["color"] }, { "required": ["width"] }, { "required": ["dash"] },
+        { "required": ["head_start"] }, { "required": ["head_end"] }, { "required": ["closed"] },
+        { "required": ["fill"] }
+      ],
       "additionalProperties": false,
       "examples": [
         { "op": "set_stroke_style", "stroke_ids": ["s-2"], "page_id": "p0", "color": "#225588", "width": 4 },
-        { "op": "set_stroke_style", "stroke_ids": ["s-1"], "page_id": "p0", "color": "#b03a2e" }
+        { "op": "set_stroke_style", "stroke_ids": ["s-1"], "page_id": "p0", "color": "#b03a2e" },
+        { "op": "set_stroke_style", "stroke_ids": ["s-1"], "page_id": "p0", "dash": "dashed", "head_end": "arrow" },
+        { "op": "set_stroke_style", "stroke_ids": ["s-2"], "page_id": "p0", "closed": true, "fill": "#cfe8ff" }
       ]
     }
   }

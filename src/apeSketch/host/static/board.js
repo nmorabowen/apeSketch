@@ -9,6 +9,7 @@ import {
 } from "./textwrap.js";
 import { pointInBox as pointInImage, setBox } from "./kinds/box.js";
 import Kinds from "./kinds/index.js";
+import { dashArray, drawHeads, endDirection, headParts, isDecorated, styleExtras } from "./kinds/linestyle.js";
 import {
   bboxHitsCircle,
   dist2,
@@ -151,6 +152,12 @@ import { flattenBlocksPlain } from "./kinds/text.js";
   let inkTip = "round";
   let inkColor = "#000000";
   let inkWidth = 2.5;
+  // Line style of the next stroke (and of a selection when one is picked).
+  let inkDash = "solid";
+  let inkHeadStart = "none";
+  let inkHeadEnd = "none";
+  let inkClosed = false;
+  let inkFill = "none";
   let pageBackground = "#fafaf7";
   let styleDockOpen = false;
   let eraserDockOpen = false;
@@ -1398,6 +1405,36 @@ import { flattenBlocksPlain } from "./kinds/text.js";
     for (const btn of document.querySelectorAll("#color-swatches .swatch")) {
       btn.classList.toggle("active", btn.getAttribute("data-color") === inkColor);
     }
+  }
+
+  function syncLineStyleButtons() {
+    for (const btn of document.querySelectorAll(".dash-btn")) {
+      btn.classList.toggle("active", btn.getAttribute("data-dash") === inkDash);
+    }
+    for (const btn of document.querySelectorAll(".head-btn")) {
+      const current = btn.getAttribute("data-end") === "start" ? inkHeadStart : inkHeadEnd;
+      btn.classList.toggle("active", btn.getAttribute("data-head") === current);
+    }
+    for (const btn of document.querySelectorAll(".fill-swatch")) {
+      btn.classList.toggle("active", btn.getAttribute("data-fill") === inkFill);
+    }
+    const closedBtn = document.getElementById("btn-closed");
+    if (closedBtn) closedBtn.classList.toggle("active", inkClosed);
+  }
+
+  /** Set line-style fields; on a selection they restyle it, otherwise they shape the next stroke. */
+  function setLineStyle(partial) {
+    if (partial.dash != null) inkDash = partial.dash;
+    if (partial.head_start != null) inkHeadStart = partial.head_start;
+    if (partial.head_end != null) inkHeadEnd = partial.head_end;
+    if (partial.closed != null) inkClosed = !!partial.closed;
+    if (partial.fill != null) inkFill = partial.fill;
+    syncLineStyleButtons();
+    if (tool === "select" && selectedIds.size > 0) {
+      pushSelectionStyle(partial);
+      return;
+    }
+    if (tool !== "pen" && tool !== "select") setTool("pen");
   }
 
   function syncBgButtons() {
@@ -3080,6 +3117,13 @@ import { flattenBlocksPlain } from "./kinds/text.js";
         width: inkKind === "chalk" ? inkWidth * 1.35 : inkKind === "fountain" ? inkWidth * 1.1 : inkWidth,
         kind: inkKind,
         tip: inkTip,
+        ...styleExtras({
+          dash: inkDash,
+          head_start: inkHeadStart,
+          head_end: inkHeadEnd,
+          closed: inkClosed,
+          fill: inkFill === "none" ? null : inkFill,
+        }),
       },
     });
     openStroke = createOpenStroke(currentStrokeId);
@@ -3442,6 +3486,7 @@ import { flattenBlocksPlain } from "./kinds/text.js";
       width: (stroke.style && stroke.style.width) || 2,
       kind: (stroke.style && stroke.style.kind) || "pen",
       tip: (stroke.style && stroke.style.tip) || "round",
+      ...styleExtras(stroke.style),
     };
   }
 
@@ -3723,7 +3768,62 @@ import { flattenBlocksPlain } from "./kinds/text.js";
     }
   }
 
+  /**
+   * A committed stroke with a dash, heads or a closed outline: one continuous
+   * path at its mean pressure (so the pattern runs on), then fill, heads. Never
+   * used for the live stroke (opts.fast), so drawing costs nothing extra.
+   */
+  function drawDecoratedStroke(points, style, target) {
+    const kind = style.kind || "pen";
+    const tip = style.tip || "round";
+    const display = synthesizeDisplayPoints(points, { kind, tip, predict: false });
+    const n = strokeLen(display);
+    if (!n) return;
+    const xy = [];
+    let sumP = 0;
+    for (let i = 0; i < n; i++) {
+      const p = strokeAt(display, i, _ptA);
+      xy.push([p.x, p.y]);
+      sumP += p.pressure;
+    }
+    const width = widthAtSample(style.width, sumP / n, 0, kind, tip);
+    const alpha = kind === "chalk" ? 0.7 : 1;
+    const closed = !!style.closed && n >= 3;
+    target.save();
+    target.globalAlpha = alpha;
+    applyTipCaps(target, tip);
+    if (style.dash === "dotted" || style.dash === "dashdot") target.lineCap = "round";
+    target.lineWidth = width;
+    target.strokeStyle = style.color;
+    target.setLineDash(dashArray(style.dash, width));
+    target.beginPath();
+    target.moveTo(xy[0][0], xy[0][1]);
+    for (let i = 1; i < n; i++) target.lineTo(xy[i][0], xy[i][1]);
+    if (closed) {
+      target.closePath();
+      if (style.fill) {
+        target.fillStyle = style.fill;
+        target.fill();
+      }
+    }
+    target.stroke();
+    target.restore();
+    if (!style.closed) {
+      target.save();
+      target.globalAlpha = alpha;
+      for (const [name, atStart] of [[style.head_start, true], [style.head_end, false]]) {
+        const end = name && name !== "none" ? endDirection(xy, atStart) : null;
+        if (end) drawHeads(target, headParts(name, end[0], end[1], end[2], end[3], width), style.color, width);
+      }
+      target.restore();
+    }
+  }
+
   function drawStrokePoints(points, style, opts) {
+    if (!(opts && opts.fast) && isDecorated(style)) {
+      drawDecoratedStroke(points, style, (opts && opts.ctx) || ctx);
+      return;
+    }
     const kind = style.kind || "pen";
     const tip = style.tip || "round";
     const display = synthesizeDisplayPoints(points, {
@@ -6155,6 +6255,24 @@ import { flattenBlocksPlain } from "./kinds/text.js";
   for (const btn of document.querySelectorAll(".tip-shape")) {
     btn.onclick = () => setInkTip(btn.getAttribute("data-tip") || "round");
   }
+  for (const btn of document.querySelectorAll(".dash-btn")) {
+    btn.onclick = () => setLineStyle({ dash: btn.getAttribute("data-dash") || "solid" });
+  }
+  for (const btn of document.querySelectorAll(".head-btn")) {
+    btn.onclick = () => {
+      const head = btn.getAttribute("data-head") || "none";
+      setLineStyle(btn.getAttribute("data-end") === "start" ? { head_start: head } : { head_end: head });
+    };
+  }
+  const btnClosed = document.getElementById("btn-closed");
+  if (btnClosed) btnClosed.onclick = () => setLineStyle({ closed: !inkClosed });
+  for (const btn of document.querySelectorAll(".fill-swatch")) {
+    btn.onclick = () => {
+      const fill = btn.getAttribute("data-fill") || "none";
+      // Picking a fill closes the shape too, or it would not show.
+      setLineStyle(fill !== "none" && !inkClosed ? { fill, closed: true } : { fill });
+    };
+  }
   for (const btn of document.querySelectorAll("#color-swatches .swatch")) {
     btn.onclick = () => setInkColor(btn.getAttribute("data-color") || "#000000");
   }
@@ -6191,6 +6309,7 @@ import { flattenBlocksPlain } from "./kinds/text.js";
   syncInkKindButtons();
   syncTipButtons();
   syncColorButtons();
+  syncLineStyleButtons();
   syncBgButtons();
   syncSizeControls();
   syncTextStyleControls();

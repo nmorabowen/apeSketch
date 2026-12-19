@@ -6,8 +6,11 @@ from dataclasses import dataclass
 from typing import Any, ClassVar
 
 from apeSketch.errors import DocumentError
+from apeSketch.kinds._render import DASHES, HEADS
 from apeSketch.ops._base import Footprint, points_from_raw, register, require_id, require_str
 from apeSketch.types import InkPoint, StrokeStyle
+
+STYLE_FIELDS = ("color", "width", "dash", "head_start", "head_end", "closed", "fill")
 
 
 def _style_from_payload(data: dict[str, Any]) -> StrokeStyle | None:
@@ -298,29 +301,48 @@ class MoveStrokes:
 @register
 @dataclass(frozen=True, slots=True)
 class SetStrokeStyle:
+    """Restyle strokes; a field left out stays as it is (kind, tip and z always do).
+
+    ``fill`` is a colour, or ``"none"`` to take the fill away; it shows only
+    while the stroke is ``closed``.
+    """
+
     kind: ClassVar[str] = "set_stroke_style"
     footprint: ClassVar[Footprint] = Footprint(targets=("stroke_ids",))
 
     stroke_ids: tuple[str, ...]
     color: str | None = None
     width: float | None = None
+    dash: str | None = None
+    head_start: str | None = None
+    head_end: str | None = None
+    closed: bool | None = None
+    fill: str | None = None
     page_id: str = "p0"
 
     def __post_init__(self) -> None:
         object.__setattr__(self, "page_id", require_id("page_id", self.page_id))
         if len(self.stroke_ids) == 0:
             raise DocumentError("set_stroke_style needs at least one stroke_id")
-        if self.color is None and self.width is None:
+        if all(getattr(self, name) is None for name in STYLE_FIELDS):
             raise DocumentError("set_stroke_style needs at least one style field")
         ids = tuple(require_id("stroke_id", sid) for sid in self.stroke_ids)
         object.__setattr__(self, "stroke_ids", ids)
-        if self.color is not None:
-            color = self.color.strip()
-            if color == "":
-                raise DocumentError("color must be non-empty")
-            object.__setattr__(self, "color", color)
+        for name in ("color", "fill"):
+            value = getattr(self, name)
+            if value is not None:
+                value = value.strip()
+                if value == "":
+                    raise DocumentError(f"{name} must be non-empty")
+                object.__setattr__(self, name, value)
         if self.width is not None and self.width <= 0:
             raise DocumentError("width must be positive")
+        if self.dash is not None and self.dash not in DASHES:
+            raise DocumentError(f"dash must be one of {', '.join(DASHES)}")
+        for name in ("head_start", "head_end"):
+            value = getattr(self, name)
+            if value is not None and value not in HEADS:
+                raise DocumentError(f"{name} must be one of {', '.join(HEADS)}")
 
     def to_dict(self) -> dict[str, Any]:
         payload: dict[str, Any] = {
@@ -328,10 +350,10 @@ class SetStrokeStyle:
             "stroke_ids": list(self.stroke_ids),
             "page_id": self.page_id,
         }
-        if self.color is not None:
-            payload["color"] = self.color
-        if self.width is not None:
-            payload["width"] = self.width
+        for name in STYLE_FIELDS:
+            value = getattr(self, name)
+            if value is not None:
+                payload[name] = value
         return payload
 
     @classmethod
@@ -340,11 +362,30 @@ class SetStrokeStyle:
         width = data.get("width")
         if color is not None and not isinstance(color, str):
             raise DocumentError("color must be a string")
-        if width is not None and not isinstance(width, (int, float)):
+        if width is not None and (not isinstance(width, (int, float)) or isinstance(width, bool)):
             raise DocumentError("width must be a number")
+        texts: dict[str, str | None] = {}
+        for name in ("dash", "head_start", "head_end"):
+            value = data.get(name)
+            if value is not None and not isinstance(value, str):
+                raise DocumentError(f"{name} must be a string")
+            texts[name] = value
+        closed = data.get("closed")
+        if closed is not None and not isinstance(closed, bool):
+            raise DocumentError("closed must be a bool")
+        fill = data.get("fill")
+        if "fill" in data and fill is None:
+            fill = "none"  # an explicit null takes the fill away
+        if fill is not None and not isinstance(fill, str):
+            raise DocumentError("fill must be a colour string or null")
         return cls(
             stroke_ids=_stroke_ids_from_payload(data),
             color=color,
             width=float(width) if width is not None else None,
+            dash=texts["dash"],
+            head_start=texts["head_start"],
+            head_end=texts["head_end"],
+            closed=closed,
+            fill=fill,
             page_id=page_id,
         )

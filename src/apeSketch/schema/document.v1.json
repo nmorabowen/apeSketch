@@ -80,7 +80,12 @@
         "color": { "type": "string" },
         "width": { "type": "number" },
         "kind": { "enum": ["pen", "fountain", "chalk"] },
-        "tip": { "enum": ["round", "square", "chisel"] }
+        "tip": { "enum": ["round", "square", "chisel"] },
+        "dash": { "enum": ["solid", "dashed", "dotted", "dashdot"], "description": "Pattern lengths scale with the stroke width. Default solid." },
+        "head_start": { "enum": ["none", "arrow", "triangle", "dot", "bar"], "description": "Head at the first point (open strokes only). Default none." },
+        "head_end": { "enum": ["none", "arrow", "triangle", "dot", "bar"], "description": "Head at the last point (open strokes only). Default none." },
+        "closed": { "type": "boolean", "description": "Join the last point back to the first. Default false." },
+        "fill": { "type": ["string", "null"], "description": "Fill colour, drawn only when closed. Default none (null or absent)." }
       },
       "required": ["color", "width", "kind", "tip"],
       "additionalProperties": false

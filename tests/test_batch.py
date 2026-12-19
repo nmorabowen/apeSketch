@@ -77,7 +77,15 @@ EVERY_OP: list[dict[str, Any]] = [
     {"op": "erase_text", "text_id": "t-a"},
     {"op": "set_text_lock", "text_id": "t-a", "locked": True},
     {"op": "move_strokes", "stroke_ids": ["s-a", "s-b"], "dx": 4, "dy": -2},
-    {"op": "set_stroke_style", "stroke_ids": ["s-a"], "color": "#ff0000"},
+    {
+        "op": "set_stroke_style",
+        "stroke_ids": ["s-a"],
+        "color": "#ff0000",
+        "dash": "dashed",
+        "head_end": "arrow",
+        "closed": True,
+        "fill": "#cfe8ff",
+    },
 ]
 
 

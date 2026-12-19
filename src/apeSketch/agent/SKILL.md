@@ -87,7 +87,11 @@ python -m apeSketch.agent --file <board.ape> --client <your name>
 `add_text` (`text_id`, `content` or `blocks`, `x`, `y`, `width`, `height`,
 `font_size`), `set_text_content`, `transform_text`, `erase_text`,
 `add_stroke` (`stroke_id`, `points` `[[x, y, t, pressure], ...]`, `style`
-`{color, width}`), `move_strokes`, `set_stroke_style`, `erase_stroke`,
+`{color, width}`; optional `dash` `solid|dashed|dotted|dashdot`, `head_start`/`head_end`
+`none|arrow|triangle|dot|bar`, `closed`, `fill`), `move_strokes`,
+`set_stroke_style` (`stroke_ids` plus any of `color`, `width`, `dash`, `head_start`,
+`head_end`, `closed`, `fill`; fields left out stay; `fill: "none"` clears it; a fill
+shows only while `closed`), `erase_stroke`,
 `add_image` (an `asset_id` from `POST /api/asset`; no tool uploads one yet), `transform_image`, `erase_image`.
 `page_id` defaults to `p0`. The full vocabulary and its JSON Schema are in
 `apeSketch/schema/ops.v1.json`.

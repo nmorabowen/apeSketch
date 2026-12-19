@@ -25,7 +25,7 @@ import json
 import os
 import threading
 from collections.abc import Collection, Mapping, Sequence
-from dataclasses import dataclass
+from dataclasses import dataclass, replace
 from pathlib import Path
 from typing import Any, cast
 
@@ -659,13 +659,14 @@ class Document:
         page = self._ensure_page(op.page_id)
         strokes = [self._stroke(page, sid, edit=True) for sid in op.stroke_ids]
         for stroke in strokes:
-            old = stroke.style
-            stroke.style = StrokeStyle(
-                color=op.color if op.color is not None else old.color,
-                width=op.width if op.width is not None else old.width,
-                kind=old.kind,
-                tip=old.tip,
-            )
+            changes: dict[str, Any] = {
+                name: getattr(op, name)
+                for name in ("color", "width", "dash", "head_start", "head_end", "closed")
+                if getattr(op, name) is not None
+            }
+            if op.fill is not None:
+                changes["fill"] = None if op.fill == "none" else op.fill
+            stroke.style = replace(stroke.style, **changes)
 
     def snapshot(self) -> DocumentSnapshot:
         """A consistent copy of the state, taken under the lock and cheap to take.

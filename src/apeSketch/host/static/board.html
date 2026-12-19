@@ -506,6 +506,43 @@
       text-align: center;
       font-variant-numeric: tabular-nums;
     }
+    .line-row {
+      display: flex;
+      flex-direction: row;
+      flex-wrap: wrap;
+      gap: 4px;
+      max-width: 100px;
+    }
+    .dock-style .line-row button {
+      width: 28px;
+      height: 28px;
+      border-radius: 8px;
+      font-size: 11px;
+      padding: 0;
+    }
+    .dock-style .line-row button svg {
+      width: 18px;
+      height: 18px;
+      fill: none;
+    }
+    .dock-style .line-row button#btn-closed {
+      width: auto;
+      padding: 0 10px;
+    }
+    .dock-style .line-row button.fill-swatch {
+      width: 22px;
+      height: 22px;
+      border-radius: 999px;
+      border: 1px solid rgba(0,0,0,0.18);
+      background: var(--swatch, transparent);
+    }
+    .dock-style .line-row button.fill-swatch.none {
+      background: linear-gradient(135deg, transparent 45%, #b03a2e 46%, #b03a2e 54%, transparent 55%);
+    }
+    .dock-style .line-row button.fill-swatch.active {
+      outline: 2px solid var(--accent);
+      outline-offset: 1px;
+    }
     .dock-style button.tip-shape {
       width: 28px;
       height: 28px;
@@ -828,6 +865,42 @@
       <button type="button" class="tip-shape" data-tip="chisel" title="Chisel tip (pressure-sensitive)">
         <svg viewBox="0 0 24 24" aria-hidden="true"><path d="M7 17L17 7"/><path d="M9 19l6-6"/><path d="M5 15l6-6"/></svg>
       </button>
+    </div>
+    <div class="sep" aria-hidden="true"></div>
+    <div class="label">Line</div>
+    <div class="line-row" id="dash-row">
+      <button type="button" class="dash-btn active" data-dash="solid" title="Solid"><svg viewBox="0 0 24 24" aria-hidden="true"><path d="M3 12h18"/></svg></button>
+      <button type="button" class="dash-btn" data-dash="dashed" title="Dashed"><svg viewBox="0 0 24 24" aria-hidden="true"><path d="M3 12h4M10 12h4M17 12h4"/></svg></button>
+      <button type="button" class="dash-btn" data-dash="dotted" title="Dotted"><svg viewBox="0 0 24 24" aria-hidden="true"><path d="M4 12h.01M9 12h.01M14 12h.01M19 12h.01" stroke-linecap="round" stroke-width="3"/></svg></button>
+      <button type="button" class="dash-btn" data-dash="dashdot" title="Dash-dot"><svg viewBox="0 0 24 24" aria-hidden="true"><path d="M2 12h7M12 12h.01M15 12h7" stroke-linecap="round"/></svg></button>
+    </div>
+    <div class="label">Start</div>
+    <div class="line-row" id="head-start-row">
+      <button type="button" class="head-btn active" data-end="start" data-head="none" title="No head (start)"><svg viewBox="0 0 24 24" aria-hidden="true"><path d="M4 12h16"/></svg></button>
+      <button type="button" class="head-btn" data-end="start" data-head="arrow" title="Arrow (start)"><svg viewBox="0 0 24 24" aria-hidden="true"><path d="M4 12h16"/><path d="M10 6l-6 6 6 6"/></svg></button>
+      <button type="button" class="head-btn" data-end="start" data-head="triangle" title="Triangle (start)"><svg viewBox="0 0 24 24" aria-hidden="true"><path d="M10 12h10"/><path d="M10 6l-7 6 7 6z" style="fill:currentColor"/></svg></button>
+      <button type="button" class="head-btn" data-end="start" data-head="dot" title="Dot (start)"><svg viewBox="0 0 24 24" aria-hidden="true"><path d="M8 12h12"/><circle cx="6" cy="12" r="3" style="fill:currentColor"/></svg></button>
+      <button type="button" class="head-btn" data-end="start" data-head="bar" title="Bar (start)"><svg viewBox="0 0 24 24" aria-hidden="true"><path d="M4 12h16"/><path d="M5 6v12"/></svg></button>
+    </div>
+    <div class="label">End</div>
+    <div class="line-row" id="head-end-row">
+      <button type="button" class="head-btn active" data-end="end" data-head="none" title="No head (end)"><svg viewBox="0 0 24 24" aria-hidden="true"><path d="M4 12h16"/></svg></button>
+      <button type="button" class="head-btn" data-end="end" data-head="arrow" title="Arrow (end)"><svg viewBox="0 0 24 24" aria-hidden="true"><path d="M4 12h16"/><path d="M14 6l6 6-6 6"/></svg></button>
+      <button type="button" class="head-btn" data-end="end" data-head="triangle" title="Triangle (end)"><svg viewBox="0 0 24 24" aria-hidden="true"><path d="M4 12h10"/><path d="M14 6l7 6-7 6z" style="fill:currentColor"/></svg></button>
+      <button type="button" class="head-btn" data-end="end" data-head="dot" title="Dot (end)"><svg viewBox="0 0 24 24" aria-hidden="true"><path d="M4 12h12"/><circle cx="18" cy="12" r="3" style="fill:currentColor"/></svg></button>
+      <button type="button" class="head-btn" data-end="end" data-head="bar" title="Bar (end)"><svg viewBox="0 0 24 24" aria-hidden="true"><path d="M4 12h16"/><path d="M19 6v12"/></svg></button>
+    </div>
+    <div class="label">Shape</div>
+    <div class="line-row">
+      <button type="button" class="style-toggle" id="btn-closed" title="Closed (join the end to the start)">Closed</button>
+    </div>
+    <div class="label">Fill</div>
+    <div class="line-row" id="fill-row">
+      <button type="button" class="fill-swatch none active" data-fill="none" title="No fill"></button>
+      <button type="button" class="fill-swatch" data-fill="#cfe8ff" title="Light blue" style="--swatch:#cfe8ff"></button>
+      <button type="button" class="fill-swatch" data-fill="#ffe9a8" title="Light yellow" style="--swatch:#ffe9a8"></button>
+      <button type="button" class="fill-swatch" data-fill="#d6f0d0" title="Light green" style="--swatch:#d6f0d0"></button>
+      <button type="button" class="fill-swatch" data-fill="#f8d0c8" title="Light red" style="--swatch:#f8d0c8"></button>
     </div>
     <div class="sep" aria-hidden="true"></div>
     <div class="label">Ink</div>

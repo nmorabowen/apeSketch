@@ -35,6 +35,9 @@ from apeSketch.types import InkPoint, StrokeStyle
 
 POINTS = (InkPoint(1.0, 2.0, 0.0, 0.4), InkPoint(3.0, 4.0, 16.0, 0.9))
 STYLE = StrokeStyle(color="#224466", width=3.5, kind="fountain", tip="chisel")
+STYLED = StrokeStyle(
+    color="#224466", dash="dashed", head_start="bar", head_end="arrow", closed=True, fill="#ffeecc"
+)
 
 SAMPLES: list[Op] = [
     BeginStroke(stroke_id="s1", author="tablet", layer="ink", style=STYLE),
@@ -45,6 +48,7 @@ SAMPLES: list[Op] = [
     SetBackground(color="#101820"),
     AddStroke(stroke_id="s2", points=POINTS, author="pc", style=STYLE),
     AddStroke(stroke_id="s3", points=POINTS, above="s2"),
+    AddStroke(stroke_id="s4", points=POINTS, style=STYLED),
     ReplaceStrokePoints(stroke_id="s2", points=POINTS),
     AddImage(image_id="i1", asset_id="a1", x=10.0, y=20.0, width=30.0, height=40.0),
     EraseImage(image_id="i1"),
@@ -58,6 +62,15 @@ SAMPLES: list[Op] = [
     SetTextLock(text_id="t1", locked=False),
     MoveStrokes(stroke_ids=("s2",), dx=4.0, dy=-2.0),
     SetStrokeStyle(stroke_ids=("s2",), color="#ff0000", width=5.0),
+    SetStrokeStyle(
+        stroke_ids=("s2", "s3"),
+        dash="dashdot",
+        head_start="dot",
+        head_end="triangle",
+        closed=True,
+        fill="#cfe8ff",
+    ),
+    SetStrokeStyle(stroke_ids=("s2",), closed=False, fill="none"),
 ]
 
 
