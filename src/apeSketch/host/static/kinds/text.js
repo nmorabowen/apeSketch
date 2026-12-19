@@ -13,6 +13,7 @@ import {
   wrapBlockRuns,
 } from "../textwrap.js";
 import { boxBounds, boxMove, pointInBox } from "./box.js";
+import { erasable } from "./structure.js";
 
 export function flattenBlocksPlain(blocks) {
   return (blocks || []).map((b) => (b.runs || []).map((r) => r.text || "").join("")).join("\n");
@@ -212,7 +213,9 @@ export default {
       }
     },
     erase_text(page, op, b) {
-      if (page.texts) delete page.texts[op.text_id];
+      // A locked text, or one a locked frame holds, refuses the erase (as the host).
+      if (!textsOf(page)[op.text_id] || !erasable(page, op.text_id)) return;
+      delete page.texts[op.text_id];
       b.dropZ(page, op.text_id);
       b.objectErased("text", op.text_id);
     },
@@ -273,7 +276,7 @@ export default {
     },
     applicable: {
       add_text: (op, page) => (textsOf(page)[op.text_id] ? null : op),
-      erase_text: (op, page) => (textsOf(page)[op.text_id] ? op : null),
+      erase_text: (op, page) => (textsOf(page)[op.text_id] && erasable(page, op.text_id) ? op : null),
       set_text_lock: (op, page) => (textsOf(page)[op.text_id] ? op : null),
       set_text_content: editable,
       set_text_style: editable,

@@ -65,6 +65,18 @@ ASSET_CSP = "default-src 'none'; style-src 'unsafe-inline'; img-src data:; sandb
 """``GET /api/asset/<id>``: an asset opened as a page runs no script and loads
 nothing from anywhere (``img-src data:`` lets an SVG's embedded rasters show)."""
 REFUSED_BODY_LIMIT = 8 * 1024 * 1024
+
+
+def board_csp(ws_ports: tuple[int, ...]) -> str:
+    """The board page's Content-Security-Policy: its own scripts only (no inline
+    script, no eval), its WebSocket ports, pictures from itself, data: and blob:.
+    Inline styles stay allowed (the page and the text editor use them)."""
+    ws = " ".join(f"ws://*:{p} wss://*:{p}" for p in dict.fromkeys(ws_ports) if p)
+    return (
+        "default-src 'self'; script-src 'self'; object-src 'none'; base-uri 'none'; "
+        "form-action 'self'; style-src 'self' 'unsafe-inline'; img-src 'self' data: blob:; "
+        f"font-src 'self'; connect-src 'self'{' ' + ws if ws else ''}"
+    )
 """A refused request's body is read (and dropped) up to this size."""
 
 
@@ -434,6 +446,7 @@ class SessionHttpHandler(BaseHTTPRequestHandler):
                 STATIC_DIR / "board.html",
                 "text/html; charset=utf-8",
                 no_store=True,
+                csp=board_csp((self.server.ws_port, self.server.lan_ports()[1])),
             )
             return
         if path == "/pair":
@@ -906,7 +919,13 @@ class SessionHttpHandler(BaseHTTPRequestHandler):
         return True
 
     def _send_file(
-        self, path: Path, content_type: str, *, no_store: bool = False, cors: bool = False
+        self,
+        path: Path,
+        content_type: str,
+        *,
+        no_store: bool = False,
+        cors: bool = False,
+        csp: str | None = None,
     ) -> None:
         if not path.is_file():
             self._send_json(404, {"error": f"missing {path.name}"})
@@ -924,6 +943,8 @@ class SessionHttpHandler(BaseHTTPRequestHandler):
         if no_store:
             self.send_header("Cache-Control", "no-store, max-age=0")
             self.send_header("Pragma", "no-cache")
+        if csp:
+            self.send_header("Content-Security-Policy", csp)
         self.end_headers()
         self.wfile.write(data)
         self.wfile.flush()

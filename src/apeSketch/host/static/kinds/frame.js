@@ -8,7 +8,7 @@
 
 import { prepareTextContext, textFontCss } from "../textwrap.js";
 import { boxBounds, boxOf, setBox } from "./box.js";
-import { carried, containerOf, lockedAmong, snapshotsOf } from "./structure.js";
+import { adoptable, allErasable, carried, containerOf, snapshotsOf } from "./structure.js";
 
 const TITLE_BAR = 28;
 const TITLE_SIZE = 15;
@@ -213,7 +213,8 @@ export default {
   ops: {
     add_frame(page, op, b) {
       const children = op.children || [];
-      if (!children.every((id) => exists(page, b, id))) return; // the host refuses it too
+      // The host refuses an unknown child, and one taken from a locked frame.
+      if (!children.every((id) => exists(page, b, id) && adoptable(page, id, op.frame_id))) return;
       const frame = {
         frame_id: op.frame_id,
         x: op.x || 0,
@@ -243,9 +244,9 @@ export default {
       const add = op.add || [];
       const remove = op.remove || [];
       if (!remove.every((id) => frame.children.includes(id))) return;
-      if (!add.every((id) => exists(page, b, id) && id !== op.frame_id && !holdsFrame(page, id, op.frame_id))) {
-        return;
-      }
+      const ok = (id) => exists(page, b, id) && id !== op.frame_id && !holdsFrame(page, id, op.frame_id) &&
+        adoptable(page, id, op.frame_id);
+      if (!add.every(ok)) return;
       adopt(page, frame, add);
       frame.children = frame.children.filter((id) => !remove.includes(id));
       for (const key of ["title", "collapsed", "x", "y", "width", "height"]) {
@@ -256,7 +257,8 @@ export default {
     erase_frame(page, op, b) {
       if (!framesOf(page)[op.frame_id]) return;
       const doomed = op.children ? carried(page, [op.frame_id]) : [op.frame_id];
-      if (lockedAmong(page, doomed).length) return;
+      // A locked object among them, or a frame held by a locked frame, refuses it (as the host).
+      if (!allErasable(page, doomed)) return;
       for (const id of doomed) b.removeObject(page, id);
     },
   },
@@ -300,14 +302,17 @@ export default {
     applicable: {
       add_frame(op, page) {
         if (framesOf(page)[op.frame_id]) return null;
-        const children = (op.children || []).filter((id) => carried(page, [id]).length);
+        const children = (op.children || []).filter(
+          (id) => carried(page, [id]).length && adoptable(page, id, op.frame_id)
+        );
         return { ...op, children };
       },
       set_frame(op, page) {
         const frame = framesOf(page)[op.frame_id];
         if (!frame || frame.locked) return null;
         const add = (op.add || []).filter(
-          (id) => carried(page, [id]).length && id !== op.frame_id && !holdsFrame(page, id, op.frame_id)
+          (id) => carried(page, [id]).length && id !== op.frame_id && !holdsFrame(page, id, op.frame_id) &&
+            adoptable(page, id, op.frame_id)
         );
         const remove = (op.remove || []).filter((id) => (frame.children || []).includes(id));
         return { ...op, add, remove };
@@ -315,7 +320,7 @@ export default {
       erase_frame(op, page) {
         if (!framesOf(page)[op.frame_id]) return null;
         const doomed = op.children ? carried(page, [op.frame_id]) : [op.frame_id];
-        return lockedAmong(page, doomed).length ? null : op;
+        return allErasable(page, doomed) ? op : null;
       },
     },
   },

@@ -9,7 +9,8 @@
  * undo inverses).
  */
 
-import { headPad, styleExtras } from "./linestyle.js";
+import { headPad, headSize, isDecorated, styleExtras } from "./linestyle.js";
+import { erasable } from "./structure.js";
 
 const DEFAULT_STYLE = { color: "#111111", width: 2, kind: "pen" };
 
@@ -91,6 +92,88 @@ export function strokeHitsPoint(stroke, x, y, radius) {
   return false;
 }
 
+// ------------------------------------------------- the host's box (geometry.bbox)
+
+// kinds/stroke.py: PRESSURE_VARIES, CHALK_WIDTH_FACTOR, width_at_pressure.
+const PRESSURE_VARIES = 0.02;
+const CHALK_WIDTH_FACTOR = 1.6;
+
+function pressureOf(p) {
+  return Array.isArray(p) ? (p[3] ?? 0.5) : (p.pressure ?? 0.5);
+}
+
+function tipOf(style) {
+  const tip = style && style.tip;
+  return tip === "square" || tip === "chisel" ? tip : "round";
+}
+
+function widthAtPressure(base, pressure, kind, tip) {
+  const p = Math.max(0, Math.min(1, pressure));
+  if (kind === "fountain") return base * (0.45 + p * 1.8);
+  if (kind === "chalk") return base * (0.55 + p * 1.05) * 1.7;
+  if (tip === "chisel") return base * (0.5 + p * 1.0);
+  if (tip === "square") return base * (0.4 + p * 1.2);
+  return base * (0.35 + p * 1.3);
+}
+
+function pressureVaries(stroke) {
+  if (isDecorated(stroke.style)) return false;
+  const pts = stroke.points || [];
+  if (!pts.length) return false;
+  const first = pressureOf(pts[0]);
+  for (let i = 1; i < pts.length; i++) if (Math.abs(pressureOf(pts[i]) - first) > PRESSURE_VARIES) return true;
+  return false;
+}
+
+function drawWidth(stroke) {
+  const style = stroke.style || {};
+  const base = style.width != null ? style.width : 2;
+  const kind = style.kind || "pen";
+  const tip = tipOf(style);
+  const pts = stroke.points || [];
+  if (!pressureVaries(stroke) || pts.length < 2) {
+    if (kind === "chalk") return base * CHALK_WIDTH_FACTOR;
+    let pressure = pts.length ? pressureOf(pts[0]) : 0.5;
+    if (isDecorated(style) && pts.length) pressure = pts.reduce((sum, p) => sum + pressureOf(p), 0) / pts.length;
+    return widthAtPressure(base, pressure, kind, tip);
+  }
+  let widest = 0;
+  for (let i = 1; i < pts.length; i++) {
+    widest = Math.max(widest, widthAtPressure(base, (pressureOf(pts[i - 1]) + pressureOf(pts[i])) * 0.5, kind, tip));
+  }
+  return widest;
+}
+
+/**
+ * The stroke's box as the host computes it (kinds/stroke.py stroke_bbox:
+ * points grown by the tip-aware half width, or the head size): what
+ * reorder forward / backward tests overlaps with. null with no points.
+ */
+export function hostStrokeBox(stroke) {
+  const pts = stroke.points || [];
+  if (!pts.length) return null;
+  const style = stroke.style || {};
+  const width = drawWidth(stroke);
+  const tip = tipOf(style);
+  let pad = width / 2;
+  if (tip === "square") pad = (width * Math.SQRT2) / 2;
+  else if (tip === "chisel" && pressureVaries(stroke) && pts.length >= 2) pad = width * 0.55;
+  const heads = (style.head_start && style.head_start !== "none") || (style.head_end && style.head_end !== "none");
+  if (!style.closed && heads) pad = Math.max(pad, headSize(width) + width / 2);
+  let minX = Infinity;
+  let minY = Infinity;
+  let maxX = -Infinity;
+  let maxY = -Infinity;
+  for (const p of pts) {
+    const { x, y } = xyOf(p);
+    minX = Math.min(minX, x);
+    minY = Math.min(minY, y);
+    maxX = Math.max(maxX, x);
+    maxY = Math.max(maxY, y);
+  }
+  return { minX: minX - pad, minY: minY - pad, maxX: maxX + pad, maxY: maxY + pad };
+}
+
 function halfWidth(stroke) {
   const width = (stroke.style && stroke.style.width) || 2;
   return Math.max(width / 2, headPad(stroke.style, width));
@@ -146,6 +229,9 @@ export default {
   pickBounds(stroke) {
     return strokeBBox(stroke, halfWidth(stroke));
   },
+
+  /** What reorder forward / backward tests: the host's box, not the outline (structure.js). */
+  orderBounds: hostStrokeBox,
 
   hit(stroke, x, y, radius) {
     return strokeHitsPoint(stroke, x, y, radius);
@@ -224,6 +310,8 @@ export default {
       if (stroke) stroke.open = false;
     },
     erase_stroke(page, op, b) {
+      // A locked stroke, or one a locked frame holds, refuses the erase (as the host).
+      if (!strokesOf(page)[op.stroke_id] || !erasable(page, op.stroke_id)) return;
       delete page.strokes[op.stroke_id];
       b.dropZ(page, op.stroke_id);
       b.objectErased("stroke", op.stroke_id);
@@ -247,6 +335,8 @@ export default {
       if (target && target.locked) {
         // Locked strokes refuse edits (the host refuses the op too).
       } else if (!op.points || op.points.length === 0) {
+        // No points left removes the stroke: the erase rule (a locked frame keeps it).
+        if (!target || !erasable(page, op.stroke_id)) return;
         delete page.strokes[op.stroke_id];
         b.dropZ(page, op.stroke_id);
       } else if (target) {
@@ -341,22 +431,32 @@ export default {
     },
     applicable: {
       add_stroke(op, page) {
-        return strokesOf(page)[op.stroke_id] || !(op.points && op.points.length) ? null : op;
+        if (strokesOf(page)[op.stroke_id] || !(op.points && op.points.length)) return null;
+        // The host refuses an `above` that is gone; the piece then goes on top.
+        if (op.above && !(page.z_order || []).includes(op.above)) {
+          const { above, ...rest } = op;
+          return rest;
+        }
+        return op;
       },
       erase_stroke(op, page) {
-        return strokesOf(page)[op.stroke_id] ? op : null;
+        return strokesOf(page)[op.stroke_id] && erasable(page, op.stroke_id) ? op : null;
       },
       replace_stroke_points(op, page) {
-        return strokesOf(page)[op.stroke_id] ? op : null;
+        const s = strokesOf(page)[op.stroke_id];
+        if (!s || s.locked) return null;
+        if (!op.points || op.points.length === 0) return erasable(page, op.stroke_id) ? op : null;
+        return op;
       },
+      // The host moves / restyles all or none, so a locked stroke leaves the op.
       move_strokes(op, page) {
         const strokes = strokesOf(page);
-        const ids = (op.stroke_ids || []).filter((id) => strokes[id]);
+        const ids = (op.stroke_ids || []).filter((id) => strokes[id] && !strokes[id].locked);
         return ids.length ? { ...op, stroke_ids: ids } : null;
       },
       set_stroke_style(op, page) {
         const strokes = strokesOf(page);
-        const ids = (op.stroke_ids || []).filter((id) => strokes[id]);
+        const ids = (op.stroke_ids || []).filter((id) => strokes[id] && !strokes[id].locked);
         return ids.length ? { ...op, stroke_ids: ids } : null;
       },
     },

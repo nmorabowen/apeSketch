@@ -58,6 +58,22 @@
     return out;
   }
 
+  /**
+   * Undo of clear_page: clear_page keeps locked objects (and what locked
+   * frames hold), so its undo re-creates only what it removed, each put back
+   * at its old place in z_order, in its group and frame (structure.js
+   * keptByClear / restoreOps).
+   */
+  function clearInverse(page, pageId) {
+    const registry = kinds();
+    if (!Array.isArray(page.z_order) || !registry.keptByClear) return pageSnapshot(page, pageId);
+    const kept = registry.keptByClear(page);
+    if (!kept.size) return pageSnapshot(page, pageId);
+    const removed = page.z_order.filter((id) => !kept.has(id) && registry.objectOf(page, id));
+    if (!removed.length) return [];
+    return [...registry.snapshotsOf(page, removed, pageId), ...registry.restoreOps(page, removed, pageId)];
+  }
+
   // ---------------------------------------------------------------- inverses
 
   /** Ops that undo `op`, built from `page` as it is before `op` applies. */
@@ -66,7 +82,7 @@
     const before = page || {};
     switch (op.op) {
       case "clear_page":
-        return pageSnapshot(before, pageId);
+        return clearInverse(before, pageId);
       case "set_background":
         return [{ op: "set_background", color: before.background || DEFAULT_BACKGROUND, page_id: pageId }];
       default: {
