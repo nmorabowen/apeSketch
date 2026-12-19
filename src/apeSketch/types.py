@@ -41,6 +41,7 @@ from apeSketch.kinds import (
     spec_for_class,
     spec_of,
 )
+from apeSketch.kinds.equation import EquationObject
 from apeSketch.kinds.frame import FrameObject
 from apeSketch.kinds.image import ImageObject
 from apeSketch.kinds.shape import ShapeObject
@@ -56,6 +57,7 @@ from apeSketch.kinds.text import (
 
 __all__ = [
     "OBJECT_KINDS",
+    "EquationObject",
     "ImageObject",
     "InkPoint",
     "ObjectKind",
@@ -187,6 +189,10 @@ class Page:
     @property
     def frames(self) -> dict[str, FrameObject]:
         return self.of_kind(FrameObject)
+
+    @property
+    def equations(self) -> dict[str, EquationObject]:
+        return self.of_kind(EquationObject)
 
     # ---- queries
 

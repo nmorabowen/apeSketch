@@ -29,7 +29,7 @@ from dataclasses import dataclass, replace
 from pathlib import Path
 from typing import Any, cast
 
-from apeSketch import structure
+from apeSketch import mathrender, structure
 from apeSketch.errors import BatchError, DocumentError, StaleError
 from apeSketch.history import Changes, History, Revision, make_revision
 from apeSketch.ops import (
@@ -397,6 +397,7 @@ class Document:
 
     def _dispatch(self, op: Op) -> None:
         self._refuse_locked(op)
+        mathrender.require_op(op)  # inline math must render here (spec item 11)
         kind = getattr(op, "kind", None)
         handler = getattr(self, f"_{kind}", None) if isinstance(kind, str) else None
         if handler is not None and callable(handler):

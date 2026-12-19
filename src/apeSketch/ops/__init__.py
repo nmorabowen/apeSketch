@@ -12,6 +12,7 @@ from typing import Any
 
 from apeSketch.errors import DocumentError
 from apeSketch.ops._base import REGISTRY
+from apeSketch.ops.equation import AddEquation, SetEquationSource
 from apeSketch.ops.frame import AddFrame, EraseFrame, SetFrame
 from apeSketch.ops.image import (
     AddImage,
@@ -87,9 +88,13 @@ Op = (
     | SetShapeText
     | TransformShape
     | EraseShape
+    | AddEquation
+    | SetEquationSource
 )
 
 __all__ = [
+    "AddEquation",
+    "SetEquationSource",
     "OP_NAMES",
     "SCHEMA_ID",
     "SCHEMA_V0",

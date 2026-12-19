@@ -65,7 +65,7 @@ python -m apeSketch.agent --file <board.ape> --client <your name>
 | `REFUSED` | Local mode while a host holds the board; another's claim; a credential refused | Read the message. Local mode: restart the server so it attaches |
 | `DETACHED` | The host stopped or restarted; your actor died with it | `reattach` (a new actor), then read again before writing. Never write blind |
 | `INVALID_ARGUMENT` | Your call or an op is wrong; `error.index` names the op | Fix it. Nothing was applied |
-| `UNAVAILABLE` | Renderer missing, or a save failed | Report it |
+| `UNAVAILABLE` | Renderer missing (math needs the `[math]` extra), or a save failed | Report it; write math as plain text instead |
 
 ## Working beside people and agents
 
@@ -132,6 +132,34 @@ On objects of any kind (`ids`):
   children; geometry reshapes the frame only), `erase_frame` (children stay
   unless `children: true`). An object is in one frame at most; to move a
   frame with its contents use `move`. A collapsed frame hides its children.
+
+### Math (Typst)
+
+Math is **Typst math**, the text between the dollars of `$ ... $` (not LaTeX),
+rendered by the host. `add_equation` (`equation_id`, `source`, `x`, `y`,
+`font_size` = 28, `color`; `width`/`height` only to scale it, else the host
+sizes it) places a display equation; `set_equation_source` (`equation_id`,
+any of `source`, `font_size`, `color`, `x`, `y`, `width`/`height`) changes it,
+and a new source without a box takes its natural size. Inside text (a text
+box, a shape's body), a run `{"text": "<source>", "math": true}` in `blocks`
+is inline math: it wraps as one piece and sits on the line's baseline (in
+`content` write it `$source$`). Move, erase, lock, group and frame it like
+anything else. Three engineering examples:
+
+| Meaning | Source |
+|---|---|
+| Flexure check | `M_u <= phi M_n` |
+| Simply supported moment | `M_u = frac(w_u L^2, 8)` |
+| Bar stiffness matrix | `K = (E A) / L mat(1, -1; -1, 1)` |
+
+Syntax in brief: `_` and `^` for sub/superscripts (`f'_c`, `A_(s,min)`),
+`frac(a, b)` or `a / b`, `sqrt(x)`, Greek by name (`phi`, `rho`, `Delta`),
+`<=`/`>=`, `sum_(i=1)^n`, `mat(a, b; c, d)` (`;` ends a row),
+`"text"` for words. Sources are math only: no `#` code, no `$`, no
+comments, no `std`; a dollar sign is `\$`. A source that does not compile
+is refused (`INVALID_ARGUMENT`, with Typst's message); without the `[math]`
+extra every math op is refused `UNAVAILABLE` and existing math draws as its
+source text.
 
 Moving a frame or group touches its members, so a batch that edits a member
 read before the move comes back `STALE`, and moving another actor's members

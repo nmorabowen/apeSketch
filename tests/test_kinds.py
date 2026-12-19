@@ -34,6 +34,7 @@ from apeSketch.kinds import (
 from apeSketch.kinds import _base as kinds_base
 from apeSketch.kinds._base import envelope_dict, parse_envelope
 from apeSketch.kinds._render import SvgOut
+from apeSketch.kinds.equation import EquationObject
 from apeSketch.kinds.frame import FrameObject
 from apeSketch.ops._base import REGISTRY, Footprint
 from apeSketch.schema import DOCUMENT_SCHEMA, load_schema
@@ -117,6 +118,17 @@ SAMPLES: dict[str, PageObject] = {
         align="left",
         valign="top",
         auto_grow=False,
+        author="agent:test#1",
+    ),
+    "equation": EquationObject(
+        equation_id="eq-1",
+        source="M_u <= phi M_n",
+        x=520.0,
+        y=60.0,
+        width=140.0,
+        height=26.0,
+        font_size=28.0,
+        color="#1a4f8a",
         author="agent:test#1",
     ),
 }

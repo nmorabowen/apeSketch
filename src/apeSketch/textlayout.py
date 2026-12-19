@@ -14,6 +14,14 @@ by ``tests/fixtures/wrap_cases.json`` (``tests/test_textlayout.py`` here,
   box's font size (an empty line takes the box's).
 - Content height = ``max(40, 8 + sum(line heights) + 2 per block)``, the height
   ``board.js`` grows a box to after an edit (``MIN_TEXT_SIZE``).
+- An inline-math run (``TextRun.math``) is one part that never breaks, as wide
+  as its render (``mathrender``). Its baseline sits where a text run of its
+  font size has its own (``BASELINE_RATIO`` below the part's top). A line holding
+  math rises by ``rise`` (how far the tallest math reaches above its text top)
+  and is ``rise + max(1.25 x largest font size, deepest math bottom below the
+  text top)`` tall; every part of the line is drawn ``rise`` lower. Math that
+  does not render (no ``[math]`` extra, a source Typst refuses) is one part of
+  its source text, measured and drawn as text.
 
 Widths are the fonts' advances (``hmtx`` / units per em x font size), no
 kerning (the board sets ``fontKerning = "none"``), with standard ligatures
@@ -272,6 +280,11 @@ class PlacedRun:
     bold: bool
     italic: bool
     color: str
+    math: bool = False
+    """Inline math drawn from its render: ``text`` is the source."""
+    math_height: float = 0.0
+    math_baseline: float = 0.0
+    """The render's height and baseline (from its top), for ``math`` parts."""
 
 
 @dataclass(frozen=True, slots=True)
@@ -284,6 +297,8 @@ class LineLayout:
     """``width`` without trailing whitespace: how far the line's glyphs reach."""
     runs: tuple[PlacedRun, ...] = ()
     """The parts the line is drawn from, in order (not part of ``to_dict``)."""
+    rise: float = 0.0
+    """How much lower than the line's top its parts are drawn: room for tall inline math."""
 
     def to_dict(self) -> dict[str, object]:
         return {"text": self.text, "width": self.width, "height": self.height}
@@ -366,6 +381,19 @@ class _Style:
     color: str = DEFAULT_COLOR
 
 
+def _math_metrics(source: str, font_size: float, color: str) -> tuple[float, float, float] | None:
+    """``(width, height, baseline)`` of inline math, or ``None`` to lay it out as text.
+
+    The renderer's numbers (``mathrender.metrics``); ``None`` without the
+    ``[math]`` extra or for a source that does not render. The board asks the
+    host for the same numbers (``POST /api/math/render``), so both wrap alike.
+    """
+    from apeSketch import mathrender
+
+    out = mathrender.metrics(source, font_size, color=color)
+    return None if out is None else (out.width, out.height, out.baseline)
+
+
 def _run_style(run: TextRun, base: _Style) -> _Style:
     return _Style(
         font_size=run.font_size if run.font_size is not None else base.font_size,
@@ -384,23 +412,57 @@ def _wrap_block(
     line_width = 0.0
     ink_width = 0.0
     line_height = base.font_size
+    rise = 0.0  # tallest math above its text top
+    below = 0.0  # deepest math bottom below the text top
 
     def push_line() -> None:
-        nonlocal parts, placed, line_width, ink_width, line_height
+        nonlocal parts, placed, line_width, ink_width, line_height, rise, below
         lines.append(
             LineLayout(
                 "".join(parts),
                 line_width,
-                line_height * LINE_HEIGHT,
+                rise + max(line_height * LINE_HEIGHT, below),
                 ink_width,
                 tuple(placed),
+                rise,
             )
         )
         parts, placed, line_width, ink_width, line_height = [], [], 0.0, 0.0, base.font_size
+        rise, below = 0.0, 0.0
 
     runs = block.runs if block.runs else [TextRun(text="")]
     for raw in runs:
         style = _run_style(raw, base)
+        if raw.math:
+            # One unbreakable part: the render, or (no render) the source as text.
+            part = raw.text
+            if not part:
+                continue
+            found = _math_metrics(part, style.font_size, style.color)
+            if found is None:
+                w, lacking = _measure(part, style.font_size, False, False)
+                for ch in lacking:
+                    missing.setdefault(ch, None)
+                run = PlacedRun(part, line_width, w, style.font_size, False, False, style.color)
+            else:
+                w, height, base_y = found
+                run = PlacedRun(
+                    part, line_width, w, style.font_size, False, False, style.color,
+                    True, height, base_y,
+                )  # fmt: skip
+            if parts and line_width + w > max_width:
+                push_line()
+                run = replace(run, x=0.0)
+            if found is not None:
+                text_base = BASELINE_RATIO * style.font_size
+                rise = max(rise, found[2] - text_base)
+                below = max(below, text_base + (found[1] - found[2]))
+            parts.append(part)
+            placed.append(run)
+            line_width += w
+            ink_width = line_width
+            line_height = max(line_height, style.font_size)
+            continue
         for part in _SPLIT_RE.split(raw.text):
             if not part:
                 continue
@@ -486,6 +548,8 @@ class DrawnLine:
     """The line's parts, ``x`` absolute in page space."""
     marker: PlacedRun | None = None
     """The list marker of a block's first line, ``x`` absolute."""
+    rise: float = 0.0
+    """Parts (and the marker) are drawn this much below ``top`` (``LineLayout.rise``)."""
 
 
 def draw_lines(text: TextObject) -> list[DrawnLine]:
@@ -558,7 +622,9 @@ def _place_lines(
                 x += MARKER_PX
                 marker_text = ""
             runs = tuple(replace(run, x=x + run.x) for run in line.runs)
-            out.append(DrawnLine(top=y, height=line.height, runs=runs, marker=marker))
+            out.append(
+                DrawnLine(top=y, height=line.height, runs=runs, marker=marker, rise=line.rise)
+            )
             y += line.height
         y += BLOCK_GAP
     return out

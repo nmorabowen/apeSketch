@@ -10,10 +10,12 @@ from typing import Any
 
 import pytest
 
+from apeSketch import mathrender
 from apeSketch import session as session_mod
 from apeSketch.document import BatchResult, Document
 from apeSketch.errors import BatchError, DocumentError, IdempotencyConflict, StaleError
 from apeSketch.history import History, make_revision
+from apeSketch.kinds.equation import EquationObject
 from apeSketch.kinds.frame import FrameObject
 from apeSketch.ops import (
     AddImage,
@@ -64,7 +66,21 @@ def _board() -> Document:
         ShapeObject(shape_id="sh-a", x=10, y=120, width=120, height=50, content="gamma",
                     author="human")
     )
+    # And an equation (spec 11), the same way.
+    doc.page().add(
+        EquationObject(equation_id="eq-a", source="x^2", x=400, y=300, width=40, height=30,
+                       author="human")
+    )
     return doc
+
+
+MATH_OPS = frozenset({"add_equation", "set_equation_source"})
+"""Ops that render with Typst: their cases skip without the [math] extra."""
+
+
+def _needs_math(op: dict[str, Any]) -> None:
+    if op["op"] in MATH_OPS and not mathrender.available():
+        pytest.skip("the [math] extra (typst) is not installed")
 
 
 # One valid op of every registered kind against ``_board()``.
@@ -113,6 +129,8 @@ EVERY_OP: list[dict[str, Any]] = [
     {"op": "set_shape_text", "shape_id": "sh-a", "content": "changed"},
     {"op": "transform_shape", "shape_id": "sh-a", "x": 3, "y": 4, "width": 90, "height": 40},
     {"op": "erase_shape", "shape_id": "sh-a"},
+    {"op": "add_equation", "equation_id": "n-eq", "source": "M_u <= phi M_n", "x": 5, "y": 6},
+    {"op": "set_equation_source", "equation_id": "eq-a", "source": "x^3", "font_size": 30},
 ]
 
 
@@ -153,6 +171,7 @@ def test_every_op_declares_what_it_touches() -> None:
         "add_frame": "frame_id",
         "group": "group_id",
         "add_shape": "shape_id",
+        "add_equation": "equation_id",
     }
     assert {kind for kind, fp in by_kind.items() if fp.pen} == {
         "begin_stroke",
@@ -210,6 +229,7 @@ def test_actor_tags() -> None:
 
 @pytest.mark.parametrize("op", EVERY_OP, ids=lambda op: op["op"])
 def test_a_batch_of_one_op_does_what_apply_does(op: dict[str, Any]) -> None:
+    _needs_math(op)
     single = _board()
     single.apply_dict(copy.deepcopy(op))
     batched = _board()
@@ -222,6 +242,7 @@ def test_a_batch_of_one_op_does_what_apply_does(op: dict[str, Any]) -> None:
 
 @pytest.mark.parametrize("op", EVERY_OP, ids=lambda op: op["op"])
 def test_any_op_followed_by_a_failing_op_changes_nothing(op: dict[str, Any]) -> None:
+    _needs_math(op)
     doc = _board()
     before = _state(doc)
     with pytest.raises(BatchError) as err:
@@ -381,7 +402,9 @@ def test_page_copy_is_independent_for_every_kind() -> None:
     twin.restack(list(reversed(twin.z_order)))
     twin.background = "#000000"
     assert json.dumps(page.to_dict()) == before
-    assert {obj.kind for obj in page.objects()} == {"stroke", "image", "text", "shape", "frame"}
+    assert {obj.kind for obj in page.objects()} == {
+        "stroke", "image", "text", "shape", "frame", "equation"
+    }
 
 
 # ---------------------------------------------------------------- stale and rebase
@@ -769,10 +792,10 @@ def test_an_agent_clearing_the_page_must_name_everything_it_did_not_make() -> No
     doc = _board()
     with pytest.raises(BatchError) as err:
         doc.apply_batch([{"op": "clear_page"}], author=A)
-    assert err.value.foreign == ("t-a", "i-a", "s-a", "s-open", "sh-a")
+    assert err.value.foreign == ("t-a", "i-a", "s-a", "s-open", "sh-a", "eq-a")
     doc.apply_batch(
         [{"op": "clear_page"}], author=A,
-        allow_foreign=["t-a", "i-a", "s-a", "s-open", "sh-a", "x"],
+        allow_foreign=["t-a", "i-a", "s-a", "s-open", "sh-a", "eq-a", "x"],
     )
     assert doc.page().z_order == []
 

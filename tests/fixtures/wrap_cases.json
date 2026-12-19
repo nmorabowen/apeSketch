@@ -1635,6 +1635,310 @@
         "italic": false,
         "width": 520
       }
+    },
+    {
+      "expected": {
+        "blocks": [
+          {
+            "lines": [
+              {
+                "height": 27.5,
+                "text": "Se verifica M_u <= phi M_n en la ",
+                "width": 250.5415001464844
+              },
+              {
+                "height": 27.5,
+                "text": "seccion critica del muro.",
+                "width": 196.5258331298828
+              }
+            ],
+            "max_width": 292
+          }
+        ],
+        "content_height": 65,
+        "text_height": 65
+      },
+      "id": "w31",
+      "math": [
+        {
+          "baseline": 15.026,
+          "color": "#111111",
+          "font_size": 22,
+          "height": 20.614,
+          "source": "M_u <= phi M_n",
+          "width": 110.1376
+        }
+      ],
+      "name": "math mid sentence",
+      "text": {
+        "blocks": [
+          {
+            "indent": 0,
+            "kind": "p",
+            "runs": [
+              {
+                "text": "Se verifica "
+              },
+              {
+                "math": true,
+                "text": "M_u <= phi M_n"
+              },
+              {
+                "text": " en la seccion critica del muro."
+              }
+            ]
+          }
+        ],
+        "bold": false,
+        "font_size": 22,
+        "italic": false,
+        "width": 300
+      }
+    },
+    {
+      "expected": {
+        "blocks": [
+          {
+            "lines": [
+              {
+                "height": 27.07451670378619,
+                "text": "Carga w = frac(P, L) por metro lineal de ",
+                "width": 252.1989797607422
+              },
+              {
+                "height": 25,
+                "text": "viga, repartida en el vano.",
+                "width": 190.5598907470703
+              }
+            ],
+            "max_width": 252
+          }
+        ],
+        "content_height": 62.07451670378619,
+        "text_height": 62.07451670378619
+      },
+      "id": "w32",
+      "math": [
+        {
+          "baseline": 17.442,
+          "color": "#111111",
+          "font_size": 20,
+          "height": 24.342,
+          "source": "w = frac(P, L)",
+          "width": 57.1191
+        }
+      ],
+      "name": "math fraction raises line",
+      "text": {
+        "blocks": [
+          {
+            "indent": 0,
+            "kind": "p",
+            "runs": [
+              {
+                "text": "Carga "
+              },
+              {
+                "math": true,
+                "text": "w = frac(P, L)"
+              },
+              {
+                "text": " por metro lineal de viga, repartida en el vano."
+              }
+            ]
+          }
+        ],
+        "bold": false,
+        "font_size": 20,
+        "italic": false,
+        "width": 260
+      }
+    },
+    {
+      "expected": {
+        "blocks": [
+          {
+            "lines": [
+              {
+                "height": 30,
+                "text": "a b ",
+                "width": 32.832000732421875
+              },
+              {
+                "height": 43.00800000000001,
+                "text": "K = mat(k, -k; -k, k) ",
+                "width": 146.6773001220703
+              },
+              {
+                "height": 30,
+                "text": "c",
+                "width": 9.839996337890625
+              }
+            ],
+            "max_width": 112
+          }
+        ],
+        "content_height": 113.00800000000001,
+        "text_height": 113.00800000000001
+      },
+      "id": "w33",
+      "math": [
+        {
+          "baseline": 27.504,
+          "color": "#111111",
+          "font_size": 24,
+          "height": 43.008,
+          "source": "K = mat(k, -k; -k, k)",
+          "width": 141.2053
+        }
+      ],
+      "name": "math wider than room breaks whole",
+      "text": {
+        "blocks": [
+          {
+            "indent": 0,
+            "kind": "p",
+            "runs": [
+              {
+                "text": "a b "
+              },
+              {
+                "math": true,
+                "text": "K = mat(k, -k; -k, k)"
+              },
+              {
+                "text": " c"
+              }
+            ]
+          }
+        ],
+        "bold": false,
+        "font_size": 24,
+        "italic": false,
+        "width": 120
+      }
+    },
+    {
+      "expected": {
+        "blocks": [
+          {
+            "lines": [
+              {
+                "height": 42.12377505567929,
+                "text": "Resistencia sqrt(f_c^prime) y ",
+                "width": 160.19085803222657
+              },
+              {
+                "height": 22.5,
+                "text": "cortante phi V_n >= V_u",
+                "width": 134.9145080810547
+              }
+            ],
+            "max_width": 196
+          }
+        ],
+        "content_height": 74.62377505567929,
+        "text_height": 74.62377505567929
+      },
+      "id": "w34",
+      "math": [
+        {
+          "baseline": 27.675,
+          "color": "#1a4f8a",
+          "font_size": 30,
+          "height": 37.44,
+          "source": "sqrt(f_c^prime)",
+          "width": 57.627
+        },
+        {
+          "baseline": 12.294,
+          "color": "#111111",
+          "font_size": 18,
+          "height": 16.866,
+          "source": "phi V_n >= V_u",
+          "width": 72.5806
+        }
+      ],
+      "name": "math styled run in list",
+      "text": {
+        "blocks": [
+          {
+            "indent": 1,
+            "kind": "ul",
+            "runs": [
+              {
+                "text": "Resistencia "
+              },
+              {
+                "color": "#1a4f8a",
+                "font_size": 30,
+                "math": true,
+                "text": "sqrt(f_c^prime)"
+              },
+              {
+                "text": " y cortante "
+              },
+              {
+                "math": true,
+                "text": "phi V_n >= V_u"
+              }
+            ]
+          }
+        ],
+        "bold": true,
+        "font_size": 18,
+        "italic": false,
+        "width": 240
+      }
+    },
+    {
+      "expected": {
+        "blocks": [
+          {
+            "lines": [
+              {
+                "height": 25,
+                "text": "sin render ",
+                "width": 78.39994812011719
+              },
+              {
+                "height": 25,
+                "text": "x_(i+1) = x_i - f(x_i) fin",
+                "width": 166.8198699951172
+              }
+            ],
+            "max_width": 192
+          }
+        ],
+        "content_height": 60,
+        "text_height": 60
+      },
+      "id": "w35",
+      "name": "math without render is source text",
+      "text": {
+        "blocks": [
+          {
+            "indent": 0,
+            "kind": "p",
+            "runs": [
+              {
+                "text": "sin render "
+              },
+              {
+                "math": true,
+                "text": "x_(i+1) = x_i - f(x_i)"
+              },
+              {
+                "text": " fin"
+              }
+            ]
+          }
+        ],
+        "bold": false,
+        "font_size": 20,
+        "italic": false,
+        "width": 200
+      }
     }
   ],
   "generator": "tests/fixtures/wrap_harness.html over static/textwrap.js (font stack \"Archivo Narrow\", \"DejaVu Sans\" per-glyph fallback, fontKerning none); content_height floor MIN_TEXT_SIZE = 40 as board.js",

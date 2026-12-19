@@ -17,7 +17,9 @@ import {
   LINE_HEIGHT,
   MARKER_PX,
   blockMaxWidth,
+  drawLineRuns,
   ensureTextBlocks,
+  mathGeneration,
   measureContext,
   prepareTextContext,
   textFontCss,
@@ -150,6 +152,7 @@ export function layoutShape(shape, ctx = measureContext()) {
       width: line.width,
       ink: inkWidth(ctx, line),
       height: line.height,
+      rise: line.rise || 0,
     }));
     for (const line of lines) textHeight += line.height;
     textHeight += BLOCK_GAP;
@@ -207,7 +210,7 @@ export function placeShapeLines(shape, layout) {
         x += MARKER_PX;
         marker = "";
       }
-      out.push({ top: y, x, runs: line.runs, marker: markerAt, height: line.height });
+      out.push({ top: y, x, runs: line.runs, marker: markerAt, height: line.height, rise: line.rise });
       y += line.height;
     }
     y += BLOCK_GAP;
@@ -228,6 +231,7 @@ function cachedLayout(shape) {
     shape.bold,
     shape.italic,
     shape.text_color,
+    mathGeneration(),
   ].join("|");
   const hit = layoutCache.get(shape);
   if (hit && hit.key === key && hit.blocks === shape.blocks && hit.content === shape.content) {
@@ -294,14 +298,9 @@ function drawShape(ctx, s, b) {
       if (line.marker) {
         ctx.font = textFontCss(line.marker.size, false, false);
         ctx.fillStyle = s.text_color || "#111111";
-        ctx.fillText(line.marker.text, line.marker.x, line.top);
+        ctx.fillText(line.marker.text, line.marker.x, line.top + (line.rise || 0));
       }
-      for (const run of line.runs) {
-        ctx.font = textFontCss(run.font_size, run.bold, run.italic);
-        ctx.fillStyle = run.color;
-        ctx.fillText(run.text, x, line.top);
-        x += ctx.measureText(run.text).width;
-      }
+      drawLineRuns(ctx, line.runs, x, line.top, line.rise, b.mathImage);
     }
   }
   ctx.restore();

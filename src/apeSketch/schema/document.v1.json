@@ -49,7 +49,8 @@
         "images": { "type": "object", "additionalProperties": { "$ref": "#/$defs/image" } },
         "texts": { "type": "object", "additionalProperties": { "$ref": "#/$defs/text" } },
         "shapes": { "type": "object", "additionalProperties": { "$ref": "#/$defs/shape" } },
-        "frames": { "type": "object", "additionalProperties": { "$ref": "#/$defs/frame" } }
+        "frames": { "type": "object", "additionalProperties": { "$ref": "#/$defs/frame" } },
+        "equations": { "type": "object", "additionalProperties": { "$ref": "#/$defs/equation" } }
       },
       "required": ["page_id", "width", "height", "background", "z_order", "strokes", "images", "texts"],
       "additionalProperties": false
@@ -60,7 +61,7 @@
       "type": "object",
       "properties": {
         "id": { "$ref": "#/$defs/object_id" },
-        "kind": { "enum": ["stroke", "image", "text", "shape", "frame"] },
+        "kind": { "enum": ["stroke", "image", "text", "shape", "frame", "equation"] },
         "author": { "type": "string" },
         "layer": { "type": "string" },
         "locked": { "type": "boolean" },
@@ -125,7 +126,11 @@
         "font_size": { "$ref": "#/$defs/positive" },
         "bold": { "type": "boolean" },
         "italic": { "type": "boolean" },
-        "color": { "$ref": "#/$defs/color" }
+        "color": { "$ref": "#/$defs/color" },
+        "math": {
+          "description": "Inline math: text is a Typst math source (spec 11), laid out as one part the size of its render; drawn as its source text where it does not render.",
+          "const": true
+        }
       },
       "required": ["text"],
       "additionalProperties": false
@@ -241,6 +246,23 @@
         }
       },
       "required": ["frame_id", "x", "y", "width", "height", "title", "collapsed", "children"],
+      "unevaluatedProperties": false
+    },
+    "equation": {
+      "description": "A display equation: Typst math source (without the dollars), rendered by the host (spec 11). The box starts as the render's size at font_size; the picture is drawn stretched to it. Where it does not render (no [math] extra, a source Typst refuses), its source is drawn as text from the box's top left.",
+      "allOf": [{ "$ref": "#/$defs/envelope" }],
+      "properties": {
+        "kind": { "const": "equation" },
+        "equation_id": { "$ref": "#/$defs/object_id" },
+        "source": { "type": "string" },
+        "x": { "type": "number" },
+        "y": { "type": "number" },
+        "width": { "$ref": "#/$defs/positive" },
+        "height": { "$ref": "#/$defs/positive" },
+        "font_size": { "$ref": "#/$defs/positive" },
+        "color": { "$ref": "#/$defs/color" }
+      },
+      "required": ["equation_id", "source", "x", "y", "width", "height", "font_size", "color"],
       "unevaluatedProperties": false
     }
   }
