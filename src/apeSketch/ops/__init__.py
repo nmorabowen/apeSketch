@@ -10,6 +10,7 @@ from __future__ import annotations
 
 from typing import Any
 
+from apeSketch import limits
 from apeSketch.errors import DocumentError
 from apeSketch.ops._base import REGISTRY
 from apeSketch.ops.connector import (
@@ -197,5 +198,8 @@ def op_from_dict(data: dict[str, Any]) -> Op:
     cls = REGISTRY.get(kind)
     if cls is None:
         raise DocumentError(f"unknown op {kind!r}")
+    # Every op from a client passes here: its numbers are finite and bounded
+    # before any class reads them (and ``float()`` of a huge integer raises).
+    limits.check_wire_numbers(data)
     op: Op = cls.from_payload(data, page_id)
     return op

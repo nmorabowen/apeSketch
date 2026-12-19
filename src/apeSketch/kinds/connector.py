@@ -37,11 +37,11 @@ The pure geometry here needs no fonts; the label's layout imports
 
 from __future__ import annotations
 
-import math
 from collections.abc import Mapping
 from dataclasses import dataclass, field, replace
 from typing import Any, ClassVar, cast
 
+from apeSketch import limits
 from apeSketch.kinds._base import (
     BBox,
     KindSpec,
@@ -108,12 +108,9 @@ class ConnectorEnd:
 
 
 def _finite(name: str, value: object) -> float:
-    if isinstance(value, bool) or not isinstance(value, (int, float)):
-        raise ValueError(f"{name} must be a number")
-    number = float(value)
-    if not math.isfinite(number):
-        raise ValueError(f"{name} must be finite")
-    return number
+    """A number inside the bound of its field (``apeSketch.limits``): ``DocumentError`` is a
+    ``ValueError``, so callers that wrap a ``ValueError`` keep working."""
+    return limits.finite(name, value, limits.limit_for(name.rsplit(".", 1)[-1]))
 
 
 def parse_end(raw: object, what: str = "end") -> ConnectorEnd:

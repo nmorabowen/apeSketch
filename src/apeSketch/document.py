@@ -29,7 +29,7 @@ from dataclasses import dataclass, replace
 from pathlib import Path
 from typing import Any, cast
 
-from apeSketch import mathrender, structure
+from apeSketch import limits, mathrender, structure
 from apeSketch.errors import BatchError, DocumentError, StaleError
 from apeSketch.history import Changes, History, Revision, make_revision
 from apeSketch.ops import (
@@ -877,7 +877,8 @@ class Document:
             fields = _str_keyed(item)
             if fields is None:
                 raise DocumentError("ops entries must be objects")
-            ops_items.append(fields)
+            # A file from before the numeric bounds (apeSketch.limits) still opens.
+            ops_items.append(limits.repair_numbers(fields))
         pages_raw: object = data.get("pages")
 
         if ops_items and not (is_v1 and pages_raw is not None):
@@ -899,11 +900,13 @@ class Document:
             fields = _str_keyed(page_data)
             if not isinstance(pid, str) or fields is None:
                 raise DocumentError("invalid page entry")
+            # A number out of range (apeSketch.limits) is pulled to its bound: an old board opens.
+            fields = limits.repair_numbers(fields)
             try:
                 page = Page.from_dict(fields) if is_v1 else Page.from_v0_dict(fields)
             except DocumentError:
                 raise
-            except ValueError as exc:
+            except (ValueError, OverflowError) as exc:
                 raise DocumentError(f"page {pid!r}: {exc}") from exc
             if page.page_id != pid:
                 raise DocumentError(f"page keyed {pid!r} has page_id {page.page_id!r}")

@@ -5,6 +5,7 @@ from __future__ import annotations
 from dataclasses import dataclass
 from typing import Any, ClassVar
 
+from apeSketch import limits
 from apeSketch.errors import DocumentError
 from apeSketch.kinds._render import DASHES, HEADS
 from apeSketch.ops._base import Footprint, points_from_raw, register, require_id, require_str
@@ -281,6 +282,8 @@ class MoveStrokes:
             raise DocumentError("move_strokes needs at least one stroke_id")
         ids = tuple(require_id("stroke_id", sid) for sid in self.stroke_ids)
         object.__setattr__(self, "stroke_ids", ids)
+        limits.field("dx", self.dx)
+        limits.field("dy", self.dy)
 
     def to_dict(self) -> dict[str, Any]:
         return {
@@ -299,8 +302,8 @@ class MoveStrokes:
             raise DocumentError("dx/dy must be numbers")
         return cls(
             stroke_ids=_stroke_ids_from_payload(data),
-            dx=float(dx),
-            dy=float(dy),
+            dx=limits.field("dx", dx),
+            dy=limits.field("dy", dy),
             page_id=page_id,
         )
 
@@ -342,7 +345,7 @@ class SetStrokeStyle:
                 if value == "":
                     raise DocumentError(f"{name} must be non-empty")
                 object.__setattr__(self, name, value)
-        if self.width is not None and self.width <= 0:
+        if self.width is not None and limits.field("width", self.width) <= 0:
             raise DocumentError("width must be positive")
         if self.dash is not None and self.dash not in DASHES:
             raise DocumentError(f"dash must be one of {', '.join(DASHES)}")
@@ -388,7 +391,7 @@ class SetStrokeStyle:
         return cls(
             stroke_ids=_stroke_ids_from_payload(data),
             color=color,
-            width=float(width) if width is not None else None,
+            width=limits.field("width", width) if width is not None else None,
             dash=texts["dash"],
             head_start=texts["head_start"],
             head_end=texts["head_end"],

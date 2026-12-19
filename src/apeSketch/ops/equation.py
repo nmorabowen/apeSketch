@@ -15,11 +15,10 @@ Moving, erasing, locking, grouping and framing are the generic ops
 
 from __future__ import annotations
 
-import math
 from dataclasses import dataclass
 from typing import Any, ClassVar
 
-from apeSketch import mathrender
+from apeSketch import limits, mathrender
 from apeSketch.errors import DocumentError
 from apeSketch.kinds import equation as equation_kind
 from apeSketch.kinds.equation import EquationObject
@@ -29,11 +28,7 @@ from apeSketch.types import Page
 
 
 def _finite(name: str, value: object) -> float:
-    if isinstance(value, bool) or not isinstance(value, (int, float)):
-        raise DocumentError(f"{name} must be a number")
-    if not math.isfinite(float(value)):
-        raise DocumentError(f"{name} must be finite")
-    return float(value)
+    return limits.field(name, value)
 
 
 def _number(data: dict[str, Any], key: str, default: float | None = None) -> float | None:

@@ -5,6 +5,7 @@ from __future__ import annotations
 from dataclasses import dataclass
 from typing import TYPE_CHECKING, Any, ClassVar
 
+from apeSketch import limits
 from apeSketch.assets import is_asset_id
 from apeSketch.errors import DocumentError
 from apeSketch.ops._base import Footprint, register, require_id, require_str
@@ -34,6 +35,8 @@ class AddImage:
         object.__setattr__(self, "asset_id", require_asset_id(self.asset_id))
         object.__setattr__(self, "page_id", require_id("page_id", self.page_id))
         object.__setattr__(self, "layer", self.layer.strip() or "images")
+        for name in ("x", "y", "width", "height"):
+            limits.field(name, getattr(self, name))
         if self.width <= 0 or self.height <= 0:
             raise DocumentError("image width/height must be positive")
 
@@ -72,10 +75,10 @@ class AddImage:
         return cls(
             image_id=image_id,
             asset_id=asset_id,
-            x=float(x),
-            y=float(y),
-            width=float(width),
-            height=float(height),
+            x=limits.field("x", x),
+            y=limits.field("y", y),
+            width=limits.field("width", width),
+            height=limits.field("height", height),
             author=author,
             layer=layer,
             page_id=page_id,
@@ -119,6 +122,8 @@ class TransformImage:
     def __post_init__(self) -> None:
         object.__setattr__(self, "image_id", require_id("image_id", self.image_id))
         object.__setattr__(self, "page_id", require_id("page_id", self.page_id))
+        for name in ("x", "y", "width", "height"):
+            limits.field(name, getattr(self, name))
         if self.width <= 0 or self.height <= 0:
             raise DocumentError("image width/height must be positive")
 
@@ -149,10 +154,10 @@ class TransformImage:
             raise DocumentError("transform_image needs numeric x/y/width/height")
         return cls(
             image_id=image_id,
-            x=float(x),
-            y=float(y),
-            width=float(width),
-            height=float(height),
+            x=limits.field("x", x),
+            y=limits.field("y", y),
+            width=limits.field("width", width),
+            height=limits.field("height", height),
             page_id=page_id,
         )
 
