@@ -40,6 +40,16 @@ from apeSketch.ops.stroke import (
     SetStrokeStyle,
 )
 from apeSketch.ops.structure import Erase, Group, Move, Reorder, SetLock, Ungroup
+from apeSketch.ops.table import (
+    AddTable,
+    DeleteColumn,
+    DeleteRow,
+    InsertColumn,
+    InsertRow,
+    SetCell,
+    SetColumn,
+    SetTableStyle,
+)
 from apeSketch.ops.text import (
     AddText,
     EraseText,
@@ -100,6 +110,14 @@ Op = (
     | SetConnectorEnds
     | SetConnectorStyle
     | EraseConnector
+    | AddTable
+    | SetCell
+    | InsertRow
+    | DeleteRow
+    | InsertColumn
+    | DeleteColumn
+    | SetColumn
+    | SetTableStyle
 )
 
 __all__ = [
@@ -149,6 +167,14 @@ __all__ = [
     "TransformShape",
     "TransformText",
     "Ungroup",
+    "AddTable",
+    "DeleteColumn",
+    "DeleteRow",
+    "InsertColumn",
+    "InsertRow",
+    "SetCell",
+    "SetColumn",
+    "SetTableStyle",
     "op_from_dict",
     "op_to_dict",
 ]

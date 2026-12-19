@@ -1,0 +1,2876 @@
+{
+ "about": "Table layout cases shared by tablelayout.py and static/kinds/table.js (tests/test_tables.py; regenerate with APESKETCH_WRITE_TABLE_FIXTURE=1).",
+ "math": {
+  "inline|16|#111111|x^2": {
+   "asset_id": "m-small",
+   "width": 21.5,
+   "height": 14.0,
+   "baseline": 12.25
+  },
+  "inline|16|#111111|sum_(i=1)^n i": {
+   "asset_id": "m-tall",
+   "width": 58.25,
+   "height": 46.0,
+   "baseline": 27.5
+  },
+  "inline|22|#1a4f8a|M_u": {
+   "asset_id": "m-colour",
+   "width": 30.0,
+   "height": 24.0,
+   "baseline": 18.0
+  }
+ },
+ "widths": {
+  "0|0|16| ": 3.648,
+  "0|0|16|  ": 7.296,
+  "0|0|16|   ": 10.944,
+  "0|0|16|4": 7.296,
+  "0|0|16|8": 7.296,
+  "0|0|16|A": 8.752,
+  "0|0|16|Nut": 20.416,
+  "0|0|16|a": 7.296,
+  "0|0|16|a + b": 29.552,
+  "0|0|16|and": 21.888,
+  "0|0|16|b": 7.296,
+  "0|0|16|column": 42.288,
+  "0|0|16|description": 64.912,
+  "0|0|16|end": 21.888,
+  "0|0|16|in": 10.944,
+  "0|0|16|line": 21.152,
+  "0|0|16|lines": 27.712,
+  "0|0|16|long": 24.8,
+  "0|0|16|mid": 21.872,
+  "0|0|16|narrow": 40.096,
+  "0|0|16|not": 18.24,
+  "0|0|16|one": 21.888,
+  "0|0|16|over": 25.52,
+  "0|0|16|rendered:": 56.16,
+  "0|0|16|several": 42.288,
+  "0|0|16|sum_(i=1)^n i": 80.176,
+  "0|0|16|that": 21.888,
+  "0|0|16|wraps": 34.992,
+  "0|0|16|x": 6.56,
+  "0|0|16|x^2": 20.016,
+  "0|0|22.5| ": 5.13,
+  "0|0|22.5|A": 12.3075,
+  "0|0|22.5|a": 10.26,
+  "0|0|22.5|column": 59.4675,
+  "0|0|22.5|description": 91.2825,
+  "0|0|22.5|here": 36.9225,
+  "0|0|22.5|in": 15.39,
+  "0|0|22.5|lines": 38.97,
+  "0|0|22.5|long": 34.875,
+  "0|0|22.5|narrow": 56.385,
+  "0|0|22.5|no": 20.52,
+  "0|0|22.5|over": 35.8875,
+  "0|0|22.5|padding": 66.69,
+  "0|0|22.5|several": 59.4675,
+  "0|0|22.5|that": 30.78,
+  "0|0|22.5|wraps": 49.2075,
+  "0|0|22.5|z": 9.225,
+  "0|0|22|M_u": 35.09,
+  "0|0|30|big": 34.2,
+  "0|1|12| ": 2.736,
+  "0|1|12|i": 2.736,
+  "0|1|12|supercalifragilistic": 86.964,
+  "0|1|12|two": 16.944,
+  "0|1|12|unbreakable": 57.972,
+  "0|1|12|words": 28.98,
+  "0|1|16| ": 3.648,
+  "0|1|16|Item": 26.976,
+  "0|1|16|Qty": 21.872,
+  "0|1|16|after": 28.432,
+  "0|1|16|another": 48.112,
+  "0|1|16|area": 26.992,
+  "0|1|16|bold": 27.696,
+  "0|1|16|deeper": 43.024,
+  "0|1|16|enough": 47.376,
+  "0|1|16|first": 24.784,
+  "0|1|16|is": 10.944,
+  "0|1|16|line": 22.608,
+  "0|1|16|long": 27.696,
+  "0|1|16|nested": 42.288,
+  "0|1|16|of": 12.384,
+  "0|1|16|one": 23.328,
+  "0|1|16|onto": 28.416,
+  "0|1|16|plain": 30.624,
+  "0|1|16|point": 32.064,
+  "0|1|16|square": 43.024,
+  "0|1|16|tall": 18.96,
+  "0|1|16|that": 24.048,
+  "0|1|16|the": 19.68,
+  "0|1|16|three": 32.08,
+  "0|1|16|to": 12.384,
+  "0|1|16|two": 22.592,
+  "0|1|16|wrap": 30.624,
+  "0|1|16|wraps": 37.92,
+  "1|0|16| ": 3.648,
+  "1|0|16|here": 26.256,
+  "1|0|16|slanted": 42.304,
+  "1|0|16|words": 34.992
+ },
+ "cases": [
+  {
+   "name": "plain header and body",
+   "table": {
+    "id": "tb",
+    "kind": "table",
+    "z": 0,
+    "group_id": null,
+    "table_id": "tb",
+    "x": 10.0,
+    "y": 20.0,
+    "columns": [
+     {
+      "id": "c1",
+      "width": 100.0,
+      "align": "left"
+     },
+     {
+      "id": "c2",
+      "width": 80.0,
+      "align": "right"
+     }
+    ],
+    "rows": [
+     {
+      "id": "r1",
+      "cells": {
+       "c1": {
+        "blocks": [
+         {
+          "kind": "p",
+          "indent": 0,
+          "runs": [
+           {
+            "text": "Item"
+           }
+          ]
+         }
+        ]
+       },
+       "c2": {
+        "blocks": [
+         {
+          "kind": "p",
+          "indent": 0,
+          "runs": [
+           {
+            "text": "Qty"
+           }
+          ]
+         }
+        ]
+       }
+      }
+     },
+     {
+      "id": "r2",
+      "cells": {
+       "c1": {
+        "blocks": [
+         {
+          "kind": "p",
+          "indent": 0,
+          "runs": [
+           {
+            "text": "A long description that wraps over several lines in a narrow column"
+           }
+          ]
+         }
+        ]
+       },
+       "c2": {
+        "blocks": [
+         {
+          "kind": "p",
+          "indent": 0,
+          "runs": [
+           {
+            "text": "4"
+           }
+          ]
+         }
+        ]
+       }
+      }
+     },
+     {
+      "id": "r3",
+      "cells": {
+       "c1": {
+        "blocks": [
+         {
+          "kind": "p",
+          "indent": 0,
+          "runs": [
+           {
+            "text": "Nut"
+           }
+          ]
+         }
+        ]
+       },
+       "c2": {
+        "blocks": [
+         {
+          "kind": "p",
+          "indent": 0,
+          "runs": [
+           {
+            "text": "8"
+           }
+          ]
+         }
+        ]
+       }
+      }
+     }
+    ],
+    "header_rows": 1,
+    "border_color": "#111111",
+    "border_width": 1.0,
+    "cell_padding": 4.0,
+    "font_size": 16.0,
+    "text_color": "#111111",
+    "header_fill": "#e3ebe7",
+    "author": "",
+    "layer": "tables",
+    "locked": false
+   },
+   "col_x": [
+    0.0,
+    100.0,
+    180.0
+   ],
+   "row_y": [
+    0.0,
+    38.0,
+    196.0,
+    234.0
+   ],
+   "cells": {
+    "r1/c1": [
+     {
+      "top": 28.0,
+      "height": 20.0,
+      "rise": 0.0,
+      "marker": null,
+      "runs": [
+       {
+        "text": "Item",
+        "x": 18.0,
+        "math": false
+       }
+      ]
+     }
+    ],
+    "r1/c2": [
+     {
+      "top": 28.0,
+      "height": 20.0,
+      "rise": 0.0,
+      "marker": null,
+      "runs": [
+       {
+        "text": "Qty",
+        "x": 160.128,
+        "math": false
+       }
+      ]
+     }
+    ],
+    "r2/c1": [
+     {
+      "top": 66.0,
+      "height": 20.0,
+      "rise": 0.0,
+      "marker": null,
+      "runs": [
+       {
+        "text": "A",
+        "x": 18.0,
+        "math": false
+       },
+       {
+        "text": " ",
+        "x": 26.752000000000002,
+        "math": false
+       },
+       {
+        "text": "long",
+        "x": 30.4,
+        "math": false
+       },
+       {
+        "text": " ",
+        "x": 55.2,
+        "math": false
+       }
+      ]
+     },
+     {
+      "top": 86.0,
+      "height": 20.0,
+      "rise": 0.0,
+      "marker": null,
+      "runs": [
+       {
+        "text": "description",
+        "x": 18.0,
+        "math": false
+       },
+       {
+        "text": " ",
+        "x": 82.912,
+        "math": false
+       }
+      ]
+     },
+     {
+      "top": 106.0,
+      "height": 20.0,
+      "rise": 0.0,
+      "marker": null,
+      "runs": [
+       {
+        "text": "that",
+        "x": 18.0,
+        "math": false
+       },
+       {
+        "text": " ",
+        "x": 39.888000000000005,
+        "math": false
+       },
+       {
+        "text": "wraps",
+        "x": 43.536,
+        "math": false
+       },
+       {
+        "text": " ",
+        "x": 78.52799999999999,
+        "math": false
+       }
+      ]
+     },
+     {
+      "top": 126.0,
+      "height": 20.0,
+      "rise": 0.0,
+      "marker": null,
+      "runs": [
+       {
+        "text": "over",
+        "x": 18.0,
+        "math": false
+       },
+       {
+        "text": " ",
+        "x": 43.519999999999996,
+        "math": false
+       },
+       {
+        "text": "several",
+        "x": 47.168,
+        "math": false
+       },
+       {
+        "text": " ",
+        "x": 89.45599999999999,
+        "math": false
+       }
+      ]
+     },
+     {
+      "top": 146.0,
+      "height": 20.0,
+      "rise": 0.0,
+      "marker": null,
+      "runs": [
+       {
+        "text": "lines",
+        "x": 18.0,
+        "math": false
+       },
+       {
+        "text": " ",
+        "x": 45.712,
+        "math": false
+       },
+       {
+        "text": "in",
+        "x": 49.36,
+        "math": false
+       },
+       {
+        "text": " ",
+        "x": 60.304,
+        "math": false
+       },
+       {
+        "text": "a",
+        "x": 63.952000000000005,
+        "math": false
+       },
+       {
+        "text": " ",
+        "x": 71.248,
+        "math": false
+       }
+      ]
+     },
+     {
+      "top": 166.0,
+      "height": 20.0,
+      "rise": 0.0,
+      "marker": null,
+      "runs": [
+       {
+        "text": "narrow",
+        "x": 18.0,
+        "math": false
+       },
+       {
+        "text": " ",
+        "x": 58.096,
+        "math": false
+       }
+      ]
+     },
+     {
+      "top": 186.0,
+      "height": 20.0,
+      "rise": 0.0,
+      "marker": null,
+      "runs": [
+       {
+        "text": "column",
+        "x": 18.0,
+        "math": false
+       }
+      ]
+     }
+    ],
+    "r2/c2": [
+     {
+      "top": 66.0,
+      "height": 20.0,
+      "rise": 0.0,
+      "marker": null,
+      "runs": [
+       {
+        "text": "4",
+        "x": 174.704,
+        "math": false
+       }
+      ]
+     }
+    ],
+    "r3/c1": [
+     {
+      "top": 224.0,
+      "height": 20.0,
+      "rise": 0.0,
+      "marker": null,
+      "runs": [
+       {
+        "text": "Nut",
+        "x": 18.0,
+        "math": false
+       }
+      ]
+     }
+    ],
+    "r3/c2": [
+     {
+      "top": 224.0,
+      "height": 20.0,
+      "rise": 0.0,
+      "marker": null,
+      "runs": [
+       {
+        "text": "8",
+        "x": 174.704,
+        "math": false
+       }
+      ]
+     }
+    ]
+   }
+  },
+  {
+   "name": "alignments",
+   "table": {
+    "id": "tb",
+    "kind": "table",
+    "z": 0,
+    "group_id": null,
+    "table_id": "tb",
+    "x": -40.0,
+    "y": 300.5,
+    "columns": [
+     {
+      "id": "l",
+      "width": 120.0,
+      "align": "left"
+     },
+     {
+      "id": "m",
+      "width": 120.0,
+      "align": "center"
+     },
+     {
+      "id": "r",
+      "width": 120.0,
+      "align": "right"
+     }
+    ],
+    "rows": [
+     {
+      "id": "r1",
+      "cells": {
+       "l": {
+        "blocks": [
+         {
+          "kind": "p",
+          "indent": 0,
+          "runs": [
+           {
+            "text": "A long description that wraps over several lines in a narrow column"
+           }
+          ]
+         }
+        ]
+       },
+       "m": {
+        "blocks": [
+         {
+          "kind": "p",
+          "indent": 0,
+          "runs": [
+           {
+            "text": "A long description that wraps over several lines in a narrow column"
+           }
+          ]
+         }
+        ]
+       },
+       "r": {
+        "blocks": [
+         {
+          "kind": "p",
+          "indent": 0,
+          "runs": [
+           {
+            "text": "A long description that wraps over several lines in a narrow column"
+           }
+          ]
+         }
+        ]
+       }
+      }
+     },
+     {
+      "id": "r2",
+      "cells": {
+       "l": {
+        "blocks": [
+         {
+          "kind": "p",
+          "indent": 0,
+          "runs": [
+           {
+            "text": "a b  "
+           }
+          ]
+         }
+        ]
+       },
+       "m": {
+        "blocks": [
+         {
+          "kind": "p",
+          "indent": 0,
+          "runs": [
+           {
+            "text": "  mid"
+           }
+          ]
+         }
+        ]
+       },
+       "r": {
+        "blocks": [
+         {
+          "kind": "p",
+          "indent": 0,
+          "runs": [
+           {
+            "text": "end   "
+           }
+          ]
+         }
+        ]
+       }
+      }
+     }
+    ],
+    "header_rows": 0,
+    "border_color": "#111111",
+    "border_width": 1.0,
+    "cell_padding": 4.0,
+    "font_size": 16.0,
+    "text_color": "#111111",
+    "header_fill": "#e3ebe7",
+    "author": "",
+    "layer": "tables",
+    "locked": false
+   },
+   "col_x": [
+    0.0,
+    120.0,
+    240.0,
+    360.0
+   ],
+   "row_y": [
+    0.0,
+    118.0,
+    156.0
+   ],
+   "cells": {
+    "r1/l": [
+     {
+      "top": 308.5,
+      "height": 20.0,
+      "rise": 0.0,
+      "marker": null,
+      "runs": [
+       {
+        "text": "A",
+        "x": -32.0,
+        "math": false
+       },
+       {
+        "text": " ",
+        "x": -23.247999999999998,
+        "math": false
+       },
+       {
+        "text": "long",
+        "x": -19.6,
+        "math": false
+       },
+       {
+        "text": " ",
+        "x": 5.200000000000003,
+        "math": false
+       }
+      ]
+     },
+     {
+      "top": 328.5,
+      "height": 20.0,
+      "rise": 0.0,
+      "marker": null,
+      "runs": [
+       {
+        "text": "description",
+        "x": -32.0,
+        "math": false
+       },
+       {
+        "text": " ",
+        "x": 32.912000000000006,
+        "math": false
+       },
+       {
+        "text": "that",
+        "x": 36.56,
+        "math": false
+       },
+       {
+        "text": " ",
+        "x": 58.44800000000001,
+        "math": false
+       }
+      ]
+     },
+     {
+      "top": 348.5,
+      "height": 20.0,
+      "rise": 0.0,
+      "marker": null,
+      "runs": [
+       {
+        "text": "wraps",
+        "x": -32.0,
+        "math": false
+       },
+       {
+        "text": " ",
+        "x": 2.9919999999999973,
+        "math": false
+       },
+       {
+        "text": "over",
+        "x": 6.640000000000001,
+        "math": false
+       },
+       {
+        "text": " ",
+        "x": 32.16,
+        "math": false
+       }
+      ]
+     },
+     {
+      "top": 368.5,
+      "height": 20.0,
+      "rise": 0.0,
+      "marker": null,
+      "runs": [
+       {
+        "text": "several",
+        "x": -32.0,
+        "math": false
+       },
+       {
+        "text": " ",
+        "x": 10.287999999999997,
+        "math": false
+       },
+       {
+        "text": "lines",
+        "x": 13.936,
+        "math": false
+       },
+       {
+        "text": " ",
+        "x": 41.647999999999996,
+        "math": false
+       },
+       {
+        "text": "in",
+        "x": 45.29599999999999,
+        "math": false
+       },
+       {
+        "text": " ",
+        "x": 56.239999999999995,
+        "math": false
+       },
+       {
+        "text": "a",
+        "x": 59.88799999999999,
+        "math": false
+       },
+       {
+        "text": " ",
+        "x": 67.184,
+        "math": false
+       }
+      ]
+     },
+     {
+      "top": 388.5,
+      "height": 20.0,
+      "rise": 0.0,
+      "marker": null,
+      "runs": [
+       {
+        "text": "narrow",
+        "x": -32.0,
+        "math": false
+       },
+       {
+        "text": " ",
+        "x": 8.095999999999997,
+        "math": false
+       },
+       {
+        "text": "column",
+        "x": 11.744,
+        "math": false
+       }
+      ]
+     }
+    ],
+    "r1/m": [
+     {
+      "top": 308.5,
+      "height": 20.0,
+      "rise": 0.0,
+      "marker": null,
+      "runs": [
+       {
+        "text": "A",
+        "x": 121.4,
+        "math": false
+       },
+       {
+        "text": " ",
+        "x": 130.15200000000002,
+        "math": false
+       },
+       {
+        "text": "long",
+        "x": 133.8,
+        "math": false
+       },
+       {
+        "text": " ",
+        "x": 158.60000000000002,
+        "math": false
+       }
+      ]
+     },
+     {
+      "top": 328.5,
+      "height": 20.0,
+      "rise": 0.0,
+      "marker": null,
+      "runs": [
+       {
+        "text": "description",
+        "x": 94.776,
+        "math": false
+       },
+       {
+        "text": " ",
+        "x": 159.688,
+        "math": false
+       },
+       {
+        "text": "that",
+        "x": 163.336,
+        "math": false
+       },
+       {
+        "text": " ",
+        "x": 185.224,
+        "math": false
+       }
+      ]
+     },
+     {
+      "top": 348.5,
+      "height": 20.0,
+      "rise": 0.0,
+      "marker": null,
+      "runs": [
+       {
+        "text": "wraps",
+        "x": 107.92,
+        "math": false
+       },
+       {
+        "text": " ",
+        "x": 142.912,
+        "math": false
+       },
+       {
+        "text": "over",
+        "x": 146.56,
+        "math": false
+       },
+       {
+        "text": " ",
+        "x": 172.07999999999998,
+        "math": false
+       }
+      ]
+     },
+     {
+      "top": 368.5,
+      "height": 20.0,
+      "rise": 0.0,
+      "marker": null,
+      "runs": [
+       {
+        "text": "several",
+        "x": 90.408,
+        "math": false
+       },
+       {
+        "text": " ",
+        "x": 132.696,
+        "math": false
+       },
+       {
+        "text": "lines",
+        "x": 136.344,
+        "math": false
+       },
+       {
+        "text": " ",
+        "x": 164.05599999999998,
+        "math": false
+       },
+       {
+        "text": "in",
+        "x": 167.704,
+        "math": false
+       },
+       {
+        "text": " ",
+        "x": 178.648,
+        "math": false
+       },
+       {
+        "text": "a",
+        "x": 182.296,
+        "math": false
+       },
+       {
+        "text": " ",
+        "x": 189.59199999999998,
+        "math": false
+       }
+      ]
+     },
+     {
+      "top": 388.5,
+      "height": 20.0,
+      "rise": 0.0,
+      "marker": null,
+      "runs": [
+       {
+        "text": "narrow",
+        "x": 96.98400000000001,
+        "math": false
+       },
+       {
+        "text": " ",
+        "x": 137.08,
+        "math": false
+       },
+       {
+        "text": "column",
+        "x": 140.728,
+        "math": false
+       }
+      ]
+     }
+    ],
+    "r1/r": [
+     {
+      "top": 308.5,
+      "height": 20.0,
+      "rise": 0.0,
+      "marker": null,
+      "runs": [
+       {
+        "text": "A",
+        "x": 274.8,
+        "math": false
+       },
+       {
+        "text": " ",
+        "x": 283.552,
+        "math": false
+       },
+       {
+        "text": "long",
+        "x": 287.2,
+        "math": false
+       },
+       {
+        "text": " ",
+        "x": 312.0,
+        "math": false
+       }
+      ]
+     },
+     {
+      "top": 328.5,
+      "height": 20.0,
+      "rise": 0.0,
+      "marker": null,
+      "runs": [
+       {
+        "text": "description",
+        "x": 221.552,
+        "math": false
+       },
+       {
+        "text": " ",
+        "x": 286.464,
+        "math": false
+       },
+       {
+        "text": "that",
+        "x": 290.11199999999997,
+        "math": false
+       },
+       {
+        "text": " ",
+        "x": 312.0,
+        "math": false
+       }
+      ]
+     },
+     {
+      "top": 348.5,
+      "height": 20.0,
+      "rise": 0.0,
+      "marker": null,
+      "runs": [
+       {
+        "text": "wraps",
+        "x": 247.84,
+        "math": false
+       },
+       {
+        "text": " ",
+        "x": 282.832,
+        "math": false
+       },
+       {
+        "text": "over",
+        "x": 286.48,
+        "math": false
+       },
+       {
+        "text": " ",
+        "x": 312.0,
+        "math": false
+       }
+      ]
+     },
+     {
+      "top": 368.5,
+      "height": 20.0,
+      "rise": 0.0,
+      "marker": null,
+      "runs": [
+       {
+        "text": "several",
+        "x": 212.816,
+        "math": false
+       },
+       {
+        "text": " ",
+        "x": 255.10399999999998,
+        "math": false
+       },
+       {
+        "text": "lines",
+        "x": 258.752,
+        "math": false
+       },
+       {
+        "text": " ",
+        "x": 286.464,
+        "math": false
+       },
+       {
+        "text": "in",
+        "x": 290.11199999999997,
+        "math": false
+       },
+       {
+        "text": " ",
+        "x": 301.056,
+        "math": false
+       },
+       {
+        "text": "a",
+        "x": 304.704,
+        "math": false
+       },
+       {
+        "text": " ",
+        "x": 312.0,
+        "math": false
+       }
+      ]
+     },
+     {
+      "top": 388.5,
+      "height": 20.0,
+      "rise": 0.0,
+      "marker": null,
+      "runs": [
+       {
+        "text": "narrow",
+        "x": 225.96800000000002,
+        "math": false
+       },
+       {
+        "text": " ",
+        "x": 266.064,
+        "math": false
+       },
+       {
+        "text": "column",
+        "x": 269.712,
+        "math": false
+       }
+      ]
+     }
+    ],
+    "r2/l": [
+     {
+      "top": 426.5,
+      "height": 20.0,
+      "rise": 0.0,
+      "marker": null,
+      "runs": [
+       {
+        "text": "a",
+        "x": -32.0,
+        "math": false
+       },
+       {
+        "text": " ",
+        "x": -24.704,
+        "math": false
+       },
+       {
+        "text": "b",
+        "x": -21.055999999999997,
+        "math": false
+       },
+       {
+        "text": "  ",
+        "x": -13.759999999999998,
+        "math": false
+       }
+      ]
+     }
+    ],
+    "r2/m": [
+     {
+      "top": 426.5,
+      "height": 20.0,
+      "rise": 0.0,
+      "marker": null,
+      "runs": [
+       {
+        "text": "  ",
+        "x": 125.416,
+        "math": false
+       },
+       {
+        "text": "mid",
+        "x": 132.712,
+        "math": false
+       }
+      ]
+     }
+    ],
+    "r2/r": [
+     {
+      "top": 426.5,
+      "height": 20.0,
+      "rise": 0.0,
+      "marker": null,
+      "runs": [
+       {
+        "text": "end",
+        "x": 290.11199999999997,
+        "math": false
+       },
+       {
+        "text": "   ",
+        "x": 311.99999999999994,
+        "math": false
+       }
+      ]
+     }
+    ]
+   }
+  },
+  {
+   "name": "the tallest cell sets the row",
+   "table": {
+    "id": "tb",
+    "kind": "table",
+    "z": 0,
+    "group_id": null,
+    "table_id": "tb",
+    "x": 0.0,
+    "y": 0.0,
+    "columns": [
+     {
+      "id": "c1",
+      "width": 140.0,
+      "align": "left"
+     },
+     {
+      "id": "c2",
+      "width": 60.0,
+      "align": "left"
+     },
+     {
+      "id": "c3",
+      "width": 90.0,
+      "align": "left"
+     }
+    ],
+    "rows": [
+     {
+      "id": "r1",
+      "cells": {
+       "c1": {
+        "blocks": [
+         {
+          "kind": "p",
+          "indent": 0,
+          "runs": [
+           {
+            "text": "one line"
+           }
+          ]
+         }
+        ]
+       },
+       "c2": {
+        "blocks": [
+         {
+          "kind": "p",
+          "indent": 0,
+          "runs": [
+           {
+            "text": "A long description that wraps over several lines in a narrow column"
+           }
+          ]
+         }
+        ]
+       },
+       "c3": {
+        "blocks": [
+         {
+          "kind": "p",
+          "indent": 0,
+          "runs": [
+           {
+            "text": "big",
+            "font_size": 30.0
+           },
+           {
+            "text": " and "
+           },
+           {
+            "text": "bold",
+            "bold": true
+           }
+          ]
+         },
+         {
+          "kind": "p",
+          "indent": 0,
+          "runs": [
+           {
+            "text": "slanted words here",
+            "italic": true,
+            "color": "#c64a1a"
+           }
+          ]
+         }
+        ]
+       }
+      }
+     },
+     {
+      "id": "r2",
+      "cells": {
+       "c2": {
+        "blocks": [
+         {
+          "kind": "p",
+          "indent": 0,
+          "runs": [
+           {
+            "text": "x"
+           }
+          ]
+         }
+        ]
+       }
+      }
+     }
+    ],
+    "header_rows": 0,
+    "border_color": "#111111",
+    "border_width": 1.0,
+    "cell_padding": 4.0,
+    "font_size": 16.0,
+    "text_color": "#111111",
+    "header_fill": "#e3ebe7",
+    "author": "",
+    "layer": "tables",
+    "locked": false
+   },
+   "col_x": [
+    0.0,
+    140.0,
+    200.0,
+    290.0
+   ],
+   "row_y": [
+    0.0,
+    218.0,
+    256.0
+   ],
+   "cells": {
+    "r1/c1": [
+     {
+      "top": 8.0,
+      "height": 20.0,
+      "rise": 0.0,
+      "marker": null,
+      "runs": [
+       {
+        "text": "one",
+        "x": 8.0,
+        "math": false
+       },
+       {
+        "text": " ",
+        "x": 29.888,
+        "math": false
+       },
+       {
+        "text": "line",
+        "x": 33.536,
+        "math": false
+       }
+      ]
+     }
+    ],
+    "r1/c2": [
+     {
+      "top": 8.0,
+      "height": 20.0,
+      "rise": 0.0,
+      "marker": null,
+      "runs": [
+       {
+        "text": "A",
+        "x": 148.0,
+        "math": false
+       },
+       {
+        "text": " ",
+        "x": 156.752,
+        "math": false
+       },
+       {
+        "text": "long",
+        "x": 160.4,
+        "math": false
+       },
+       {
+        "text": " ",
+        "x": 185.2,
+        "math": false
+       }
+      ]
+     },
+     {
+      "top": 28.0,
+      "height": 20.0,
+      "rise": 0.0,
+      "marker": null,
+      "runs": [
+       {
+        "text": "description",
+        "x": 148.0,
+        "math": false
+       },
+       {
+        "text": " ",
+        "x": 212.912,
+        "math": false
+       }
+      ]
+     },
+     {
+      "top": 48.0,
+      "height": 20.0,
+      "rise": 0.0,
+      "marker": null,
+      "runs": [
+       {
+        "text": "that",
+        "x": 148.0,
+        "math": false
+       },
+       {
+        "text": " ",
+        "x": 169.888,
+        "math": false
+       }
+      ]
+     },
+     {
+      "top": 68.0,
+      "height": 20.0,
+      "rise": 0.0,
+      "marker": null,
+      "runs": [
+       {
+        "text": "wraps",
+        "x": 148.0,
+        "math": false
+       },
+       {
+        "text": " ",
+        "x": 182.992,
+        "math": false
+       }
+      ]
+     },
+     {
+      "top": 88.0,
+      "height": 20.0,
+      "rise": 0.0,
+      "marker": null,
+      "runs": [
+       {
+        "text": "over",
+        "x": 148.0,
+        "math": false
+       },
+       {
+        "text": " ",
+        "x": 173.52,
+        "math": false
+       }
+      ]
+     },
+     {
+      "top": 108.0,
+      "height": 20.0,
+      "rise": 0.0,
+      "marker": null,
+      "runs": [
+       {
+        "text": "several",
+        "x": 148.0,
+        "math": false
+       },
+       {
+        "text": " ",
+        "x": 190.288,
+        "math": false
+       }
+      ]
+     },
+     {
+      "top": 128.0,
+      "height": 20.0,
+      "rise": 0.0,
+      "marker": null,
+      "runs": [
+       {
+        "text": "lines",
+        "x": 148.0,
+        "math": false
+       },
+       {
+        "text": " ",
+        "x": 175.712,
+        "math": false
+       },
+       {
+        "text": "in",
+        "x": 179.36,
+        "math": false
+       },
+       {
+        "text": " ",
+        "x": 190.304,
+        "math": false
+       }
+      ]
+     },
+     {
+      "top": 148.0,
+      "height": 20.0,
+      "rise": 0.0,
+      "marker": null,
+      "runs": [
+       {
+        "text": "a",
+        "x": 148.0,
+        "math": false
+       },
+       {
+        "text": " ",
+        "x": 155.296,
+        "math": false
+       }
+      ]
+     },
+     {
+      "top": 168.0,
+      "height": 20.0,
+      "rise": 0.0,
+      "marker": null,
+      "runs": [
+       {
+        "text": "narrow",
+        "x": 148.0,
+        "math": false
+       },
+       {
+        "text": " ",
+        "x": 188.096,
+        "math": false
+       }
+      ]
+     },
+     {
+      "top": 188.0,
+      "height": 20.0,
+      "rise": 0.0,
+      "marker": null,
+      "runs": [
+       {
+        "text": "column",
+        "x": 148.0,
+        "math": false
+       }
+      ]
+     }
+    ],
+    "r1/c3": [
+     {
+      "top": 8.0,
+      "height": 37.5,
+      "rise": 0.0,
+      "marker": null,
+      "runs": [
+       {
+        "text": "big",
+        "x": 208.0,
+        "math": false
+       },
+       {
+        "text": " ",
+        "x": 242.2,
+        "math": false
+       },
+       {
+        "text": "and",
+        "x": 245.848,
+        "math": false
+       },
+       {
+        "text": " ",
+        "x": 267.736,
+        "math": false
+       }
+      ]
+     },
+     {
+      "top": 45.5,
+      "height": 20.0,
+      "rise": 0.0,
+      "marker": null,
+      "runs": [
+       {
+        "text": "bold",
+        "x": 208.0,
+        "math": false
+       }
+      ]
+     },
+     {
+      "top": 67.5,
+      "height": 20.0,
+      "rise": 0.0,
+      "marker": null,
+      "runs": [
+       {
+        "text": "slanted",
+        "x": 208.0,
+        "math": false
+       },
+       {
+        "text": " ",
+        "x": 250.304,
+        "math": false
+       }
+      ]
+     },
+     {
+      "top": 87.5,
+      "height": 20.0,
+      "rise": 0.0,
+      "marker": null,
+      "runs": [
+       {
+        "text": "words",
+        "x": 208.0,
+        "math": false
+       },
+       {
+        "text": " ",
+        "x": 242.992,
+        "math": false
+       },
+       {
+        "text": "here",
+        "x": 246.64,
+        "math": false
+       }
+      ]
+     }
+    ],
+    "r2/c1": [
+     {
+      "top": 226.0,
+      "height": 20.0,
+      "rise": 0.0,
+      "marker": null,
+      "runs": []
+     }
+    ],
+    "r2/c2": [
+     {
+      "top": 226.0,
+      "height": 20.0,
+      "rise": 0.0,
+      "marker": null,
+      "runs": [
+       {
+        "text": "x",
+        "x": 148.0,
+        "math": false
+       }
+      ]
+     }
+    ],
+    "r2/c3": [
+     {
+      "top": 226.0,
+      "height": 20.0,
+      "rise": 0.0,
+      "marker": null,
+      "runs": []
+     }
+    ]
+   }
+  },
+  {
+   "name": "lists in a cell",
+   "table": {
+    "id": "tb",
+    "kind": "table",
+    "z": 0,
+    "group_id": null,
+    "table_id": "tb",
+    "x": 5.0,
+    "y": 5.0,
+    "columns": [
+     {
+      "id": "c1",
+      "width": 150.0,
+      "align": "left"
+     },
+     {
+      "id": "c2",
+      "width": 150.0,
+      "align": "center"
+     }
+    ],
+    "rows": [
+     {
+      "id": "r1",
+      "cells": {
+       "c1": {
+        "blocks": [
+         {
+          "kind": "ul",
+          "indent": 0,
+          "runs": [
+           {
+            "text": "first point that is long enough to wrap"
+           }
+          ]
+         },
+         {
+          "kind": "ul",
+          "indent": 1,
+          "runs": [
+           {
+            "text": "nested"
+           }
+          ]
+         },
+         {
+          "kind": "p",
+          "indent": 0,
+          "runs": [
+           {
+            "text": "plain after"
+           }
+          ]
+         }
+        ]
+       },
+       "c2": {
+        "blocks": [
+         {
+          "kind": "ol",
+          "indent": 0,
+          "runs": [
+           {
+            "text": "one"
+           }
+          ]
+         },
+         {
+          "kind": "ol",
+          "indent": 0,
+          "runs": [
+           {
+            "text": "two wraps onto another line"
+           }
+          ]
+         },
+         {
+          "kind": "ol",
+          "indent": 1,
+          "runs": [
+           {
+            "text": "deeper"
+           }
+          ]
+         },
+         {
+          "kind": "ol",
+          "indent": 0,
+          "runs": [
+           {
+            "text": "three"
+           }
+          ]
+         }
+        ]
+       }
+      }
+     }
+    ],
+    "header_rows": 1,
+    "border_color": "#111111",
+    "border_width": 1.0,
+    "cell_padding": 4.0,
+    "font_size": 16.0,
+    "text_color": "#111111",
+    "header_fill": "#e3ebe7",
+    "author": "",
+    "layer": "tables",
+    "locked": false
+   },
+   "col_x": [
+    0.0,
+    150.0,
+    300.0
+   ],
+   "row_y": [
+    0.0,
+    124.0
+   ],
+   "cells": {
+    "r1/c1": [
+     {
+      "top": 13.0,
+      "height": 20.0,
+      "rise": 0.0,
+      "marker": {
+       "text": "•",
+       "x": 13.0,
+       "size": 14.4
+      },
+      "runs": [
+       {
+        "text": "first",
+        "x": 31.0,
+        "math": false
+       },
+       {
+        "text": " ",
+        "x": 55.784,
+        "math": false
+       },
+       {
+        "text": "point",
+        "x": 59.432,
+        "math": false
+       },
+       {
+        "text": " ",
+        "x": 91.496,
+        "math": false
+       },
+       {
+        "text": "that",
+        "x": 95.14399999999999,
+        "math": false
+       },
+       {
+        "text": " ",
+        "x": 119.192,
+        "math": false
+       },
+       {
+        "text": "is",
+        "x": 122.83999999999999,
+        "math": false
+       },
+       {
+        "text": " ",
+        "x": 133.784,
+        "math": false
+       }
+      ]
+     },
+     {
+      "top": 33.0,
+      "height": 20.0,
+      "rise": 0.0,
+      "marker": null,
+      "runs": [
+       {
+        "text": "long",
+        "x": 13.0,
+        "math": false
+       },
+       {
+        "text": " ",
+        "x": 40.696,
+        "math": false
+       },
+       {
+        "text": "enough",
+        "x": 44.344,
+        "math": false
+       },
+       {
+        "text": " ",
+        "x": 91.72,
+        "math": false
+       },
+       {
+        "text": "to",
+        "x": 95.368,
+        "math": false
+       },
+       {
+        "text": " ",
+        "x": 107.752,
+        "math": false
+       }
+      ]
+     },
+     {
+      "top": 53.0,
+      "height": 20.0,
+      "rise": 0.0,
+      "marker": null,
+      "runs": [
+       {
+        "text": "wrap",
+        "x": 13.0,
+        "math": false
+       }
+      ]
+     },
+     {
+      "top": 75.0,
+      "height": 20.0,
+      "rise": 0.0,
+      "marker": {
+       "text": "•",
+       "x": 31.0,
+       "size": 14.4
+      },
+      "runs": [
+       {
+        "text": "nested",
+        "x": 49.0,
+        "math": false
+       }
+      ]
+     },
+     {
+      "top": 97.0,
+      "height": 20.0,
+      "rise": 0.0,
+      "marker": null,
+      "runs": [
+       {
+        "text": "plain",
+        "x": 13.0,
+        "math": false
+       },
+       {
+        "text": " ",
+        "x": 43.623999999999995,
+        "math": false
+       },
+       {
+        "text": "after",
+        "x": 47.272,
+        "math": false
+       }
+      ]
+     }
+    ],
+    "r1/c2": [
+     {
+      "top": 13.0,
+      "height": 20.0,
+      "rise": 0.0,
+      "marker": {
+       "text": "1.",
+       "x": 209.336,
+       "size": 14.4
+      },
+      "runs": [
+       {
+        "text": "one",
+        "x": 227.336,
+        "math": false
+       }
+      ]
+     },
+     {
+      "top": 35.0,
+      "height": 20.0,
+      "rise": 0.0,
+      "marker": {
+       "text": "2.",
+       "x": 172.888,
+       "size": 14.4
+      },
+      "runs": [
+       {
+        "text": "two",
+        "x": 190.888,
+        "math": false
+       },
+       {
+        "text": " ",
+        "x": 213.48000000000002,
+        "math": false
+       },
+       {
+        "text": "wraps",
+        "x": 217.12800000000001,
+        "math": false
+       },
+       {
+        "text": " ",
+        "x": 255.048,
+        "math": false
+       },
+       {
+        "text": "onto",
+        "x": 258.696,
+        "math": false
+       },
+       {
+        "text": " ",
+        "x": 287.11199999999997,
+        "math": false
+       }
+      ]
+     },
+     {
+      "top": 55.0,
+      "height": 20.0,
+      "rise": 0.0,
+      "marker": null,
+      "runs": [
+       {
+        "text": "another",
+        "x": 183.816,
+        "math": false
+       },
+       {
+        "text": " ",
+        "x": 231.928,
+        "math": false
+       },
+       {
+        "text": "line",
+        "x": 235.57600000000002,
+        "math": false
+       }
+      ]
+     },
+     {
+      "top": 77.0,
+      "height": 20.0,
+      "rise": 0.0,
+      "marker": {
+       "text": "1.",
+       "x": 208.488,
+       "size": 14.4
+      },
+      "runs": [
+       {
+        "text": "deeper",
+        "x": 226.488,
+        "math": false
+       }
+      ]
+     },
+     {
+      "top": 99.0,
+      "height": 20.0,
+      "rise": 0.0,
+      "marker": {
+       "text": "3.",
+       "x": 204.96,
+       "size": 14.4
+      },
+      "runs": [
+       {
+        "text": "three",
+        "x": 222.96,
+        "math": false
+       }
+      ]
+     }
+    ]
+   }
+  },
+  {
+   "name": "inline math",
+   "table": {
+    "id": "tb",
+    "kind": "table",
+    "z": 0,
+    "group_id": null,
+    "table_id": "tb",
+    "x": 30.0,
+    "y": 40.0,
+    "columns": [
+     {
+      "id": "c1",
+      "width": 130.0,
+      "align": "left"
+     },
+     {
+      "id": "c2",
+      "width": 110.0,
+      "align": "center"
+     }
+    ],
+    "rows": [
+     {
+      "id": "r1",
+      "cells": {
+       "c1": {
+        "blocks": [
+         {
+          "kind": "p",
+          "indent": 0,
+          "runs": [
+           {
+            "text": "area "
+           },
+           {
+            "text": "x^2",
+            "math": true
+           },
+           {
+            "text": " of the square"
+           }
+          ]
+         }
+        ]
+       },
+       "c2": {
+        "blocks": [
+         {
+          "kind": "p",
+          "indent": 0,
+          "runs": [
+           {
+            "text": "sum_(i=1)^n i",
+            "math": true
+           },
+           {
+            "text": " tall"
+           }
+          ]
+         }
+        ]
+       }
+      }
+     },
+     {
+      "id": "r2",
+      "cells": {
+       "c1": {
+        "blocks": [
+         {
+          "kind": "p",
+          "indent": 0,
+          "runs": [
+           {
+            "text": "not rendered: "
+           },
+           {
+            "text": "a + b",
+            "math": true
+           }
+          ]
+         }
+        ]
+       },
+       "c2": {
+        "blocks": [
+         {
+          "kind": "p",
+          "indent": 0,
+          "runs": [
+           {
+            "text": "M_u",
+            "font_size": 22.0,
+            "color": "#1a4f8a",
+            "math": true
+           }
+          ]
+         }
+        ]
+       }
+      }
+     }
+    ],
+    "header_rows": 1,
+    "border_color": "#111111",
+    "border_width": 1.0,
+    "cell_padding": 4.0,
+    "font_size": 16.0,
+    "text_color": "#111111",
+    "header_fill": "#e3ebe7",
+    "author": "",
+    "layer": "tables",
+    "locked": false
+   },
+   "col_x": [
+    0.0,
+    130.0,
+    240.0
+   ],
+   "row_y": [
+    0.0,
+    64.0,
+    110.5957683741648
+   ],
+   "cells": {
+    "r1/c1": [
+     {
+      "top": 48.0,
+      "height": 20.0,
+      "rise": 0.0,
+      "marker": null,
+      "runs": [
+       {
+        "text": "area",
+        "x": 38.0,
+        "math": false
+       },
+       {
+        "text": " ",
+        "x": 64.992,
+        "math": false
+       },
+       {
+        "text": "x^2",
+        "x": 68.64,
+        "math": true
+       },
+       {
+        "text": " ",
+        "x": 90.14,
+        "math": false
+       },
+       {
+        "text": "of",
+        "x": 93.78800000000001,
+        "math": false
+       },
+       {
+        "text": " ",
+        "x": 106.172,
+        "math": false
+       },
+       {
+        "text": "the",
+        "x": 109.82,
+        "math": false
+       },
+       {
+        "text": " ",
+        "x": 129.5,
+        "math": false
+       }
+      ]
+     },
+     {
+      "top": 68.0,
+      "height": 20.0,
+      "rise": 0.0,
+      "marker": null,
+      "runs": [
+       {
+        "text": "square",
+        "x": 38.0,
+        "math": false
+       }
+      ]
+     }
+    ],
+    "r1/c2": [
+     {
+      "top": 48.0,
+      "height": 46.0,
+      "rise": 15.206013363028953,
+      "marker": null,
+      "runs": [
+       {
+        "text": "sum_(i=1)^n i",
+        "x": 174.571,
+        "math": true
+       },
+       {
+        "text": " ",
+        "x": 232.821,
+        "math": false
+       },
+       {
+        "text": "tall",
+        "x": 236.469,
+        "math": false
+       }
+      ]
+     }
+    ],
+    "r2/c1": [
+     {
+      "top": 112.0,
+      "height": 20.0,
+      "rise": 0.0,
+      "marker": null,
+      "runs": [
+       {
+        "text": "not",
+        "x": 38.0,
+        "math": false
+       },
+       {
+        "text": " ",
+        "x": 56.239999999999995,
+        "math": false
+       },
+       {
+        "text": "rendered:",
+        "x": 59.888,
+        "math": false
+       },
+       {
+        "text": " ",
+        "x": 116.048,
+        "math": false
+       },
+       {
+        "text": "a + b",
+        "x": 119.696,
+        "math": false
+       }
+      ]
+     }
+    ],
+    "r2/c2": [
+     {
+      "top": 112.0,
+      "height": 28.59576837416481,
+      "rise": 1.095768374164809,
+      "marker": null,
+      "runs": [
+       {
+        "text": "M_u",
+        "x": 200.0,
+        "math": true
+       }
+      ]
+     }
+    ]
+   }
+  },
+  {
+   "name": "padding and font size",
+   "table": {
+    "id": "tb",
+    "kind": "table",
+    "z": 0,
+    "group_id": null,
+    "table_id": "tb",
+    "x": 0.0,
+    "y": 0.0,
+    "columns": [
+     {
+      "id": "c1",
+      "width": 90.0,
+      "align": "left"
+     },
+     {
+      "id": "c2",
+      "width": 160.0,
+      "align": "left"
+     }
+    ],
+    "rows": [
+     {
+      "id": "r1",
+      "cells": {
+       "c1": {
+        "blocks": [
+         {
+          "kind": "p",
+          "indent": 0,
+          "runs": [
+           {
+            "text": "no padding here"
+           }
+          ]
+         }
+        ]
+       },
+       "c2": {
+        "blocks": [
+         {
+          "kind": "p",
+          "indent": 0,
+          "runs": [
+           {
+            "text": "A long description that wraps over several lines in a narrow column"
+           }
+          ]
+         }
+        ]
+       }
+      }
+     },
+     {
+      "id": "r2",
+      "cells": {
+       "c2": {
+        "blocks": [
+         {
+          "kind": "p",
+          "indent": 0,
+          "runs": [
+           {
+            "text": "z"
+           }
+          ]
+         }
+        ]
+       }
+      }
+     }
+    ],
+    "header_rows": 0,
+    "border_color": "#111111",
+    "border_width": 3.0,
+    "cell_padding": 0.0,
+    "font_size": 22.5,
+    "text_color": "#111111",
+    "header_fill": "#e3ebe7",
+    "author": "",
+    "layer": "tables",
+    "locked": false
+   },
+   "col_x": [
+    0.0,
+    90.0,
+    250.0
+   ],
+   "row_y": [
+    0.0,
+    122.5,
+    160.625
+   ],
+   "cells": {
+    "r1/c1": [
+     {
+      "top": 4.0,
+      "height": 28.125,
+      "rise": 0.0,
+      "marker": null,
+      "runs": [
+       {
+        "text": "no",
+        "x": 4.0,
+        "math": false
+       },
+       {
+        "text": " ",
+        "x": 24.52,
+        "math": false
+       }
+      ]
+     },
+     {
+      "top": 32.125,
+      "height": 28.125,
+      "rise": 0.0,
+      "marker": null,
+      "runs": [
+       {
+        "text": "padding",
+        "x": 4.0,
+        "math": false
+       },
+       {
+        "text": " ",
+        "x": 70.69,
+        "math": false
+       }
+      ]
+     },
+     {
+      "top": 60.25,
+      "height": 28.125,
+      "rise": 0.0,
+      "marker": null,
+      "runs": [
+       {
+        "text": "here",
+        "x": 4.0,
+        "math": false
+       }
+      ]
+     }
+    ],
+    "r1/c2": [
+     {
+      "top": 4.0,
+      "height": 28.125,
+      "rise": 0.0,
+      "marker": null,
+      "runs": [
+       {
+        "text": "A",
+        "x": 94.0,
+        "math": false
+       },
+       {
+        "text": " ",
+        "x": 106.3075,
+        "math": false
+       },
+       {
+        "text": "long",
+        "x": 111.4375,
+        "math": false
+       },
+       {
+        "text": " ",
+        "x": 146.3125,
+        "math": false
+       },
+       {
+        "text": "description",
+        "x": 151.4425,
+        "math": false
+       },
+       {
+        "text": " ",
+        "x": 242.725,
+        "math": false
+       }
+      ]
+     },
+     {
+      "top": 32.125,
+      "height": 28.125,
+      "rise": 0.0,
+      "marker": null,
+      "runs": [
+       {
+        "text": "that",
+        "x": 94.0,
+        "math": false
+       },
+       {
+        "text": " ",
+        "x": 124.78,
+        "math": false
+       },
+       {
+        "text": "wraps",
+        "x": 129.91,
+        "math": false
+       },
+       {
+        "text": " ",
+        "x": 179.1175,
+        "math": false
+       },
+       {
+        "text": "over",
+        "x": 184.2475,
+        "math": false
+       },
+       {
+        "text": " ",
+        "x": 220.135,
+        "math": false
+       }
+      ]
+     },
+     {
+      "top": 60.25,
+      "height": 28.125,
+      "rise": 0.0,
+      "marker": null,
+      "runs": [
+       {
+        "text": "several",
+        "x": 94.0,
+        "math": false
+       },
+       {
+        "text": " ",
+        "x": 153.4675,
+        "math": false
+       },
+       {
+        "text": "lines",
+        "x": 158.5975,
+        "math": false
+       },
+       {
+        "text": " ",
+        "x": 197.5675,
+        "math": false
+       },
+       {
+        "text": "in",
+        "x": 202.6975,
+        "math": false
+       },
+       {
+        "text": " ",
+        "x": 218.08749999999998,
+        "math": false
+       },
+       {
+        "text": "a",
+        "x": 223.2175,
+        "math": false
+       },
+       {
+        "text": " ",
+        "x": 233.4775,
+        "math": false
+       }
+      ]
+     },
+     {
+      "top": 88.375,
+      "height": 28.125,
+      "rise": 0.0,
+      "marker": null,
+      "runs": [
+       {
+        "text": "narrow",
+        "x": 94.0,
+        "math": false
+       },
+       {
+        "text": " ",
+        "x": 150.385,
+        "math": false
+       },
+       {
+        "text": "column",
+        "x": 155.515,
+        "math": false
+       }
+      ]
+     }
+    ],
+    "r2/c1": [
+     {
+      "top": 126.5,
+      "height": 28.125,
+      "rise": 0.0,
+      "marker": null,
+      "runs": []
+     }
+    ],
+    "r2/c2": [
+     {
+      "top": 126.5,
+      "height": 28.125,
+      "rise": 0.0,
+      "marker": null,
+      "runs": [
+       {
+        "text": "z",
+        "x": 94.0,
+        "math": false
+       }
+      ]
+     }
+    ]
+   }
+  },
+  {
+   "name": "wide padding, narrow column",
+   "table": {
+    "id": "tb",
+    "kind": "table",
+    "z": 0,
+    "group_id": null,
+    "table_id": "tb",
+    "x": 0.0,
+    "y": 0.0,
+    "columns": [
+     {
+      "id": "c1",
+      "width": 16.0,
+      "align": "left"
+     },
+     {
+      "id": "c2",
+      "width": 70.0,
+      "align": "right"
+     }
+    ],
+    "rows": [
+     {
+      "id": "r1",
+      "cells": {
+       "c1": {
+        "blocks": [
+         {
+          "kind": "p",
+          "indent": 0,
+          "runs": [
+           {
+            "text": "unbreakable"
+           }
+          ]
+         }
+        ]
+       },
+       "c2": {
+        "blocks": [
+         {
+          "kind": "p",
+          "indent": 0,
+          "runs": [
+           {
+            "text": "two words"
+           }
+          ]
+         }
+        ]
+       }
+      }
+     },
+     {
+      "id": "r2",
+      "cells": {
+       "c1": {
+        "blocks": [
+         {
+          "kind": "p",
+          "indent": 0,
+          "runs": [
+           {
+            "text": "i"
+           }
+          ]
+         }
+        ]
+       },
+       "c2": {
+        "blocks": [
+         {
+          "kind": "p",
+          "indent": 0,
+          "runs": [
+           {
+            "text": "supercalifragilistic"
+           }
+          ]
+         }
+        ]
+       }
+      }
+     }
+    ],
+    "header_rows": 2,
+    "border_color": "#111111",
+    "border_width": 1.0,
+    "cell_padding": 12.0,
+    "font_size": 12.0,
+    "text_color": "#111111",
+    "header_fill": "#e3ebe7",
+    "author": "",
+    "layer": "tables",
+    "locked": false
+   },
+   "col_x": [
+    0.0,
+    16.0,
+    86.0
+   ],
+   "row_y": [
+    0.0,
+    64.0,
+    113.0
+   ],
+   "cells": {
+    "r1/c1": [
+     {
+      "top": 16.0,
+      "height": 15.0,
+      "rise": 0.0,
+      "marker": null,
+      "runs": [
+       {
+        "text": "unbreakable",
+        "x": 16.0,
+        "math": false
+       }
+      ]
+     }
+    ],
+    "r1/c2": [
+     {
+      "top": 16.0,
+      "height": 15.0,
+      "rise": 0.0,
+      "marker": null,
+      "runs": [
+       {
+        "text": "two",
+        "x": 53.056,
+        "math": false
+       },
+       {
+        "text": " ",
+        "x": 70.0,
+        "math": false
+       }
+      ]
+     },
+     {
+      "top": 31.0,
+      "height": 15.0,
+      "rise": 0.0,
+      "marker": null,
+      "runs": [
+       {
+        "text": "words",
+        "x": 41.019999999999996,
+        "math": false
+       }
+      ]
+     }
+    ],
+    "r2/c1": [
+     {
+      "top": 80.0,
+      "height": 15.0,
+      "rise": 0.0,
+      "marker": null,
+      "runs": [
+       {
+        "text": "i",
+        "x": 16.0,
+        "math": false
+       }
+      ]
+     }
+    ],
+    "r2/c2": [
+     {
+      "top": 80.0,
+      "height": 15.0,
+      "rise": 0.0,
+      "marker": null,
+      "runs": [
+       {
+        "text": "supercalifragilistic",
+        "x": 32.0,
+        "math": false
+       }
+      ]
+     }
+    ]
+   }
+  },
+  {
+   "name": "one cell",
+   "table": {
+    "id": "tb",
+    "kind": "table",
+    "z": 0,
+    "group_id": null,
+    "table_id": "tb",
+    "x": 1.0,
+    "y": 2.0,
+    "columns": [
+     {
+      "id": "only",
+      "width": 200.0,
+      "align": "center"
+     }
+    ],
+    "rows": [
+     {
+      "id": "row",
+      "cells": {}
+     }
+    ],
+    "header_rows": 1,
+    "border_color": "#111111",
+    "border_width": 1.0,
+    "cell_padding": 4.0,
+    "font_size": 16.0,
+    "text_color": "#111111",
+    "header_fill": "#e3ebe7",
+    "author": "",
+    "layer": "tables",
+    "locked": false
+   },
+   "col_x": [
+    0.0,
+    200.0
+   ],
+   "row_y": [
+    0.0,
+    38.0
+   ],
+   "cells": {
+    "row/only": [
+     {
+      "top": 10.0,
+      "height": 20.0,
+      "rise": 0.0,
+      "marker": null,
+      "runs": []
+     }
+    ]
+   }
+  }
+ ]
+}

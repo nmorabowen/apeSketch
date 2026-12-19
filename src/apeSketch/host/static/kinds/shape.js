@@ -123,7 +123,7 @@ function textDefaults(shape) {
 }
 
 /** Width of a line's glyphs, trailing whitespace not counted (textlayout.py ink_width). */
-function inkWidth(ctx, line) {
+export function inkWidth(ctx, line) {
   let w = line.width;
   for (let i = line.runs.length - 1; i >= 0; i--) {
     const run = line.runs[i];

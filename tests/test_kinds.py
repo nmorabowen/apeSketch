@@ -36,6 +36,7 @@ from apeSketch.kinds._base import envelope_dict, parse_envelope
 from apeSketch.kinds._render import SvgOut
 from apeSketch.kinds.equation import EquationObject
 from apeSketch.kinds.frame import FrameObject
+from apeSketch.kinds.table import TableColumn, TableObject, TableRow, parse_cell
 from apeSketch.ops._base import REGISTRY, Footprint
 from apeSketch.schema import DOCUMENT_SCHEMA, load_schema
 from apeSketch.textlayout import page_layout
@@ -145,6 +146,22 @@ SAMPLES: dict[str, PageObject] = {
         opacity=0.8,
         label="R1",
         label_blocks=[TextBlock(runs=[TextRun("R1", bold=True)])],
+        author="agent:test#1",
+    ),
+    "table": TableObject(
+        table_id="tb-1",
+        x=40.0,
+        y=420.0,
+        columns=[TableColumn("c1", 140.0, "left"), TableColumn("c2", 80.0, "right")],
+        rows=[
+            TableRow("r1", {"c1": parse_cell("Load"), "c2": parse_cell("kN")}),
+            TableRow("r2", {"c1": parse_cell({"content": "Dead", "fill": "#fff4d6"})}),
+        ],
+        header_rows=1,
+        border_color="#2f5d50",
+        border_width=1.5,
+        cell_padding=6.0,
+        font_size=18.0,
         author="agent:test#1",
     ),
 }

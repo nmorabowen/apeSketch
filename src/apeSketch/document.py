@@ -111,13 +111,9 @@ def _merged(first: OpIds, second: OpIds) -> OpIds:
     more = tuple(oid for oid in second.dependents if oid not in first.dependents)
     if not extra and not more:
         return first
-    return OpIds(
-        page_id=first.page_id,
-        created=first.created,
+    return replace(
+        first,
         targets=(*first.targets, *extra),
-        whole_page=first.whole_page,
-        every_object=first.every_object,
-        pen=first.pen,
         dependents=(*first.dependents, *more),
     )
 
@@ -543,7 +539,8 @@ class Document:
             page = self._peek_page(ids.page_id)
             if page is not None:
                 # clear_page's targets are what it erases (ClearPage.expand).
-                for obj_id in ids.targets:
+                # ...and an object changed in part (a table's cell) is changed.
+                for obj_id in (*ids.targets, *ids.within):
                     if (ids.page_id, obj_id) in made or obj_id in allowed:
                         continue
                     obj = page.get(obj_id)

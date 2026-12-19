@@ -60,7 +60,7 @@ python -m apeSketch.agent --file <board.ape> --client <your name>
 
 | Code | Meaning | Do |
 |---|---|---|
-| `STALE` | Someone changed what your batch touches since `base_revision`. `error.changed` names the ids, `error.pages` whole pages | `page_get(ids=changed)` only, re-plan around them, apply again on the new revision. **At most 3 retries**, backing off a moment each time; then stop and report what kept changing |
+| `STALE` | Someone changed what your batch touches since `base_revision`. `error.changed` names the ids (a part of a table as `table/row/col`), `error.pages` whole pages | `page_get(ids=changed)` only, re-plan around them, apply again on the new revision. **At most 3 retries**, backing off a moment each time; then stop and report what kept changing |
 | `REFUSED` with `foreign` | Those ids are another actor's | Leave them. Change one only when the person asked, naming it in `allow_foreign` and saying why in `note` |
 | `REFUSED` | Local mode while a host holds the board; another's claim; a credential refused | Read the message. Local mode: restart the server so it attaches |
 | `DETACHED` | The host stopped or restarted; your actor died with it | `reattach` (a new actor), then read again before writing. Never write blind |
@@ -116,7 +116,7 @@ Connectors join two objects with a line that follows them. `add_connector`
 `{"object_id": id, "side": "auto", "anchor": 0.5}` (`side` = `top | right |
 bottom | left | center | auto`; `anchor` 0..1 along that side; `auto` faces
 the other end), or free, `{"x": .., "y": ..}`. Bind to any object with a box
-(shape, text, image, frame, stroke, equation), never to a connector or itself; `$k`
+(shape, text, image, frame, stroke, equation, table), never to a connector or itself; `$k`
 works for an object made earlier in the batch, and binding to another actor's
 object needs no `allow_foreign` (it does not change that object).
 `set_connector_ends` (`connector_id`, `start` and/or `end`),
@@ -131,6 +131,44 @@ was drawn: the erase also changes the connector (it is in the revision's
 So a batch that edits a connector read before its target was erased comes
 back `STALE`, and so does an erase of a target whose connector changed since
 you read it.
+
+Tables hold text in a grid. `add_table` (`table_id`, `x`, `y`, `columns`,
+`rows`, `header_rows`, `border_color`, `border_width`, `cell_padding`,
+`font_size`, `text_color`, `header_fill`): `columns` is a count or a list of
+`{id, width, align}` (`align` = `left | center | right`; width 120 by
+default, at least 16), `rows` a count or a list of `{id, cells}` or of bare
+lists of cells in column order. A cell is a string or `{content | blocks,
+fill}`, with the same `blocks` and runs as a text box (inline math too).
+The first `header_rows` rows are drawn bold on `header_fill`.
+Rows and columns have **ids** (`r1`, `c1`, ... when you give none; read
+them from `page_get`: `columns[].id`, `rows[].id`, `rows[].cells` by column
+id), and every op names a cell by `row_id` and `col_id`, never by position,
+so your edit still lands on your row after someone inserts one above it:
+`set_cell` (`table_id`, `row_id`, `col_id`, `content` or `blocks`, `fill`;
+absent fields stay, `fill: null` clears, `content: ""` empties),
+`insert_row` (`table_id`, `row_id`, `before`: the row id it goes in front
+of, absent = at the end; `cells` `{col_id: cell}`), `delete_row`,
+`insert_column` (`col_id`, `before`, `width`, `align`, `cells` `{row_id:
+cell}`), `delete_column`, `set_column` (`col_id`, `width` and/or `align`),
+`set_table_style` (any of the style fields and `header_rows`). `row_id: ""`
+or `col_id: ""` gets a host-assigned id and `$k` names it later in the
+batch, as for objects. The table is never sized by you: a cell wraps at its
+column width less the padding and a row is as tall as its tallest cell, so
+read `bbox` and the `layout` entry (`col_x`, `row_y`, `row_heights`,
+`overflow`) back before placing anything under it. Move, erase, lock,
+group, frame and restack a table with the ops on any object; connectors bind
+to it and follow it as it grows.
+Several writers can work in one table at once. `STALE` is judged on the
+parts you wrote, named `<table>/<row>/<col>` (a cell), `<table>/<row>`,
+`<table>/<col>`, `<table>/<col>/@` (a column's width and align) and
+`<table>/@` (the style): two batches from one read both commit when they
+write different cells, add rows or columns, or one resizes a column the
+other fills; a batch comes back `STALE` when its cell was written, or its
+row or column deleted, or the whole table moved, erased or locked, since you
+read. `changed` and `changes_since` list those part ids, and
+`page_get(ids=changed)` reads the table they belong to. The lock and
+ownership are on the whole table: another actor's table needs the *table*
+id in `allow_foreign`, whichever cell you write.
 
 On objects of any kind (`ids`):
 - `move` (`ids`, `dx`, `dy`) carries what they hold: a frame's children, the
@@ -164,7 +202,7 @@ rendered by the host. `add_equation` (`equation_id`, `source`, `x`, `y`,
 sizes it) places a display equation; `set_equation_source` (`equation_id`,
 any of `source`, `font_size`, `color`, `x`, `y`, `width`/`height`) changes it,
 and a new source without a box takes its natural size. Inside text (a text
-box, a shape's body), a run `{"text": "<source>", "math": true}` in `blocks`
+box, a shape's body, a table cell), a run `{"text": "<source>", "math": true}` in `blocks`
 is inline math: it wraps as one piece and sits on the line's baseline (in
 `content` write it `$source$`). A connector's `label_blocks` take it too. Move, erase, lock, group and frame it like
 anything else. Three engineering examples:

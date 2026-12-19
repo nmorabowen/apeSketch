@@ -457,6 +457,94 @@
     .dock-shape.open ~ .dock-connector.open {
       right: 176px;
     }
+    /* The table panel: the shape panel's look, beside the other right-hand panels. */
+    .dock-table { width: 164px; }
+    .dock-shape.open ~ .dock-table.open,
+    .dock-connector.open ~ .dock-table.open {
+      right: 176px;
+    }
+    .dock-shape.open ~ .dock-connector.open ~ .dock-table.open {
+      right: 336px;
+    }
+    .dock-table[data-mode="new"] .table-existing,
+    .dock-table[data-mode="table"] .table-new {
+      display: none;
+    }
+    .dock-table .field-row {
+      display: flex;
+      align-items: center;
+      justify-content: space-between;
+      gap: 6px;
+      font-size: 11px;
+      color: var(--ink);
+    }
+    .dock-table .field-row input[type=number] {
+      width: 52px;
+      font: inherit;
+      padding: 2px 4px;
+      border: 1px solid rgba(0, 0, 0, 0.2);
+      border-radius: 4px;
+      background: #fff;
+    }
+    .dock-table .table-new,
+    .dock-table .table-existing {
+      display: flex;
+      flex-direction: column;
+      gap: 6px;
+    }
+    .dock-table button.style-toggle.wide {
+      width: auto;
+      padding: 0 8px;
+    }
+    #table-menu {
+      position: fixed;
+      z-index: 8;
+      display: flex;
+      flex-direction: column;
+      min-width: 168px;
+      padding: 4px;
+      border: 1px solid rgba(0, 0, 0, 0.15);
+      border-radius: 8px;
+      background: rgba(252, 251, 247, 0.98);
+      box-shadow: 0 6px 22px rgba(0, 0, 0, 0.18);
+      font: 13px/1.3 system-ui, sans-serif;
+      color: var(--ink);
+    }
+    #table-menu[hidden] { display: none; }
+    #table-menu button {
+      all: unset;
+      box-sizing: border-box;
+      padding: 5px 10px;
+      border-radius: 5px;
+      cursor: pointer;
+    }
+    #table-menu button:hover,
+    #table-menu button:focus-visible { background: var(--accent-soft); }
+    #table-menu .menu-sep {
+      height: 1px;
+      margin: 3px 4px;
+      background: rgba(0, 0, 0, 0.12);
+    }
+    #table-menu .menu-row {
+      display: flex;
+      gap: 2px;
+      padding: 2px 6px;
+    }
+    #table-menu .menu-row button {
+      width: 28px;
+      height: 26px;
+      padding: 3px;
+      text-align: center;
+    }
+    #table-menu .menu-row button svg {
+      width: 18px;
+      height: 18px;
+      fill: none;
+      stroke: currentColor;
+      stroke-width: 1.8;
+      stroke-linecap: round;
+    }
+    #table-menu .menu-row button.active { outline: 1px solid var(--accent); background: var(--accent-soft); }
     .dock-export {
       right: 16px;
       bottom: 72px;
@@ -927,6 +1015,9 @@
     <button type="button" id="btn-connector" title="Connector (C) · drag from an object to another or to empty space · double-click a connector to label it">
       <svg viewBox="0 0 24 24" aria-hidden="true"><rect x="2.5" y="3.5" width="7" height="6" rx="1"/><rect x="14.5" y="14.5" width="7" height="6" rx="1"/><path d="M9.5 6.5h4v11h1"/><path d="M12.5 15l2 2.5-2 2.5"/></svg>
     </button>
+    <button type="button" id="btn-table" title="Table · choose rows × columns, drag to place · click a cell to type · right-click for rows and columns">
+      <svg viewBox="0 0 24 24" aria-hidden="true"><rect x="3.5" y="5" width="17" height="14" rx="1.5"/><path d="M3.5 10h17M3.5 14.5h17M9.5 5v14M15 5v14"/></svg>
+    </button>
     <button type="button" id="btn-equation" title="Equation (Typst math) · click to place · double-click one to edit">
       <svg viewBox="0 0 24 24" aria-hidden="true"><path d="M17 5H7l6 7-6 7h10"/></svg>
     </button>
@@ -1218,6 +1309,103 @@
     </div>
   </aside>
 
+  <aside class="dock dock-shape dock-table" id="dock-table" aria-label="Table" data-mode="new" hidden>
+    <div class="label" id="table-dock-title">Table</div>
+    <div class="table-new">
+      <label class="field-row">Rows <input type="number" id="table-rows" min="1" max="50" step="1" value="3" aria-label="Rows" /></label>
+      <label class="field-row">Columns <input type="number" id="table-cols" min="1" max="20" step="1" value="3" aria-label="Columns" /></label>
+      <div class="style-row">
+        <button type="button" class="style-toggle wide active" id="table-header" title="The first row is a header (bold, filled)">Header row</button>
+      </div>
+      <div class="label">Drag on the board</div>
+    </div>
+    <div class="table-existing">
+      <div class="label">Row</div>
+      <div class="style-row">
+        <button type="button" class="style-toggle" data-table-action="row-above" title="Insert a row above"><svg viewBox="0 0 24 24" aria-hidden="true"><rect x="4" y="13" width="16" height="6"/><path d="M12 4v6M9 7h6"/></svg></button>
+        <button type="button" class="style-toggle" data-table-action="row-below" title="Insert a row below"><svg viewBox="0 0 24 24" aria-hidden="true"><rect x="4" y="5" width="16" height="6"/><path d="M12 14v6M9 17h6"/></svg></button>
+        <button type="button" class="style-toggle" data-table-action="row-delete" title="Delete the row"><svg viewBox="0 0 24 24" aria-hidden="true"><rect x="4" y="9" width="16" height="6"/><path d="M9.5 10.5l5 3M14.5 10.5l-5 3"/></svg></button>
+      </div>
+      <div class="label">Column</div>
+      <div class="style-row">
+        <button type="button" class="style-toggle" data-table-action="col-left" title="Insert a column to the left"><svg viewBox="0 0 24 24" aria-hidden="true"><rect x="13" y="4" width="6" height="16"/><path d="M4 12h6M7 9v6"/></svg></button>
+        <button type="button" class="style-toggle" data-table-action="col-right" title="Insert a column to the right"><svg viewBox="0 0 24 24" aria-hidden="true"><rect x="5" y="4" width="6" height="16"/><path d="M14 12h6M17 9v6"/></svg></button>
+        <button type="button" class="style-toggle" data-table-action="col-delete" title="Delete the column"><svg viewBox="0 0 24 24" aria-hidden="true"><rect x="9" y="4" width="6" height="16"/><path d="M10.5 9.5l3 5M13.5 9.5l-3 5"/></svg></button>
+      </div>
+      <div class="style-row">
+      <button type="button" class="style-toggle" data-table-align="left" title="Align the column left"><svg viewBox="0 0 24 24" aria-hidden="true"><path d="M4 7h16M4 11h10M4 15h14M4 19h8"/></svg></button>
+      <button type="button" class="style-toggle" data-table-align="center" title="Center the column"><svg viewBox="0 0 24 24" aria-hidden="true"><path d="M4 7h16M7 11h10M5 15h14M8 19h8"/></svg></button>
+      <button type="button" class="style-toggle" data-table-align="right" title="Align the column right"><svg viewBox="0 0 24 24" aria-hidden="true"><path d="M4 7h16M10 11h10M6 15h14M12 19h8"/></svg></button>
+      </div>
+      <div class="label">Cell fill</div>
+      <div class="swatches">
+        <button type="button" class="swatch none" data-cell-fill="none" title="None"></button>
+        <button type="button" class="swatch" data-cell-fill="#fff4d6" title="#fff4d6" style="--swatch:#fff4d6"></button>
+        <button type="button" class="swatch" data-cell-fill="#d6ecff" title="#d6ecff" style="--swatch:#d6ecff"></button>
+        <button type="button" class="swatch" data-cell-fill="#dff2e1" title="#dff2e1" style="--swatch:#dff2e1"></button>
+        <button type="button" class="swatch" data-cell-fill="#f9d9d3" title="#f9d9d3" style="--swatch:#f9d9d3"></button>
+        <button type="button" class="swatch" data-cell-fill="#e6e0f5" title="#e6e0f5" style="--swatch:#e6e0f5"></button>
+        <button type="button" class="swatch" data-cell-fill="#f2f2ee" title="#f2f2ee" style="--swatch:#f2f2ee"></button>
+        <button type="button" class="swatch" data-cell-fill="#e3ebe7" title="#e3ebe7" style="--swatch:#e3ebe7"></button>
+        <button type="button" class="swatch" data-cell-fill="#c9d6df" title="#c9d6df" style="--swatch:#c9d6df"></button>
+        <button type="button" class="swatch" data-cell-fill="#ffd966" title="#ffd966" style="--swatch:#ffd966"></button>
+        <button type="button" class="swatch" data-cell-fill="#9fd3c7" title="#9fd3c7" style="--swatch:#9fd3c7"></button>
+        <button type="button" class="swatch" data-cell-fill="#ffffff" title="#ffffff" style="--swatch:#ffffff"></button>
+      </div>
+      <div class="label">Border</div>
+      <div class="swatches">
+        <button type="button" class="swatch" data-border-color="#111111" title="#111111" style="--swatch:#111111"></button>
+        <button type="button" class="swatch" data-border-color="#c64a1a" title="#c64a1a" style="--swatch:#c64a1a"></button>
+        <button type="button" class="swatch" data-border-color="#1565c0" title="#1565c0" style="--swatch:#1565c0"></button>
+        <button type="button" class="swatch" data-border-color="#2f5d50" title="#2f5d50" style="--swatch:#2f5d50"></button>
+        <button type="button" class="swatch" data-border-color="#b07d00" title="#b07d00" style="--swatch:#b07d00"></button>
+        <button type="button" class="swatch" data-border-color="#6b3fa0" title="#6b3fa0" style="--swatch:#6b3fa0"></button>
+        <button type="button" class="swatch" data-border-color="#808080" title="#808080" style="--swatch:#808080"></button>
+        <button type="button" class="swatch" data-border-color="#ffffff" title="#ffffff" style="--swatch:#ffffff"></button>
+      </div>
+      <div class="size-row">
+        <input type="range" id="table-border-width" min="0" max="8" step="0.5" value="1" aria-label="Border width" />
+        <span class="size-value" id="table-border-width-label">1</span>
+      </div>
+      <div class="label">Cell padding</div>
+      <div class="size-row">
+        <input type="range" id="table-padding" min="0" max="24" step="1" value="4" aria-label="Cell padding" />
+        <span class="size-value" id="table-padding-label">4</span>
+      </div>
+      <div class="label">Text size</div>
+      <div class="size-row">
+        <input type="range" id="table-font-size" min="8" max="72" step="1" value="16" aria-label="Text size" />
+        <span class="size-value" id="table-font-size-label">16</span>
+      </div>
+      <div class="label">Text colour</div>
+      <div class="swatches">
+        <button type="button" class="swatch" data-text-color="#111111" title="#111111" style="--swatch:#111111"></button>
+        <button type="button" class="swatch" data-text-color="#c64a1a" title="#c64a1a" style="--swatch:#c64a1a"></button>
+        <button type="button" class="swatch" data-text-color="#1565c0" title="#1565c0" style="--swatch:#1565c0"></button>
+        <button type="button" class="swatch" data-text-color="#2f5d50" title="#2f5d50" style="--swatch:#2f5d50"></button>
+        <button type="button" class="swatch" data-text-color="#b07d00" title="#b07d00" style="--swatch:#b07d00"></button>
+        <button type="button" class="swatch" data-text-color="#6b3fa0" title="#6b3fa0" style="--swatch:#6b3fa0"></button>
+        <button type="button" class="swatch" data-text-color="#808080" title="#808080" style="--swatch:#808080"></button>
+      </div>
+      <div class="label">Header</div>
+      <label class="field-row">Header rows <input type="number" id="table-header-rows" min="0" max="1000" step="1" value="1" aria-label="Header rows" /></label>
+      <div class="swatches">
+        <button type="button" class="swatch none" data-header-fill="none" title="None"></button>
+        <button type="button" class="swatch" data-header-fill="#fff4d6" title="#fff4d6" style="--swatch:#fff4d6"></button>
+        <button type="button" class="swatch" data-header-fill="#d6ecff" title="#d6ecff" style="--swatch:#d6ecff"></button>
+        <button type="button" class="swatch" data-header-fill="#dff2e1" title="#dff2e1" style="--swatch:#dff2e1"></button>
+        <button type="button" class="swatch" data-header-fill="#f9d9d3" title="#f9d9d3" style="--swatch:#f9d9d3"></button>
+        <button type="button" class="swatch" data-header-fill="#e6e0f5" title="#e6e0f5" style="--swatch:#e6e0f5"></button>
+        <button type="button" class="swatch" data-header-fill="#f2f2ee" title="#f2f2ee" style="--swatch:#f2f2ee"></button>
+        <button type="button" class="swatch" data-header-fill="#e3ebe7" title="#e3ebe7" style="--swatch:#e3ebe7"></button>
+        <button type="button" class="swatch" data-header-fill="#c9d6df" title="#c9d6df" style="--swatch:#c9d6df"></button>
+        <button type="button" class="swatch" data-header-fill="#ffd966" title="#ffd966" style="--swatch:#ffd966"></button>
+        <button type="button" class="swatch" data-header-fill="#9fd3c7" title="#9fd3c7" style="--swatch:#9fd3c7"></button>
+        <button type="button" class="swatch" data-header-fill="#ffffff" title="#ffffff" style="--swatch:#ffffff"></button>
+      </div>
+    </div>
+  </aside>
+
   <aside class="dock dock-export" id="dock-export" aria-label="Export and record" hidden>
     <div class="label">Export</div>
     <button type="button" class="export-action" id="btn-export-png" title="Download viewport PNG">PNG</button>
@@ -1254,6 +1442,23 @@
     </div>
     <div class="eq-preview"><img id="equation-preview" alt="preview" hidden /></div>
     <div class="eq-error" id="equation-error" aria-live="polite"></div>
+  </div>
+  <div id="table-menu" role="menu" aria-label="Table" hidden>
+    <button type="button" role="menuitem" data-table-action="edit">Edit cell</button>
+    <div class="menu-sep" aria-hidden="true"></div>
+    <button type="button" role="menuitem" data-table-action="row-above">Insert row above</button>
+    <button type="button" role="menuitem" data-table-action="row-below">Insert row below</button>
+    <button type="button" role="menuitem" data-table-action="col-left">Insert column left</button>
+    <button type="button" role="menuitem" data-table-action="col-right">Insert column right</button>
+    <div class="menu-sep" aria-hidden="true"></div>
+    <button type="button" role="menuitem" data-table-action="row-delete">Delete row</button>
+    <button type="button" role="menuitem" data-table-action="col-delete">Delete column</button>
+    <div class="menu-sep" aria-hidden="true"></div>
+    <div class="menu-row" role="group" aria-label="Column alignment">
+      <button type="button" data-table-align="left" title="Align the column left"><svg viewBox="0 0 24 24" aria-hidden="true"><path d="M4 7h16M4 11h10M4 15h14M4 19h8"/></svg></button>
+      <button type="button" data-table-align="center" title="Center the column"><svg viewBox="0 0 24 24" aria-hidden="true"><path d="M4 7h16M7 11h10M5 15h14M8 19h8"/></svg></button>
+      <button type="button" data-table-align="right" title="Align the column right"><svg viewBox="0 0 24 24" aria-hidden="true"><path d="M4 7h16M10 11h10M6 15h14M12 19h8"/></svg></button>
+    </div>
   </div>
   <div id="text-editor" contenteditable="true" hidden spellcheck="true" role="textbox" aria-multiline="true" aria-label="Edit text" data-placeholder="Type here"></div>
 

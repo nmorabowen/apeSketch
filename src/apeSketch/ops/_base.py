@@ -67,9 +67,26 @@ class Footprint:
         ``allow_foreign``. An op that erases only sometimes defines
         ``erased(self, page) -> tuple[str, ...]`` instead.
 
+    ``within``
+        Fields holding the id of an object the op changes only *in part* (a
+        table's cell, row or column). The lock and ``allow_foreign`` are checked
+        on it as on a target and a ``$<index>`` reference resolves there, but
+        the object as a whole is not a staleness target and is not journaled:
+        the op names the parts it writes with ``expand`` and the parts it only
+        depends on with ``reads`` (part ids, :func:`part_id`).
+    ``assigns``
+        Field holding the id of a *part* the op makes (a table's new row or
+        column): in a batch ``""`` gets a host-assigned id and ``$<index>``
+        names it afterwards, as for ``creates``, but it is not a page object
+        (nothing is stamped with an author, and it never counts as created).
+
     An op class may also define ``expand(self, page) -> tuple[str, ...]``: the
     ids it touches beyond its fields, read from the page (a frame's children,
-    a group's members). They join its footprint (:func:`op_ids` with a page).
+    a group's members, the parts of an object it writes). They join its
+    footprint (:func:`op_ids` with a page). ``reads(self, page)`` names part
+    ids the op depends on without changing them (the row a new row goes
+    before): a batch is stale when one of them was written since its base, but
+    two readers of one part never conflict.
     """
 
     creates: str | None = None
@@ -81,6 +98,8 @@ class Footprint:
     edits_expanded: bool = False
     refs: tuple[str, ...] = ()
     erases: bool = False
+    within: tuple[str, ...] = ()
+    assigns: str | None = None
 
 
 class OpProtocol(Protocol):
@@ -130,6 +149,10 @@ class OpIds:
     every_object: bool = False
     pen: bool = False
     dependents: tuple[str, ...] = ()
+    within: tuple[str, ...] = ()
+    """Objects changed in part (``Footprint.within``): locked and foreign checks only."""
+    reads: tuple[str, ...] = ()
+    """Part ids the op depends on without writing them: stale when written since the base."""
 
     def touched(self) -> tuple[str, ...]:
         """Every id the op creates, edits or erases, and what changes with them."""
@@ -162,6 +185,42 @@ def op_expansion(op: object, page: Page | None) -> tuple[str, ...]:
     return tuple(cast("Sequence[str]", found)) if isinstance(found, (tuple, list)) else ()
 
 
+def op_reads(op: object, page: Page | None) -> tuple[str, ...]:
+    """The part ids ``op`` depends on without writing them (its ``reads(page)``)."""
+    reads: object = getattr(op, "reads", None)
+    if page is None or not callable(reads):
+        return ()
+    try:
+        found: object = reads(page)
+    except DocumentError:
+        return ()  # the op itself will refuse when it applies
+    return tuple(cast("Sequence[str]", found)) if isinstance(found, (tuple, list)) else ()
+
+
+PART_SEP = "/"
+"""Separates an object id from the name of a part of it, and a part from a part inside it."""
+
+
+def part_id(owner: str, *parts: str) -> str:
+    """The pseudo-id of a part of the object ``owner``: ``"<owner>/<part>[/<part>]"``.
+
+    A part id is journaled and checked for staleness like an object id, with
+    one more rule (``History``): what holds a part holds its changes, so a
+    write to ``a/b`` conflicts with a write to ``a`` and with one to ``a/b/c``,
+    not with one to ``a/x``. An object whose parts are addressed this way keeps
+    ``/`` out of its own id.
+    """
+    return PART_SEP.join((owner, *parts))
+
+
+def part_ancestors(obj_id: str) -> tuple[str, ...]:
+    """What holds the part ``obj_id``, outermost first: ``a/b/c`` gives ``("a", "a/b")``."""
+    if PART_SEP not in obj_id:
+        return ()
+    pieces = obj_id.split(PART_SEP)
+    return tuple(PART_SEP.join(pieces[:n]) for n in range(1, len(pieces)))
+
+
 def edited_ids(op: object, page: Page) -> list[str]:
     """The existing objects ``op`` changes on ``page``: where a lock refuses it."""
     footprint = getattr(type(op), "footprint", None)
@@ -172,7 +231,15 @@ def edited_ids(op: object, page: Page) -> list[str]:
         if footprint.edits_expanded:
             named.extend(oid for oid in op_expansion(op, page) if oid not in named)
         return named
-    return list(dict.fromkeys([*_field_ids(op, footprint.targets), *op_expansion(op, page)]))
+    return list(
+        dict.fromkeys(
+            [
+                *_field_ids(op, footprint.targets),
+                *_field_ids(op, footprint.within),
+                *op_expansion(op, page),
+            ]
+        )
+    )
 
 
 def erased_ids(op: object, page: Page) -> tuple[str, ...]:
@@ -238,6 +305,8 @@ def op_ids(op: object, page: Page | None = None) -> OpIds:
         every_object=footprint.every_object,
         pen=footprint.pen,
         dependents=dependents,
+        within=tuple(_field_ids(op, footprint.within)),
+        reads=op_reads(op, page),
     )
 
 
@@ -322,13 +391,14 @@ def resolve_batch(
             raise BatchError(f"unknown op {kind!r}", index=index)
         footprint: Footprint = cls.footprint
         footprints.append(footprint)
-        named: object = raw.get(footprint.creates) if footprint.creates is not None else None
+        made_field = footprint.creates if footprint.creates is not None else footprint.assigns
+        named: object = raw.get(made_field) if made_field is not None else None
         if isinstance(named, str) and named != "":
             taken.add(named)
     for index, raw in enumerate(items):
         item: dict[str, Any] = {str(k): v for k, v in raw.items()}
         footprint = footprints[index]
-        for name in footprint.targets:
+        for name in (*footprint.targets, *footprint.within):
             value: object = item.get(name)
             if isinstance(value, str):
                 item[name] = _deref(value, index=index, created=created)
@@ -340,22 +410,23 @@ def resolve_batch(
         for name in footprint.refs:
             if name in item:
                 item[name] = _deref_ref(item[name], index=index, created=created)
-        if footprint.creates is not None:
-            value = item.get(footprint.creates)
+        made_field = footprint.creates if footprint.creates is not None else footprint.assigns
+        if made_field is not None:
+            value = item.get(made_field)
             if value == "":
                 value = assign(taken)
                 taken.add(value)
-                item[footprint.creates] = value
+                item[made_field] = value
                 assigned[index] = value
             elif isinstance(value, str) and _BATCH_REF.match(value):
                 raise BatchError(
-                    f"{footprint.creates} {value!r} is a batch reference, not an id for a new "
+                    f"{made_field} {value!r} is a batch reference, not an id for a new "
                     'object (send "" to have the host assign one)',
                     index=index,
                 )
             if isinstance(value, str):
                 created[index] = value
-            if author:
+            if author and footprint.creates is not None:
                 own: object = item.get("author", "")
                 if own == "" or own is None:
                     item["author"] = author

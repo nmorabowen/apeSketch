@@ -61,13 +61,31 @@
       "required": ["bbox", "points", "start_side", "end_side", "label", "lines"],
       "additionalProperties": false
     },
+    "table_entry": {
+      "description": "One table (tablelayout.py). bbox: its box, the column widths by the laid-out row heights. col_x and row_y: the edges of its columns and rows as offsets from the box's corner (one more than the columns / rows; the last is the width / height). row_heights: each row's height, its tallest cell's text plus 2 x cell_padding. overflow: some word is wider than its column (clipped at the cell's edge).",
+      "type": "object",
+      "properties": {
+        "bbox": { "$ref": "#/$defs/bbox" },
+        "col_x": { "type": "array", "items": { "$ref": "#/$defs/length" }, "minItems": 2 },
+        "row_y": { "type": "array", "items": { "$ref": "#/$defs/length" }, "minItems": 2 },
+        "row_heights": { "type": "array", "items": { "$ref": "#/$defs/length" }, "minItems": 1 },
+        "overflow": { "type": "boolean" },
+        "missing": { "$ref": "#/$defs/code_points" }
+      },
+      "required": ["bbox", "col_x", "row_y", "row_heights", "overflow"],
+      "additionalProperties": false
+    },
     "snapshot_layout": {
-      "description": "{page_id: {object_id: entry}} for every text box, shape (text_entry) and connector (connector_entry) of every page.",
+      "description": "{page_id: {object_id: entry}} for every text box and shape (text_entry), connector (connector_entry) and table (table_entry) of every page.",
       "type": "object",
       "additionalProperties": {
         "type": "object",
         "additionalProperties": {
-          "anyOf": [{ "$ref": "#/$defs/text_entry" }, { "$ref": "#/$defs/connector_entry" }]
+          "anyOf": [
+            { "$ref": "#/$defs/text_entry" },
+            { "$ref": "#/$defs/connector_entry" },
+            { "$ref": "#/$defs/table_entry" }
+          ]
         }
       }
     },

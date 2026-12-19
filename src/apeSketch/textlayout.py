@@ -630,6 +630,10 @@ def _place_lines(
     return out
 
 
+place_lines = _place_lines
+"""The line placement shared by text boxes, shapes and table cells (``tablelayout``)."""
+
+
 # ---------------------------------------------------------------------- shapes
 
 

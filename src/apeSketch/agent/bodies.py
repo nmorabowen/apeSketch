@@ -45,6 +45,7 @@ from apeSketch import export
 from apeSketch.geometry import BBox, bbox
 from apeSketch.kinds import kind_names, spec_of
 from apeSketch.ops import REGISTRY as OP_REGISTRY
+from apeSketch.ops._base import part_ancestors
 from apeSketch.session import WAIT_MAX_S
 from apeSketch.types import Page, PageObject
 
@@ -417,7 +418,8 @@ def _page_get(backend: Backend, args: _Args) -> Envelope:
     full = args.flag("full")
     view = backend.read_page(args.str_or_none("page"))
     objects: list[dict[str, Any]] = []
-    wanted = set(ids) if ids is not None else None
+    # STALE may name a part of an object ("<table>/<row>/<column>"): read its object.
+    wanted = {_owner(view.page, obj_id) for obj_id in ids} if ids is not None else None
     for obj in view.page.objects():
         if wanted is not None and obj.id not in wanted:
             continue
@@ -434,6 +436,14 @@ def _page_get(backend: Backend, args: _Args) -> Envelope:
         # Erased since: asked for, no longer on the page.
         result["missing"] = sorted(wanted - {obj["id"] for obj in objects})
     return _ok(result)
+
+
+def _owner(page: Page, obj_id: str) -> str:
+    """``obj_id``, or the object it is a part of when it names one on the page."""
+    if page.get(obj_id) is not None:
+        return obj_id
+    holders = part_ancestors(obj_id)
+    return holders[0] if holders and page.get(holders[0]) is not None else obj_id
 
 
 def _kind_choices() -> str:

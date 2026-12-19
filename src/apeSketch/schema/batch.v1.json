@@ -159,6 +159,29 @@
             "equation_id": { "const": "" }
           },
           "required": ["equation_id"]
+        },
+        {
+          "properties": {
+            "op": { "const": "add_table" },
+            "table_id": { "const": "" }
+          },
+          "required": ["table_id"]
+        },
+        {
+          "description": "A new row: the id is the row's, unique in its table (not an object id; the page has no object by that name).",
+          "properties": {
+            "op": { "const": "insert_row" },
+            "row_id": { "const": "" }
+          },
+          "required": ["row_id"]
+        },
+        {
+          "description": "A new column, as for a row.",
+          "properties": {
+            "op": { "const": "insert_column" },
+            "col_id": { "const": "" }
+          },
+          "required": ["col_id"]
         }
       ]
     },

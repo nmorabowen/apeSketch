@@ -48,7 +48,15 @@
         "add_connector",
         "set_connector_ends",
         "set_connector_style",
-        "erase_connector"
+        "erase_connector",
+        "add_table",
+        "set_cell",
+        "insert_row",
+        "delete_row",
+        "insert_column",
+        "delete_column",
+        "set_column",
+        "set_table_style"
       ]
     }
   },
@@ -93,7 +101,15 @@
     { "$ref": "#/$defs/add_connector" },
     { "$ref": "#/$defs/set_connector_ends" },
     { "$ref": "#/$defs/set_connector_style" },
-    { "$ref": "#/$defs/erase_connector" }
+    { "$ref": "#/$defs/erase_connector" },
+    { "$ref": "#/$defs/add_table" },
+    { "$ref": "#/$defs/set_cell" },
+    { "$ref": "#/$defs/insert_row" },
+    { "$ref": "#/$defs/delete_row" },
+    { "$ref": "#/$defs/insert_column" },
+    { "$ref": "#/$defs/delete_column" },
+    { "$ref": "#/$defs/set_column" },
+    { "$ref": "#/$defs/set_table_style" }
   ],
   "$defs": {
     "object_id": {
@@ -1196,6 +1212,285 @@
       "required": ["op", "connector_id"],
       "additionalProperties": false,
       "examples": [{ "op": "erase_connector", "connector_id": "c-load", "page_id": "p0" }]
+    },
+    "table_part_id": {
+      "description": "A row or column id: unique in its table across rows and columns, chosen by whoever makes it. A cell is addressed by (row_id, col_id), never by index.",
+      "type": "string",
+      "pattern": "^[A-Za-z0-9][A-Za-z0-9_.:\\-]{0,63}$"
+    },
+    "table_part_ref": {
+      "description": "The id of an existing row or column. In a batch it may be \"$<k>\": the row or column op k of the same batch inserted.",
+      "type": "string",
+      "pattern": "^(\\$[0-9]+|[A-Za-z0-9][A-Za-z0-9_.:\\-]{0,63})$"
+    },
+    "table_cell": {
+      "description": "A cell: plain text, or its blocks (rich runs, inline math, lists; they win over content) and an optional fill. The ops the host broadcasts carry the object form with blocks.",
+      "anyOf": [
+        { "type": "string" },
+        {
+          "type": "object",
+          "properties": {
+            "content": { "type": "string" },
+            "blocks": { "$ref": "#/$defs/blocks" },
+            "fill": { "$ref": "#/$defs/paint" }
+          },
+          "additionalProperties": false
+        }
+      ]
+    },
+    "table_column": {
+      "type": "object",
+      "properties": {
+        "id": { "$ref": "#/$defs/table_part_id" },
+        "width": { "type": "number", "minimum": 16, "default": 120 },
+        "align": { "$ref": "#/$defs/align", "default": "left" }
+      },
+      "additionalProperties": false
+    },
+    "table_cells_by_id": {
+      "type": "object",
+      "propertyNames": { "$ref": "#/$defs/table_part_id" },
+      "additionalProperties": { "$ref": "#/$defs/table_cell" }
+    },
+    "table_row": {
+      "anyOf": [
+        {
+          "type": "object",
+          "properties": {
+            "id": { "$ref": "#/$defs/table_part_id" },
+            "cells": {
+              "anyOf": [
+                { "$ref": "#/$defs/table_cells_by_id" },
+                { "type": "array", "items": { "anyOf": [{ "$ref": "#/$defs/table_cell" }, { "type": "null" }] } }
+              ]
+            }
+          },
+          "additionalProperties": false
+        },
+        { "type": "array", "items": { "anyOf": [{ "$ref": "#/$defs/table_cell" }, { "type": "null" }] } }
+      ]
+    },
+    "add_table": {
+      "description": "Place a table on top of the z-order. columns: a count, or a list of {id?, width?, align?} (or bare widths). rows: a count, or a list of {id?, cells?} (or bare lists of cells in column order); cells is {column id: cell} or a list in column order. Rows and columns with no id are numbered r1, c1, ... (the ids are in the broadcast op and in page_get). A row is as tall as its tallest cell: the text wrapped in the column width less 2 x cell_padding, plus 2 x cell_padding. The first header_rows rows are drawn bold on header_fill. Move, erase, lock, group and frame a table with the generic ops.",
+      "type": "object",
+      "properties": {
+        "op": { "const": "add_table" },
+        "table_id": { "allOf": [{ "$ref": "#/$defs/object_id" }, { "pattern": "^[^/]*$" }] },
+        "x": { "type": "number", "default": 0 },
+        "y": { "type": "number", "default": 0 },
+        "columns": {
+          "anyOf": [
+            { "type": "integer", "minimum": 1, "maximum": 200 },
+            {
+              "type": "array",
+              "items": { "anyOf": [{ "$ref": "#/$defs/table_column" }, { "type": "number", "minimum": 16 }] },
+              "minItems": 1,
+              "maxItems": 200
+            }
+          ]
+        },
+        "rows": {
+          "anyOf": [
+            { "type": "integer", "minimum": 1, "maximum": 1000 },
+            { "type": "array", "items": { "$ref": "#/$defs/table_row" }, "minItems": 1, "maxItems": 1000 }
+          ]
+        },
+        "header_rows": { "type": "integer", "minimum": 0, "default": 0 },
+        "border_color": { "$ref": "#/$defs/color", "default": "#111111" },
+        "border_width": { "type": "number", "minimum": 0, "maximum": 64, "default": 1 },
+        "cell_padding": { "type": "number", "minimum": 0, "maximum": 200, "default": 4 },
+        "font_size": { "type": "number", "exclusiveMinimum": 0, "maximum": 1000, "default": 16 },
+        "text_color": { "$ref": "#/$defs/color", "default": "#111111" },
+        "header_fill": { "$ref": "#/$defs/paint", "default": "#e3ebe7" },
+        "author": { "$ref": "#/$defs/author" },
+        "layer": { "$ref": "#/$defs/layer", "default": "tables" },
+        "page_id": { "$ref": "#/$defs/page_id" }
+      },
+      "required": ["op", "table_id", "columns", "rows"],
+      "additionalProperties": false,
+      "examples": [
+        {
+          "op": "add_table",
+          "table_id": "tb-loads",
+          "x": 80,
+          "y": 120,
+          "columns": [
+            { "id": "c1", "width": 160, "align": "left" },
+            { "id": "c2", "width": 90, "align": "right" }
+          ],
+          "rows": [
+            {
+              "id": "r1",
+              "cells": {
+                "c1": { "blocks": [{ "kind": "p", "indent": 0, "runs": [{ "text": "Load" }] }] },
+                "c2": { "blocks": [{ "kind": "p", "indent": 0, "runs": [{ "text": "kN" }] }] }
+              }
+            },
+            {
+              "id": "r2",
+              "cells": {
+                "c1": { "blocks": [{ "kind": "p", "indent": 0, "runs": [{ "text": "Dead" }] }] },
+                "c2": { "blocks": [{ "kind": "p", "indent": 0, "runs": [{ "text": "12.5" }] }], "fill": "#fff4d6" }
+              }
+            }
+          ],
+          "header_rows": 1,
+          "border_color": "#111111",
+          "border_width": 1,
+          "cell_padding": 4,
+          "font_size": 16,
+          "text_color": "#111111",
+          "header_fill": "#e3ebe7",
+          "author": "agent:mcp#1",
+          "layer": "tables",
+          "page_id": "p0"
+        }
+      ]
+    },
+    "set_cell": {
+      "description": "Write one cell, addressed by (row_id, col_id): its text (blocks, or plain content) and/or its fill; absent fields stay, fill null clears the fill. Two writers on different cells of one table both commit; a cell whose row or column was deleted since the base revision is STALE. Refused on a locked table.",
+      "type": "object",
+      "properties": {
+        "op": { "const": "set_cell" },
+        "table_id": { "$ref": "#/$defs/object_id" },
+        "row_id": { "$ref": "#/$defs/table_part_ref" },
+        "col_id": { "$ref": "#/$defs/table_part_ref" },
+        "content": { "type": "string" },
+        "blocks": { "$ref": "#/$defs/blocks" },
+        "fill": { "$ref": "#/$defs/paint" },
+        "page_id": { "$ref": "#/$defs/page_id" }
+      },
+      "required": ["op", "table_id", "row_id", "col_id"],
+      "anyOf": [{ "required": ["content"] }, { "required": ["blocks"] }, { "required": ["fill"] }],
+      "additionalProperties": false,
+      "examples": [
+        {
+          "op": "set_cell",
+          "table_id": "tb-loads",
+          "row_id": "r2",
+          "col_id": "c2",
+          "blocks": [{ "kind": "p", "indent": 0, "runs": [{ "text": "w = " }, { "text": "q L^2 / 8", "math": true }] }],
+          "page_id": "p0"
+        },
+        { "op": "set_cell", "table_id": "tb-loads", "row_id": "r2", "col_id": "c1", "fill": null, "page_id": "p0" }
+      ]
+    },
+    "insert_row": {
+      "description": "Add a row in front of row `before` (at the end without it), with optional cells {column id: cell}. row_id is yours to choose (unique among the table's rows and columns); in a batch \"\" has the host assign one (returned in ids, and \"$<index>\" names it in later ops). Inside the header, the header grows by the new row. An insert never conflicts with a cell edit or another insert; it is STALE when `before`, or a column it fills, was deleted since the base revision.",
+      "type": "object",
+      "properties": {
+        "op": { "const": "insert_row" },
+        "table_id": { "$ref": "#/$defs/object_id" },
+        "row_id": { "$ref": "#/$defs/table_part_id" },
+        "before": { "anyOf": [{ "$ref": "#/$defs/table_part_ref" }, { "type": "null" }], "default": null },
+        "cells": { "$ref": "#/$defs/table_cells_by_id" },
+        "page_id": { "$ref": "#/$defs/page_id" }
+      },
+      "required": ["op", "table_id", "row_id"],
+      "additionalProperties": false,
+      "examples": [
+        {
+          "op": "insert_row",
+          "table_id": "tb-loads",
+          "row_id": "r-live",
+          "before": "r2",
+          "cells": { "c1": { "blocks": [{ "kind": "p", "indent": 0, "runs": [{ "text": "Live" }] }] } },
+          "page_id": "p0"
+        },
+        { "op": "insert_row", "table_id": "tb-loads", "row_id": "r-total", "cells": {}, "page_id": "p0" }
+      ]
+    },
+    "delete_row": {
+      "description": "Remove a row and its cells. A table keeps at least one row (erase the table instead). STALE when a cell of the row changed since the base revision.",
+      "type": "object",
+      "properties": {
+        "op": { "const": "delete_row" },
+        "table_id": { "$ref": "#/$defs/object_id" },
+        "row_id": { "$ref": "#/$defs/table_part_ref" },
+        "page_id": { "$ref": "#/$defs/page_id" }
+      },
+      "required": ["op", "table_id", "row_id"],
+      "additionalProperties": false,
+      "examples": [{ "op": "delete_row", "table_id": "tb-loads", "row_id": "r2", "page_id": "p0" }]
+    },
+    "insert_column": {
+      "description": "Add a column in front of column `before` (at the end without it), with optional cells {row id: cell}. col_id is yours to choose; in a batch \"\" has the host assign one.",
+      "type": "object",
+      "properties": {
+        "op": { "const": "insert_column" },
+        "table_id": { "$ref": "#/$defs/object_id" },
+        "col_id": { "$ref": "#/$defs/table_part_id" },
+        "before": { "anyOf": [{ "$ref": "#/$defs/table_part_ref" }, { "type": "null" }], "default": null },
+        "width": { "type": "number", "minimum": 16, "default": 120 },
+        "align": { "$ref": "#/$defs/align", "default": "left" },
+        "cells": { "$ref": "#/$defs/table_cells_by_id" },
+        "page_id": { "$ref": "#/$defs/page_id" }
+      },
+      "required": ["op", "table_id", "col_id"],
+      "additionalProperties": false,
+      "examples": [
+        {
+          "op": "insert_column",
+          "table_id": "tb-loads",
+          "col_id": "c-note",
+          "width": 140,
+          "align": "left",
+          "cells": { "r1": { "blocks": [{ "kind": "p", "indent": 0, "runs": [{ "text": "Note" }] }] } },
+          "page_id": "p0"
+        }
+      ]
+    },
+    "delete_column": {
+      "description": "Remove a column and its cells; the columns after it shift left. A table keeps at least one column. STALE when a cell of the column changed since the base revision.",
+      "type": "object",
+      "properties": {
+        "op": { "const": "delete_column" },
+        "table_id": { "$ref": "#/$defs/object_id" },
+        "col_id": { "$ref": "#/$defs/table_part_ref" },
+        "page_id": { "$ref": "#/$defs/page_id" }
+      },
+      "required": ["op", "table_id", "col_id"],
+      "additionalProperties": false,
+      "examples": [{ "op": "delete_column", "table_id": "tb-loads", "col_id": "c2", "page_id": "p0" }]
+    },
+    "set_column": {
+      "description": "Change a column's width and/or align; absent fields stay. Rows are laid out again in the new width.",
+      "type": "object",
+      "properties": {
+        "op": { "const": "set_column" },
+        "table_id": { "$ref": "#/$defs/object_id" },
+        "col_id": { "$ref": "#/$defs/table_part_ref" },
+        "width": { "type": "number", "minimum": 16 },
+        "align": { "$ref": "#/$defs/align" },
+        "page_id": { "$ref": "#/$defs/page_id" }
+      },
+      "required": ["op", "table_id", "col_id"],
+      "anyOf": [{ "required": ["width"] }, { "required": ["align"] }],
+      "additionalProperties": false,
+      "examples": [{ "op": "set_column", "table_id": "tb-loads", "col_id": "c2", "width": 110, "align": "center", "page_id": "p0" }]
+    },
+    "set_table_style": {
+      "description": "Change the table's style; absent fields stay. header_fill null draws the header with no fill; header_rows above the number of rows means every row.",
+      "type": "object",
+      "properties": {
+        "op": { "const": "set_table_style" },
+        "table_id": { "$ref": "#/$defs/object_id" },
+        "border_color": { "$ref": "#/$defs/color" },
+        "border_width": { "type": "number", "minimum": 0, "maximum": 64 },
+        "cell_padding": { "type": "number", "minimum": 0, "maximum": 200 },
+        "font_size": { "type": "number", "exclusiveMinimum": 0, "maximum": 1000 },
+        "text_color": { "$ref": "#/$defs/color" },
+        "header_fill": { "$ref": "#/$defs/paint" },
+        "header_rows": { "type": "integer", "minimum": 0 },
+        "page_id": { "$ref": "#/$defs/page_id" }
+      },
+      "required": ["op", "table_id"],
+      "minProperties": 3,
+      "additionalProperties": false,
+      "examples": [
+        { "op": "set_table_style", "table_id": "tb-loads", "page_id": "p0", "border_color": "#2f5d50", "border_width": 1.5, "cell_padding": 6, "font_size": 18, "header_rows": 1 },
+        { "op": "set_table_style", "table_id": "tb-loads", "page_id": "p0", "header_fill": null }
+      ]
     }
   }
 }
