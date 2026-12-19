@@ -40,6 +40,8 @@ import {
   usePages as useConnectorPages,
 } from "./kinds/connector.js";
 import { midpoint as routeMidpoint } from "./kinds/routing.js";
+import { cellAt as tableCellAt, resetLayouts as resetTableLayouts } from "./kinds/table.js";
+import { createTableTool, tidyBlocks as tidyCellBlocks } from "./tabletool.js";
 
 (() => {
   const canvas = document.getElementById("board");
@@ -60,6 +62,9 @@ import { midpoint as routeMidpoint } from "./kinds/routing.js";
   const dockShape = document.getElementById("dock-shape");
   const btnConnector = document.getElementById("btn-connector");
   const dockConnector = document.getElementById("dock-connector");
+  const btnTable = document.getElementById("btn-table");
+  const dockTable = document.getElementById("dock-table");
+  const tableMenu = document.getElementById("table-menu");
   const textEditor = document.getElementById("text-editor");
   const dockStyle = document.getElementById("dock-style");
   const dockSelect = document.getElementById("dock-select");
@@ -261,6 +266,10 @@ import { midpoint as routeMidpoint } from "./kinds/routing.js";
   const CONNECTOR_STYLE_KEYS = Object.keys(connectorDefaults);
   let connectorDock = null;
   let connectorTool = null;
+  /** Tables (spec item 13): the tool, the gestures and the panel (tabletool.js). */
+  let tableTool = null;
+  /** The cell the text editor is on, {rowId, colId}, while editingKind is "table". */
+  let editingCell = null;
   /** Live ink: the ops that never erase, so need no connector pin / release. */
   const PEN_OPS = new Set(["begin_stroke", "append_points", "end_stroke"]);
   /** Which kind the text editor is on: a text box ("text") or a shape's text ("shape"). */
@@ -586,6 +595,7 @@ import { midpoint as routeMidpoint } from "./kinds/routing.js";
       scheduleOverlay();
     }
     if (connectorTool) connectorTool.cancel();
+    if (tableTool) tableTool.cancel();
     if (next !== "rule") ruleGesture = null;
     if (selectDrag) {
       selectDrag = null;
@@ -600,6 +610,7 @@ import { midpoint as routeMidpoint } from "./kinds/routing.js";
     if (btnText) btnText.classList.toggle("active", tool === "text");
     if (btnShape) btnShape.classList.toggle("active", tool === "shape");
     if (btnConnector) btnConnector.classList.toggle("active", tool === "connector");
+    if (btnTable) btnTable.classList.toggle("active", tool === "table");
     if (btnEquation) btnEquation.classList.toggle("active", tool === "equation");
     if (equationEditor && equationEditor.isOpen) equationEditor.close();
     if (tool === "select") setSelectDockOpen(true);
@@ -616,6 +627,7 @@ import { midpoint as routeMidpoint } from "./kinds/routing.js";
     updateCursor();
     syncShapeDock();
     syncConnectorDock();
+    if (tableTool) tableTool.sync();
     scheduleOverlay();
   }
 
@@ -2028,6 +2040,7 @@ import { midpoint as routeMidpoint } from "./kinds/routing.js";
   let textFontsReady = false;
   loadTextFonts().then(() => {
     textFontsReady = true;
+    resetTableLayouts();
     scheduleRedraw();
   });
 
@@ -2358,6 +2371,7 @@ import { midpoint as routeMidpoint } from "./kinds/routing.js";
 
   /** The text box `id`, or the text view of the shape or connector label `id`, or null. */
   function textOrShapeView(id) {
+    if (editingKind === "table" && editingTextId === id) return tableCellView(id, editingCell);
     return (
       getText(id) ||
       shapeTextView(getObject("shape", id)) ||
@@ -2367,12 +2381,20 @@ import { midpoint as routeMidpoint } from "./kinds/routing.js";
 
   /** What the text editor is working on, as a text-like record. */
   function editableText(id) {
+    if (editingKind === "table") return tableCellView(id, editingCell);
     if (editingKind === "connector") return connectorTextView(getObject("connector", id));
     return editingKind === "shape" ? shapeTextView(getObject("shape", id)) : getText(id);
   }
 
   /** The op that styles the text box or shape `id` (a shape's text defaults live on set_shape_text). */
   function textStyleOp(id, partial) {
+    if (getObject("table", id)) {
+      // A table's text defaults: its size and colour (bold and italic are per run).
+      const op = { op: "set_table_style", table_id: id, page_id: "p0" };
+      if (partial.font_size != null) op.font_size = partial.font_size;
+      if (partial.color != null) op.text_color = partial.color;
+      return op;
+    }
     if (getObject("connector", id)) {
       // A label's defaults: its size and colour (bold and italic are per run).
       const op = { op: "set_connector_style", connector_id: id, page_id: "p0" };
@@ -2733,6 +2755,65 @@ import { midpoint as routeMidpoint } from "./kinds/routing.js";
     };
   }
 
+  // ---- tables (spec item 13): the tool, cell editing and the panel (tabletool.js).
+
+  /** The tables in the selection, in selection order. */
+  function selectedTables() {
+    const out = [];
+    for (const key of selectedIds) {
+      const { kind, id } = Sel.parseRef(key);
+      const table = kind === "table" ? getObject("table", id) : null;
+      if (table) out.push(table);
+    }
+    return out;
+  }
+
+  tableTool = createTableTool({
+    page: () => getPage(),
+    scale: () => view.scale,
+    tool: () => tool,
+    selectedTables,
+    sendOp: (op) => sendOp(op),
+    sendOps: (ops) => sendOps(ops, { paint: true }),
+    author: () => author,
+    created(id, cell) {
+      setTool("select");
+      setSelection([Sel.refKey("table", id)]);
+      scheduleOverlay();
+      requestAnimationFrame(() => openTextEditor(id, true, "table", cell));
+    },
+    editCell: (id, cell) => openTextEditor(id, true, "table", cell),
+    editing: () =>
+      editingKind === "table" && editingTextId && editingCell
+        ? { tableId: editingTextId, ...editingCell }
+        : null,
+    commitEdit: () => commitTextEditor(),
+    cursor(name) {
+      canvas.style.cursor = name;
+    },
+    status: (msg) => setStatus(msg),
+    overlay: () => scheduleOverlay(),
+    redraw: () => scheduleRedraw(),
+    dock: dockTable,
+    menu: tableMenu,
+  });
+
+  /** A table's cell as the text editor sees it: a text-like record over the cell. */
+  function tableCellView(tableId, cell) {
+    return tableTool.cellView(getObject("table", tableId), cell);
+  }
+
+  /** Tab, Shift+Tab or Enter in a cell: commit it and edit the next one (Tab at the end adds a row). */
+  function moveTableEdit(dir) {
+    const tableId = editingTextId;
+    const cell = editingCell;
+    if (!tableId || !cell) return;
+    commitTextEditor();
+    const next = tableTool.step(tableId, cell, dir);
+    if (next) openTextEditor(tableId, true, "table", next);
+    else tableTool.setFocus(tableId, cell);
+  }
+
   function worldToScreen(x, y) {
     return { sx: x * view.scale + view.x, sy: y * view.scale + view.y };
   }
@@ -2769,13 +2850,25 @@ import { midpoint as routeMidpoint } from "./kinds/routing.js";
     return String(ev.key || "").toLowerCase();
   }
 
-  function openTextEditor(textId, selectAll, kind = "text") {
+  function openTextEditor(textId, selectAll, kind = "text", cell = null) {
     const shape = kind === "shape" ? getObject("shape", textId) : null;
     const conn = kind === "connector" ? getObject("connector", textId) : null;
-    const text = shape ? shapeTextView(shape) : conn ? connectorTextView(conn) : getText(textId);
+    // A cell being typed in is sent first: its row may grow, and so move this one.
+    if (kind === "table" && editingTextId) commitTextEditor();
+    const inCell = kind === "table" ? tableCellView(textId, cell) : null;
+    const text =
+      kind === "table"
+        ? inCell
+        : shape
+          ? shapeTextView(shape)
+          : conn
+            ? connectorTextView(conn)
+            : getText(textId);
     if (!text || !textEditor) return;
     if (text.locked) {
-      setStatus(shape ? "shape locked" : conn ? "connector locked" : "text locked");
+      setStatus(
+        inCell ? "table locked" : shape ? "shape locked" : conn ? "connector locked" : "text locked"
+      );
       return;
     }
     if (editingTextId && editingTextId !== textId) {
@@ -2783,13 +2876,18 @@ import { midpoint as routeMidpoint } from "./kinds/routing.js";
     }
     editingKind = kind;
     editingTextId = textId;
+    editingCell = inCell ? { rowId: cell.rowId, colId: cell.colId } : null;
+    if (inCell) tableTool.setFocus(textId, editingCell);
     const blocks = ensureTextBlocks(text);
-    editingTextBaseline = canonicalJson(blocks);
+    editingTextBaseline = canonicalJson(inCell ? tidyCellBlocks(blocks) : blocks);
     loadTextStyleFromObject(text);
     const topLeft = worldToScreen(text.x, text.y);
     textEditor.removeAttribute("hidden");
     textEditor.hidden = false;
-    textEditor.replaceChildren(blocksToFragment(document, blocksForEditor(blocks), text));
+    // A header cell is bold through the editor itself, not through a <b> around
+    // each run: read back, that would write the header's weight into the runs.
+    const editorDefaults = inCell ? { ...text, bold: false } : text;
+    textEditor.replaceChildren(blocksToFragment(document, blocksForEditor(blocks), editorDefaults));
     textEditor.style.left = `${Math.max(8, topLeft.sx)}px`;
     textEditor.style.top = `${Math.max(8, topLeft.sy)}px`;
     textEditor.style.width = `${Math.max(80, text.width * view.scale)}px`;
@@ -2821,10 +2919,22 @@ import { midpoint as routeMidpoint } from "./kinds/routing.js";
       textEditor.style.height = `${Math.max(40, text.height * view.scale + 11)}px`;
       growLabelEditor();
     }
+    if (inCell) {
+      // The editor covers the cell; its padding is the cell's (and the text's own
+      // 4 px), so the words wrap where the table wraps them, aligned as the column.
+      const inset = Math.max(0, (inCell.padding + 4) * view.scale - 1.5);
+      textEditor.style.textAlign = inCell.align;
+      textEditor.style.padding = `${inset}px`;
+      textEditor.style.left = `${topLeft.sx - 1.5}px`;
+      textEditor.style.top = `${topLeft.sy - 1.5}px`;
+      textEditor.style.width = `${Math.max(48, text.width * view.scale + 3)}px`;
+      textEditor.style.height = `${Math.max(24, text.height * view.scale + 3)}px`;
+      growLabelEditor();
+    }
     setTextDockOpen(true);
     ignoreTextEditorBlur = true;
     scheduleRedraw();
-    requestAnimationFrame(() => {
+    const focusEditor = () => {
       textEditor.focus({ preventScroll: true });
       if (selectAll) {
         const range = document.createRange();
@@ -2833,13 +2943,20 @@ import { midpoint as routeMidpoint } from "./kinds/routing.js";
         sel.removeAllRanges();
         sel.addRange(range);
       }
+    };
+    // From cell to cell (Tab, Enter) the keys keep coming: no frame may pass unfocused.
+    if (inCell) focusEditor();
+    requestAnimationFrame(() => {
+      if (!inCell) focusEditor();
       ignoreTextEditorBlur = false;
     });
   }
 
   /** A label editor grows with what is in it: a `$...$` source is longer than its render. */
   function growLabelEditor() {
-    if (editingKind !== "connector" || !textEditor || textEditor.hidden) return;
+    if ((editingKind !== "connector" && editingKind !== "table") || !textEditor || textEditor.hidden) {
+      return;
+    }
     const need = textEditor.scrollHeight + 3; // plus its 1.5px border (border-box)
     if (need > textEditor.offsetHeight) textEditor.style.height = `${need}px`;
   }
@@ -2848,15 +2965,25 @@ import { midpoint as routeMidpoint } from "./kinds/routing.js";
     if (!editingTextId || !textEditor) return;
     const textId = editingTextId;
     const kind = editingKind;
+    const cell = editingCell;
     const text =
-      kind === "shape" || kind === "connector" ? getObject(kind, textId) : getText(textId);
-    const edited = blocksFromEditor(htmlToBlocks(textEditor, text || {}));
+      kind === "shape" || kind === "connector" || kind === "table"
+        ? getObject(kind, textId)
+        : getText(textId);
+    const read = blocksFromEditor(htmlToBlocks(textEditor, text || {}));
+    const edited = kind === "table" ? tidyCellBlocks(read) : read;
     const baseline = editingTextBaseline;
     const view =
-      kind === "shape" ? shapeTextView(text) : kind === "connector" ? connectorTextView(text) : text;
-    const needs = text ? mathRunsOf(edited, view) : [];
+      kind === "shape"
+        ? shapeTextView(text)
+        : kind === "connector"
+          ? connectorTextView(text)
+          : kind === "table"
+            ? tableCellView(textId, cell)
+            : text;
+    const needs = text && view ? mathRunsOf(edited, view) : [];
     if (!needs.length) {
-      finishTextCommit(textId, kind, text, edited, baseline);
+      finishTextCommit(textId, kind, text, edited, baseline, false, cell);
       return;
     }
     // Inline math: its renders size the layout, so they come before the ops.
@@ -2871,7 +2998,7 @@ import { midpoint as routeMidpoint } from "./kinds/routing.js";
         }
       });
       if (reasons.length) setStatus(`math kept as text: ${reasons[0]}`);
-      finishTextCommit(textId, kind, text, demoteFailedMath(edited, failed), baseline, true);
+      finishTextCommit(textId, kind, text, demoteFailedMath(edited, failed), baseline, true, cell);
     });
   }
 
@@ -2879,22 +3006,47 @@ import { midpoint as routeMidpoint } from "./kinds/routing.js";
   function closeTextEditorDom(kind) {
     editingTextId = null;
     editingKind = "text";
+    editingCell = null;
     editingTextBaseline = "";
     textEditor.hidden = true;
     textEditor.setAttribute("hidden", "");
     textEditor.innerHTML = "";
     textEditor.style.textAlign = "";
+    textEditor.style.padding = "";
     textEditor.style.paddingTop = "";
-    if ((kind === "shape" || kind === "connector") && tool === "select") setSelectDockOpen(true);
+    if ((kind === "shape" || kind === "connector" || kind === "table") && tool === "select") {
+      setSelectDockOpen(true);
+    }
   }
 
-  function finishTextCommit(textId, kind, text, blocks, baseline, closed = false) {
+  function finishTextCommit(textId, kind, text, blocks, baseline, closed = false, cell = null) {
     const content = flattenBlocksPlain(blocks);
     if (closed) {
       // The object may have changed or gone while the renders came.
-      text = kind === "shape" || kind === "connector" ? getObject(kind, textId) : getText(textId);
+      text =
+        kind === "shape" || kind === "connector" || kind === "table"
+          ? getObject(kind, textId)
+          : getText(textId);
     }
     if (!closed) closeTextEditorDom(kind);
+    if (kind === "table") {
+      // The row or column may have been deleted by someone else meanwhile: then
+      // there is no cell to write (the host would refuse the op).
+      const there = text && cell && !text.locked && tableCellView(textId, cell);
+      if (there && canonicalJson(blocks) !== baseline) {
+        sendOp({
+          op: "set_cell",
+          table_id: textId,
+          row_id: cell.rowId,
+          col_id: cell.colId,
+          blocks,
+          page_id: "p0",
+        });
+      } else {
+        scheduleRedraw();
+      }
+      return;
+    }
     if (kind === "connector") {
       if (text && canonicalJson(blocks) !== baseline) {
         sendOp({ op: "set_connector_style", connector_id: textId, label: content, label_blocks: blocks, page_id: "p0" });
@@ -4760,6 +4912,7 @@ import { midpoint as routeMidpoint } from "./kinds/routing.js";
   function drawOverlay() {
     syncShapeDock();
     syncConnectorDock();
+    if (tableTool) tableTool.sync();
     const screenW = overlay.clientWidth;
     const screenH = overlay.clientHeight;
     octx.setTransform(dpr, 0, 0, dpr, 0, 0);
@@ -4776,7 +4929,8 @@ import { midpoint as routeMidpoint } from "./kinds/routing.js";
       !shapeCreateDrag &&
       !rule &&
       !shownClaims.length &&
-      !(connectorTool && connectorTool.showing())
+      !(connectorTool && connectorTool.showing()) &&
+      !(tableTool && tableTool.showing())
     ) {
       return;
     }
@@ -4821,6 +4975,8 @@ import { midpoint as routeMidpoint } from "./kinds/routing.js";
 
     // The connector tool's anchors and preview, and a selected connector's end handles.
     if (connectorTool) connectorTool.draw(octx, tool === "select" ? soleSelectedConnectorId() : null);
+    // The table tool's preview, a column being resized and the selected table's focus cell.
+    if (tableTool) tableTool.draw(octx);
 
     if (selectDrag) {
       octx.lineWidth = 1.5 / view.scale;
@@ -5384,6 +5540,7 @@ import { midpoint as routeMidpoint } from "./kinds/routing.js";
       removeSelectionKey(Sel.refKey(kindName, id));
       if (editingTextId === id) {
         editingTextId = null;
+        editingCell = null;
         if (textEditor) textEditor.hidden = true;
       }
     },
@@ -5398,6 +5555,10 @@ import { midpoint as routeMidpoint } from "./kinds/routing.js";
     },
     get editingTextId() {
       return editingTextId;
+    },
+    /** The cell of table `editingTextId` in the editor, {rowId, colId}, or null (kinds/table.js). */
+    get editingCell() {
+      return editingKind === "table" ? editingCell : null;
     },
     get textFontsReady() {
       return textFontsReady;
@@ -6143,6 +6304,16 @@ import { midpoint as routeMidpoint } from "./kinds/routing.js";
       return;
     }
 
+    // Table tool: drag to set the new table's width (a click makes a default one).
+    if (tool === "table") {
+      try {
+        canvas.setPointerCapture(ev.pointerId);
+      } catch (_) {}
+      tableTool.begin(p, ev.pointerId);
+      ev.preventDefault();
+      return;
+    }
+
     // Equation tool: a click opens the equation editor there (on an equation: edits it).
     if (tool === "equation") {
       const hit = pickTopObjectAt(p.x, p.y);
@@ -6210,6 +6381,18 @@ import { midpoint as routeMidpoint } from "./kinds/routing.js";
           ev.preventDefault();
           return;
         }
+        if (topRef && topRef.kind === "table") {
+          // A double tap on a table edits the cell under it.
+          const cell = tableCellAt(getObject("table", topRef.id), p.x, p.y);
+          if (cell) {
+            lastSelectPress = null;
+            if (selectDrag) selectDrag = null;
+            setSelection([top]);
+            pendingTextEdit = { textId: topRef.id, selectAll: true, kind: "table", cell };
+            ev.preventDefault();
+            return;
+          }
+        }
         const hit = pickShapeToEditAt(p.x, p.y);
         const ref = hit ? Sel.parseRef(hit) : null;
         if (ref) {
@@ -6220,6 +6403,12 @@ import { midpoint as routeMidpoint } from "./kinds/routing.js";
           ev.preventDefault();
           return;
         }
+      }
+      // A selected table: drag a column border to resize the column (a press in a
+      // cell is remembered: released without a drag, it edits the cell).
+      if (!additive && ev.button === 0 && tableTool.down(p, ev.pointerId)) {
+        ev.preventDefault();
+        return;
       }
       // The end handles of a selected connector: drag one to bind it or free it.
       const soleConnector = soleSelectedConnectorId();
@@ -6481,6 +6670,14 @@ import { midpoint as routeMidpoint } from "./kinds/routing.js";
       return;
     }
 
+    if (tableTool) {
+      if (tableTool.move(p, ev.pointerId)) {
+        ev.preventDefault();
+        return;
+      }
+      if (ev.buttons === 0) tableTool.hover(p);
+    }
+
     if (ruleGesture && ruleGesture.pointerId === ev.pointerId) {
       applyRuleGesture(raw);
       scheduleOverlay();
@@ -6670,6 +6867,16 @@ import { midpoint as routeMidpoint } from "./kinds/routing.js";
       return;
     }
 
+    if (tableTool && tableTool.up(ev.pointerId)) {
+      try {
+        canvas.releasePointerCapture(ev.pointerId);
+      } catch (_) {}
+      ev.preventDefault();
+      return;
+    }
+    // A press in a cell of the selected table, released without a drag: edit that cell.
+    const tableTap = tableTool && !pendingTextEdit ? tableTool.tapped(ev.pointerId) : null;
+
     if (textCreateDrag && textCreateDrag.pointerId === ev.pointerId) {
       try {
         canvas.releasePointerCapture(ev.pointerId);
@@ -6708,9 +6915,15 @@ import { midpoint as routeMidpoint } from "./kinds/routing.js";
       try {
         canvas.releasePointerCapture(ev.pointerId);
       } catch (_) {}
+      const stayed = selectionMoveGesture.dx === 0 && selectionMoveGesture.dy === 0;
       commitSelectionMove(selectionMoveGesture);
       selectionMoveGesture = null;
       scheduleOverlay();
+      if (tableTap && stayed) {
+        requestAnimationFrame(() => {
+          openTextEditor(tableTap.tableId, true, "table", tableTap);
+        });
+      }
       ev.preventDefault();
       return;
     }
@@ -6733,7 +6946,7 @@ import { midpoint as routeMidpoint } from "./kinds/routing.js";
         canvas.releasePointerCapture(ev.pointerId);
       } catch (_) {}
       requestAnimationFrame(() => {
-        openTextEditor(pending.textId, pending.selectAll, pending.kind || "text");
+        openTextEditor(pending.textId, pending.selectAll, pending.kind || "text", pending.cell || null);
       });
       ev.preventDefault();
       return;
@@ -6870,6 +7083,11 @@ import { midpoint as routeMidpoint } from "./kinds/routing.js";
       }
       if (connectorTool && connectorTool.cancel()) {
         setStatus("connector cancelled");
+        ev.preventDefault();
+        return;
+      }
+      if (tableTool && tableTool.cancel()) {
+        setStatus("table cancelled");
         ev.preventDefault();
         return;
       }
@@ -7148,6 +7366,18 @@ import { midpoint as routeMidpoint } from "./kinds/routing.js";
         commitTextEditor();
         ev.preventDefault();
       }
+      if (editingKind === "table" && !ev.isComposing) {
+        // In a cell: Tab / Shift+Tab to the next / previous cell, Enter to the one
+        // below (Shift+Enter is a new line in the cell).
+        const dir =
+          ev.key === "Tab" ? (ev.shiftKey ? "prev" : "next") : ev.key === "Enter" && !ev.shiftKey ? "down" : null;
+        if (dir) {
+          ev.preventDefault();
+          ev.stopPropagation();
+          moveTableEdit(dir);
+          return;
+        }
+      }
       if (ev.key === "Tab") {
         ev.preventDefault();
         document.execCommand(ev.shiftKey ? "outdent" : "indent");
@@ -7270,6 +7500,7 @@ import { midpoint as routeMidpoint } from "./kinds/routing.js";
   }
   if (btnShape) btnShape.onclick = () => setTool("shape");
   if (btnConnector) btnConnector.onclick = () => setTool("connector");
+  if (btnTable) btnTable.onclick = () => setTool("table");
   if (btnEquation) btnEquation.onclick = () => setTool("equation");
   if (textSizeInput) {
     textSizeInput.oninput = () => {
@@ -7429,7 +7660,18 @@ import { midpoint as routeMidpoint } from "./kinds/routing.js";
   canvas.addEventListener("pointermove", onMove);
   canvas.addEventListener("pointerup", onUp);
   canvas.addEventListener("pointercancel", onUp);
-  canvas.addEventListener("contextmenu", (ev) => ev.preventDefault());
+  canvas.addEventListener("contextmenu", (ev) => {
+    ev.preventDefault();
+    // A right click on a table: the row / column menu for the cell under it.
+    if (!tableTool || tool !== "select" || isPanning) return;
+    const p = pointerWorldRaw(ev);
+    const top = pickTopObjectAt(p.x, p.y);
+    const ref = top ? Sel.parseRef(top) : null;
+    if (!ref || ref.kind !== "table") return;
+    if (editingTextId) commitTextEditor();
+    setSelection([top]);
+    tableTool.openMenu(ref.id, p, ev.clientX, ev.clientY);
+  });
 
   resize();
   updateZoomLabel();

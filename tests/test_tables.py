@@ -1369,3 +1369,253 @@ def test_the_batch_schema_takes_part_refs_and_host_assigned_part_ids() -> None:
     bad = copy.deepcopy(batch)
     bad["ops"][3]["row_id"] = "has space"
     assert list(validator.iter_errors(bad))
+
+
+# ---------------------------------------------------------------- the board, under node
+
+# What the board keeps on a table that the saved form has too (it also carries id, kind, layer).
+BOARD_FIELDS = (
+    "table_id", "x", "y", "columns", "rows", "header_rows", "border_color", "border_width",
+    "cell_padding", "font_size", "text_color", "header_fill", "locked",
+)  # fmt: skip
+
+
+@pytest.fixture(scope="module")
+def board() -> dict[str, Any]:
+    node = shutil.which("node")
+    if node is None:
+        pytest.skip("node is not installed")
+    done = subprocess.run(
+        [node, str(Path(__file__).parent / "js" / "table_board.mjs"), str(STATIC)],
+        capture_output=True, text=True, timeout=60, check=False,
+    )  # fmt: skip
+    assert done.returncode == 0, done.stderr
+    result: dict[str, Any] = json.loads(done.stdout)
+    return result
+
+
+def _board_view(table: dict[str, Any] | None) -> dict[str, Any] | None:
+    return None if table is None else {key: table.get(key) for key in BOARD_FIELDS}
+
+
+def _host_view(doc: Document) -> dict[str, Any] | None:
+    table = doc.page().tables.get("tb")
+    return None if table is None else _board_view(json.loads(json.dumps(table.to_dict())))
+
+
+def test_board_applies_every_table_op_as_the_host_does(board: dict[str, Any]) -> None:
+    """Each step on the board leaves the table the host has after the same ops."""
+    doc = Document()
+    assert len(board["steps"]) == len(board["forward"]) > 20
+    seen: set[str] = set()
+    for ops, after in zip(board["steps"], board["forward"], strict=True):
+        for op in ops:
+            seen.add(op["op"])
+            doc.apply_dict(copy.deepcopy(op))
+        assert _host_view(doc) == _board_view(after), ops
+    assert seen >= set(TABLE_OPS)
+
+
+def test_board_undo_and_redo_of_every_table_op_replay_on_the_host(board: dict[str, Any]) -> None:
+    """Undo walks back through every state and redo forward again; the host follows the ops."""
+    validator = _validator(OPS_SCHEMA)
+    steps, forward = board["steps"], board["forward"]
+    count = len(steps)
+    doc = Document()
+    for ops in steps:
+        for op in ops:
+            doc.apply_dict(copy.deepcopy(op))
+    for k, (ops, after) in enumerate(zip(board["undo_ops"], board["back"], strict=True)):
+        want = forward[count - 2 - k] if count - 2 - k >= 0 else None
+        assert _board_view(after) == _board_view(want), steps[count - 1 - k]
+        assert ops, steps[count - 1 - k]
+        for op in ops:
+            assert [e.message for e in validator.iter_errors(op)] == [], op
+            doc.apply_dict(copy.deepcopy(op))
+        assert _host_view(doc) == _board_view(after), ops
+    assert doc.page().tables == {}
+    for k, (ops, after) in enumerate(zip(board["redo_ops"], board["again"], strict=True)):
+        assert _board_view(after) == _board_view(forward[k]), steps[k]
+        for op in ops:
+            assert [e.message for e in validator.iter_errors(op)] == [], op
+            doc.apply_dict(copy.deepcopy(op))
+        assert _host_view(doc) == _board_view(after), ops
+
+
+def test_board_leaves_a_locked_table_alone_as_the_host_does(board: dict[str, Any]) -> None:
+    assert board["locked"] == {"unchanged": True, "inverses": [0] * 7}
+
+
+def test_board_undo_is_trimmed_to_what_is_left_of_the_table(board: dict[str, Any]) -> None:
+    """An undo sends only what the host will take after another writer's changes."""
+
+    def replay(case: dict[str, Any], mine: dict[str, Any], theirs: list[dict[str, Any]]) -> None:
+        doc = _doc_for_board()
+        for op in (mine, *theirs, *case["sent"]):
+            if op["op"] != "erase_stroke":
+                doc.apply_dict(copy.deepcopy(op))
+        assert _host_view(doc) == _board_view(case["table"])
+
+    row = board["trimmed_insert"]
+    assert [op["op"] for op in row["sent"]] == ["insert_row"]
+    # The row it stood before is gone (it goes last), and so is one of its columns.
+    assert "before" not in row["sent"][0] and list(row["sent"][0]["cells"]) == ["c1"]
+    replay(row, {"op": "delete_row", "table_id": "tb", "row_id": "r2"}, [
+        {"op": "delete_column", "table_id": "tb", "col_id": "c2"},
+        {"op": "delete_row", "table_id": "tb", "row_id": "r3"},
+    ])  # fmt: skip
+    column = board["trimmed_column"]
+    assert [op["op"] for op in column["sent"]] == ["insert_column"]
+    assert "before" not in column["sent"][0] and list(column["sent"][0]["cells"]) == ["r1"]
+    replay(column, {"op": "delete_column", "table_id": "tb", "col_id": "c2"}, [
+        {"op": "delete_row", "table_id": "tb", "row_id": "r2"},
+        {"op": "delete_column", "table_id": "tb", "col_id": "c3"},
+    ])  # fmt: skip
+    # A cell whose row is gone, and any op on a table locked since: nothing to send
+    # for the table (history.js then undoes the step before, here the stroke).
+    for name in ("dropped_cell", "locked_undo"):
+        assert [op["op"] for op in board[name]["sent"]] == ["erase_stroke"], name
+    assert [c["id"] for c in board["locked_undo"]["table"]["columns"]] == ["c1", "c2", "c3", "mine"]
+    # Fields another writer set since are theirs: only what this step changed goes back.
+    assert board["width_undo"]["sent"] == [
+        {"op": "set_column", "table_id": "tb", "col_id": "c1", "page_id": "p0", "width": 100}
+    ]
+    assert board["width_undo"]["table"]["columns"][0] == {
+        "id": "c1", "width": 100, "align": "center"
+    }  # fmt: skip
+    assert [op["op"] for op in board["insert_undo"]["sent"]] == ["delete_row"]
+
+
+def _doc_for_board() -> Document:
+    """The table of tests/js/table_board.mjs (ADD)."""
+    doc = Document()
+    doc.apply_dict({
+        "op": "add_table", "table_id": "tb", "x": 10, "y": 20, "header_rows": 1,
+        "columns": [{"id": "c1", "width": 100}, {"id": "c2", "width": 80, "align": "right"},
+                    {"id": "c3", "width": 60, "align": "center"}],
+        "rows": [
+            {"id": "r1", "cells": {"c1": "Item", "c2": "Qty", "c3": "Unit"}},
+            {"id": "r2", "cells": {"c1": "Bolt", "c2": {"content": "4", "fill": "#fff4d6"}}},
+            {"id": "r3", "cells": {"c1": {"blocks": [_p("Nut ", {"text": "M20", "bold": True})]},
+                                   "c3": "pc"}},
+        ],
+    })  # fmt: skip
+    return doc
+
+
+def test_board_reads_a_cell_back_in_its_stored_form(board: dict[str, Any]) -> None:
+    """What the editor hands back is tidied to what ``set_cell`` stores, so an untouched
+    cell sends nothing and a blank last line is not kept."""
+    tidy = board["tidy"]
+    assert tidy["untouched_blank"] == tidy["none"] == [_p("")]
+    assert tidy["text"] == [_p("Load")]
+    assert tidy["rich"] == [
+        _p({"text": "a", "bold": True}, {"text": "b", "color": "#c64a1a"}), _p(""), _p("c")
+    ]  # fmt: skip
+    assert tidy["list"] == [_p("x", kind="ul", indent=1), _p("", kind="ul")]
+    for blocks in tidy.values():
+        doc = _doc(
+            {"op": "set_cell", "table_id": "tb", "row_id": "r2", "col_id": "c1", "blocks": blocks}
+        )
+        stored = [block.to_dict() for block in _tb(doc).cell("r2", "c1").blocks]
+        assert stored == blocks
+
+
+def test_every_board_script_is_served_and_named_in_the_page() -> None:
+    html = (STATIC / "board.html").read_text(encoding="utf-8")
+    for name in ("btn-table", "dock-table", "table-menu"):
+        assert f'id="{name}"' in html, name
+    assert (STATIC / "tabletool.js").is_file()
+    assert 'from "./tabletool.js"' in (STATIC / "board.js").read_text(encoding="utf-8")
+
+
+# ---------------------------------------------------------------- connectors bound to a table
+
+
+def _linked() -> Document:
+    """The table, a shape to its right, and connector ``k`` from the table's bottom to it."""
+    doc = _doc(
+        {"op": "add_shape", "shape_id": "s", "x": 400, "y": 300, "width": 80, "height": 40},
+        {"op": "add_connector", "connector_id": "k",
+         "start": {"object_id": "tb", "side": "bottom", "anchor": 0.5},
+         "end": {"object_id": "s", "side": "left"}},
+    )  # fmt: skip
+    return doc
+
+
+def _points(doc: Document) -> list[list[float]]:
+    points: list[list[float]] = page_layout(doc.page())["k"]["points"]
+    return points
+
+
+def test_a_connector_binds_to_a_table_by_its_box() -> None:
+    doc = _linked()
+    box = bbox(_tb(doc))
+    assert box is not None
+    assert _points(doc)[0] == [(box.min_x + box.max_x) / 2, box.max_y]
+    assert doc.page().connectors["k"].start.object_id == "tb"
+
+
+def test_a_table_op_that_changes_its_size_moves_the_connector_without_writing_it() -> None:
+    doc = _linked()
+    start = _points(doc)[0]
+    base = doc.revision
+    doc.apply_batch([_cell("r2", "c1", "Anchor bolt with a long description that wraps")],
+                    base_revision=base, author=A)  # fmt: skip
+    doc.apply_batch([{"op": "insert_row", "table_id": "tb", "row_id": "n"}], author=A)
+    doc.apply_batch([{"op": "set_column", "table_id": "tb", "col_id": "c1", "width": 160}],
+                    author=A)  # fmt: skip
+    grown = bbox(_tb(doc))
+    assert grown is not None
+    moved = _points(doc)[0]
+    assert moved == [(grown.min_x + grown.max_x) / 2, grown.max_y]
+    assert moved[0] > start[0] and moved[1] > start[1]
+    assert sorted(doc.changes_since(base).touched()["p0"]) == ["tb/c1/@", "tb/n", "tb/r2/c1"]
+    # So a writer restyling the connector meanwhile is not stale against any of them.
+    doc.apply_batch(
+        [{"op": "set_connector_style", "connector_id": "k", "color": "#c64a1a"}],
+        base_revision=base, author=A,
+    )  # fmt: skip
+
+
+def test_binding_a_connector_while_a_cell_is_edited_commits_both_ways() -> None:
+    bind = {"op": "add_connector", "connector_id": "k2",
+            "start": {"object_id": "tb"}, "end": {"x": 500, "y": 500}}  # fmt: skip
+    doc, stale = _race([_cell("r2", "c1", "Anchor")], [bind])
+    assert stale is None and doc.page().connectors["k2"].start.object_id == "tb"
+    doc, stale = _race([bind], [_cell("r2", "c1", "Anchor")])
+    assert stale is None and _grid(doc)[1][0] == "Anchor"
+    # Erasing the table is another matter: there is nothing left to bind to.
+    doc = _doc()
+    base = doc.revision
+    doc.apply_batch([{"op": "erase", "ids": ["tb"]}], base_revision=base, author=A)
+    with pytest.raises(BatchError, match="unknown object 'tb'"):
+        doc.apply_batch([bind], base_revision=base, author=A)
+
+
+def test_erasing_a_table_frees_the_connector_end_and_undo_binds_it_again() -> None:
+    doc = _linked()
+    start = _points(doc)[0]
+    saved = _tb(doc).to_dict()
+    base = doc.revision
+    doc.apply_batch([{"op": "erase", "ids": ["tb"]}], base_revision=base, author=A)
+    freed = doc.page().connectors["k"].start
+    assert freed.object_id is None and [freed.x, freed.y] == start
+    assert _points(doc)[0] == start
+    assert sorted(doc.changes_since(base).touched()["p0"]) == ["k", "tb"]
+    # What the board's undo sends: the table again, then the end bound as it was.
+    doc.apply_batch([
+        {"op": "add_table", **{k: v for k, v in saved.items() if k not in ("id", "kind", "z")}},
+        {"op": "set_connector_ends", "connector_id": "k",
+         "start": {"object_id": "tb", "side": "bottom", "anchor": 0.5}},
+    ], author=A)  # fmt: skip
+    assert doc.page().connectors["k"].start.object_id == "tb" and _points(doc)[0] == start
+
+
+def test_deleting_a_row_under_a_bound_connector_keeps_it_bound() -> None:
+    doc = _linked()
+    before = _points(doc)[0]
+    doc.apply_batch([DELETE_R2, DELETE_C2], author=A)
+    assert doc.page().connectors["k"].start.object_id == "tb"
+    after = _points(doc)[0]
+    assert after[0] < before[0] and after[1] < before[1]
