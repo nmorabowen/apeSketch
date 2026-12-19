@@ -23,8 +23,9 @@ one of its functions runs.
 
 from __future__ import annotations
 
+import math
 from collections.abc import Mapping
-from dataclasses import dataclass
+from dataclasses import dataclass, field
 
 from apeSketch.kinds.table import TableCell, TableObject
 from apeSketch.textlayout import (
@@ -46,11 +47,22 @@ class TableLayout:
     (``len(columns) + 1`` of them, the last is the width); ``row_y`` those of
     the row edges from its ``y`` (the last is the height). ``cells`` maps
     ``(row id, column id)`` to the cell's text layout, for every cell.
+
+    ``style`` and ``sources`` say what each cell was laid out from (its
+    blocks, text width and header flag), so a later layout of the changed
+    table lays out again only the cells that differ (``layout_table``'s
+    ``reuse``).
     """
 
     col_x: tuple[float, ...]
     row_y: tuple[float, ...]
     cells: Mapping[tuple[str, str], TextLayout]
+    style: tuple[object, ...] = ()
+    sources: Mapping[tuple[str, str], tuple[object, float, bool]] = field(
+        default_factory=dict[tuple[str, str], tuple[object, float, bool]],
+        compare=False,
+        repr=False,
+    )
 
     @property
     def width(self) -> float:
@@ -92,22 +104,86 @@ def layout_cell(
     )
 
 
-def layout_table(table: TableObject) -> TableLayout:
-    """Measure ``table``: every cell laid out, every row as tall as its tallest cell."""
+def layout_table(table: TableObject, reuse: TableLayout | None = None) -> TableLayout:
+    """Measure ``table``: every cell laid out, every row as tall as its tallest cell.
+
+    With ``reuse`` (an earlier layout of this table), a cell whose blocks,
+    text width, header flag and table font are what they were takes its old
+    text layout instead of being laid out again: after one ``set_cell`` on a
+    full table, one cell is measured, not ten thousand. The result is the
+    same either way.
+    """
+    style: tuple[object, ...] = (table.font_size, table.text_color or DEFAULT_COLOR)
+    old = reuse.sources if reuse is not None and reuse.style == style else None
     col_x = [0.0]
     for column in table.columns:
         col_x.append(col_x[-1] + column.width)
     row_y = [0.0]
     cells: dict[tuple[str, str], TextLayout] = {}
+    sources: dict[tuple[str, str], tuple[object, float, bool]] = {}
     for index, row in enumerate(table.rows):
         header = table.is_header(index)
         tallest = 0.0
         for column in table.columns:
-            laid = layout_cell(table, row.cells.get(column.id, _BLANK), column.width, header)
-            cells[(row.id, column.id)] = laid
+            key = (row.id, column.id)
+            cell = row.cells.get(column.id, _BLANK)
+            width = cell_text_width(table, column.width)
+            hit = old.get(key) if old is not None else None
+            if (
+                reuse is not None
+                and hit is not None
+                and hit[1] == width
+                and hit[2] == header
+                and (hit[0] is cell.blocks or hit[0] == cell.blocks)
+            ):
+                laid = reuse.cells[key]
+            else:
+                laid = layout_cell(table, cell, column.width, header)
+            cells[key] = laid
+            sources[key] = (cell.blocks, width, header)
             tallest = max(tallest, laid.text_height)
         row_y.append(row_y[-1] + tallest + 2 * table.cell_padding)
-    return TableLayout(col_x=tuple(col_x), row_y=tuple(row_y), cells=cells)
+    return TableLayout(
+        col_x=tuple(col_x), row_y=tuple(row_y), cells=cells, style=style, sources=sources
+    )
+
+
+def _layout_key(table: TableObject) -> tuple[object, ...]:
+    """What a layout depends on besides the cells' text, compared on every cache hit.
+
+    Cheap to build, so a change that missed ``TableObject.touch`` to the
+    style, the column widths or the rows and columns themselves still lays
+    the table out again. The cells' text is what ``touch`` alone covers.
+    """
+    return (
+        table.font_size,
+        table.cell_padding,
+        table.text_color,
+        table.header_rows,
+        tuple((column.id, column.width) for column in table.columns),
+        tuple(row.id for row in table.rows),
+    )
+
+
+def cached_layout(table: TableObject) -> TableLayout:
+    """``layout_table(table)``, kept until the table changes (``kinds.table.LayoutSlot``).
+
+    Everything that needs a table's grid goes through here: its box (and so
+    every connector bound to it), the snapshot ``layout`` map, the SVG and PDF
+    export. A table of ``MAX_CELLS`` long cells takes about a second to lay
+    out; without the cache that second was paid by every snapshot and by every
+    op on the page that routed a bound connector. After a change, the cells
+    that did not change keep their text layout (``LayoutSlot.previous``).
+    """
+    slot = table.layout_slot
+    key = _layout_key(table)
+    entry = slot.entry  # one read: a snapshot may lay out a copy on another thread
+    if entry is not None and entry[0] == key and isinstance(entry[1], TableLayout):
+        return entry[1]
+    before: object = entry[1] if entry is not None else slot.previous
+    laid = layout_table(table, before if isinstance(before, TableLayout) else None)
+    slot.entry = (key, laid)
+    return laid
 
 
 @dataclass(frozen=True, slots=True)
@@ -130,7 +206,7 @@ class DrawnCell:
 def draw_cells(table: TableObject, laid: TableLayout | None = None) -> list[DrawnCell]:
     """Every cell of ``table``, row by row, as the board paints it."""
     if laid is None:
-        laid = layout_table(table)
+        laid = cached_layout(table)
     pad = table.cell_padding
     out: list[DrawnCell] = []
     for r, row in enumerate(table.rows):
@@ -176,11 +252,11 @@ def table_layout_entry(table: TableObject) -> dict[str, object]:
     heights. ``overflow`` is true when some word is wider than its column (the
     board clips it at the cell's edge).
     """
-    laid = layout_table(table)
+    laid = cached_layout(table)
+    room = {column.id: cell_text_width(table, column.width) + 1e-9 for column in table.columns}
     overflow = False
     for (_row_id, col_id), layout in laid.cells.items():
-        column = table.column(col_id)
-        if column is not None and layout.text_width > cell_text_width(table, column.width) + 1e-9:
+        if layout.text_width > room.get(col_id, math.inf):
             overflow = True
             break
     entry: dict[str, object] = {

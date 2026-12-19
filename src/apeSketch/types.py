@@ -160,11 +160,12 @@ class Page:
     background: str = "#f4f0e6"
     z_order: list[str] = field(default_factory=list[str])
     by_kind: dict[ObjectKind, dict[str, PageObject]] = field(default_factory=_empty_collections)
-    # Who authored each object this page has erased (id -> author), so a
-    # person's undo may bring an agent's object back under its own author
-    # (``Document.may_restore``). Kept in memory only: never saved, not compared.
-    erased_authors: dict[str, str] = field(
-        default_factory=dict[str, str], compare=False, repr=False
+    # Each object this page has erased, as it was saved (id -> ``to_dict()``),
+    # so a person's undo may bring an agent's object back, unchanged, under its
+    # own author (``Document.may_restore``). An entry goes when the id is on the
+    # page again. Kept in memory only: never saved, not compared.
+    erased: dict[str, dict[str, object]] = field(
+        default_factory=dict[str, dict[str, object]], compare=False, repr=False
     )
 
     def __post_init__(self) -> None:
@@ -279,7 +280,7 @@ class Page:
                 name: {oid: obj.copy() for oid, obj in objs.items()}
                 for name, objs in self.by_kind.items()
             },
-            erased_authors=dict(self.erased_authors),
+            erased=dict(self.erased),
         )
 
     # ---- mutation (the Document calls these; ops are the only writer)
@@ -334,6 +335,7 @@ class Page:
     def _store(self, obj: PageObject) -> None:
         spec = spec_of(obj)
         self.by_kind[spec.name][obj.id] = obj
+        self.erased.pop(obj.id, None)
         if spec.attach is not None:
             spec.attach(obj, self)
 
@@ -350,7 +352,7 @@ class Page:
             )
         del self.by_kind[obj.kind][obj_id]
         self.z_order.remove(obj_id)
-        self.erased_authors[obj_id] = obj.author
+        self.erased[obj_id] = obj.to_dict()
         # Objects that refer to it (a frame's children) let it go.
         for spec in kind_specs():
             if spec.forget is not None:
@@ -361,7 +363,7 @@ class Page:
     def clear(self) -> None:
         for objs in self.by_kind.values():
             for oid, obj in objs.items():
-                self.erased_authors[oid] = obj.author
+                self.erased[oid] = obj.to_dict()
             objs.clear()
         self.z_order.clear()
 
@@ -379,7 +381,7 @@ class Page:
         for objs in self.by_kind.values():
             drop = [oid for oid in objs if oid not in kept]
             for oid in drop:
-                self.erased_authors[oid] = objs[oid].author
+                self.erased[oid] = objs[oid].to_dict()
                 del objs[oid]
             gone.extend(drop)
         if not gone:
@@ -448,6 +450,7 @@ class Page:
     @classmethod
     def from_dict(cls, data: dict[str, object]) -> Page:
         """Load a page in either shape: v1 (``z_order``) or v0 (three order lists)."""
+        data = _without_slashes(data)
         if "z_order" not in data:
             return cls.from_v0_dict(data)
         page_id, width, height, background = cls._header(data)
@@ -487,6 +490,7 @@ class Page:
         That is the order ``export.page_to_svg`` drew v0 pages in. Within
         each kind the v0 order list wins; objects it misses follow in map order.
         """
+        data = _without_slashes(data)
         page_id, width, height, background = cls._header(data)
         by_kind = cls._collections(page_id, data)
         order: list[str] = []
@@ -593,6 +597,67 @@ def _keyed(raw: object, spec: KindSpec) -> dict[str, PageObject]:
             raise ValueError(f"{spec.collection} entry keyed {key!r} has id {obj.id!r}")
         out[key] = obj
     return out
+
+
+_ID_LISTS = frozenset({"z_order", "children", *(key for _, key in V0_DRAW_ORDER)})
+"""Saved fields that list object ids (the draw order, a frame's children, v0's orders)."""
+
+
+def _without_slashes(data: dict[str, object]) -> dict[str, object]:
+    """``data`` with every object and group id that holds ``/`` renamed (``/`` -> ``-``).
+
+    Since the part ids of spec item 13, ``/`` separates an object from a part
+    of it in the journal (``ops._base.require_id`` refuses it in a new id). A
+    file saved before may hold such an id; it loads under a new name, free on
+    the page, and every reference to it follows: map keys, ``id`` and
+    ``*_id`` fields (a connector end's ``object_id``, ``group_id``), and the
+    lists of ids (``z_order``, a frame's ``children``). Text is not touched.
+    ``data`` is returned as it is when nothing needs renaming.
+    """
+    used: set[str] = set()
+    for spec in kind_specs():
+        objs = data.get(spec.collection)
+        if not isinstance(objs, dict):
+            continue
+        for key, obj in cast("dict[object, object]", objs).items():
+            if isinstance(key, str):
+                used.add(key)
+            if isinstance(obj, dict):
+                group = cast("dict[str, object]", obj).get("group_id")
+                if isinstance(group, str):
+                    used.add(group)
+    bad = sorted(oid for oid in used if "/" in oid)
+    if not bad:
+        return data
+    rename: dict[str, str] = {}
+    for old in bad:
+        base = old.replace("/", "-")
+        new, n = base, 2
+        while new in used:
+            new, n = f"{base}-{n}", n + 1
+        used.add(new)
+        rename[old] = new
+    _log.warning("page ids renamed on load (an id may not hold '/'): %s", rename)
+
+    def fix(value: object, key: str | None) -> object:
+        if isinstance(value, dict):
+            return {
+                (rename.get(k, k) if isinstance(k, str) and key in collections else k): fix(
+                    v, k if isinstance(k, str) else None
+                )
+                for k, v in cast("dict[object, object]", value).items()
+            }
+        if isinstance(value, list):
+            items = cast("list[object]", value)
+            if key in _ID_LISTS:
+                return [rename.get(v, v) if isinstance(v, str) else fix(v, None) for v in items]
+            return [fix(v, None) for v in items]
+        if isinstance(value, str) and key is not None and (key == "id" or key.endswith("_id")):
+            return rename.get(value, value)
+        return value
+
+    collections = {spec.collection for spec in kind_specs()}
+    return cast("dict[str, object]", fix(data, None))
 
 
 def _refuse_shared_ids(page_id: str, by_kind: Mapping[ObjectKind, Mapping[str, Any]]) -> None:

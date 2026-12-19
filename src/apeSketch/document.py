@@ -33,7 +33,7 @@ from dataclasses import dataclass, replace
 from pathlib import Path
 from typing import Any, cast
 
-from apeSketch import mathrender, structure
+from apeSketch import limits, mathrender, structure
 from apeSketch.errors import BatchError, DocumentError, StaleError
 from apeSketch.history import Changes, History, Revision, make_revision
 from apeSketch.ops import (
@@ -69,9 +69,14 @@ from apeSketch.ops._base import (
     Footprint,
     OpIds,
     actor_tag,
+    batch_strings,
+    bound_to,
     edited_ids,
+    erased_ids,
     is_agent,
     op_ids,
+    part_id,
+    part_tag,
     resolve_batch,
 )
 from apeSketch.substrate import canonical_json, write_text_atomic
@@ -296,7 +301,10 @@ class Document:
         A person's undo re-creates what they erased with its original author,
         which may be an agent; the host refuses a person who names an agent
         author except here: a creating op whose id is not on its page now and
-        whose author is the one that page recorded when it erased that id.
+        that, applied to a scratch copy of the page, makes exactly the object
+        that page erased (same kind, content, geometry and author; ``z`` aside).
+        So the exception restores an agent's work; it never puts new words
+        under an agent's name. The record goes once the id is back.
         """
         name: object = data.get("op")
         cls = REGISTRY.get(name) if isinstance(name, str) else None
@@ -309,10 +317,27 @@ class Document:
         if not isinstance(obj_id, str) or not obj_id or not isinstance(author, str):
             return False
         with self._lock:
-            page = self._pages.get(page_id if isinstance(page_id, str) and page_id else "p0")
+            pid = page_id if isinstance(page_id, str) and page_id else "p0"
+            page = self._pages.get(pid)
             if page is None or page.get(obj_id) is not None:
                 return False
-            return page.erased_authors.get(obj_id) == author
+            before = page.erased.get(obj_id)
+            if before is None or before.get("author") != author:
+                return False
+            scratch = Document()
+            scratch._pages = {pid: page.copy()}
+            scratch._active_page_id = pid
+        try:
+            scratch.apply_dict(dict(data))
+        except Exception:  # noqa: BLE001 - any refusal means "not a restore"
+            return False
+        made = scratch._pages[pid].get(obj_id)
+        if made is None:
+            return False
+        after = made.to_dict()
+        return {k: v for k, v in after.items() if k != "z"} == {
+            k: v for k, v in before.items() if k != "z"
+        }
 
     def apply_batch(
         self,
@@ -456,14 +481,18 @@ class Document:
         mathrender.require_op(op)  # inline math must render here (spec item 11)
         page_id: object = getattr(op, "page_id", None)
         # A connector end bound to an object the op erases is freed where it was
-        # (kinds/connector.py): note the bound ends first. Live ink erases nothing.
+        # (kinds/connector.py): note those ends first. Only those: pinning routes
+        # a connector, and an op that erases nothing (live ink, an edit) pins none.
         footprint = getattr(type(op), "footprint", None)
         page = self._peek_page(page_id)
-        pins = (
-            structure.pin_bindings(page)
-            if page is not None and not (isinstance(footprint, Footprint) and footprint.pen)
-            else {}
-        )
+        pins: dict[str, object] = {}
+        if page is not None and not (isinstance(footprint, Footprint) and footprint.pen):
+            try:
+                erased = erased_ids(op, page)
+            except DocumentError:
+                erased = ()  # the op refuses when it runs
+            if erased:
+                pins = structure.pin_bindings(page, only=bound_to(page, erased))
         self._run(op, page_id)
         if pins:
             after = self._peek_page(page_id)
@@ -512,7 +541,34 @@ class Document:
                     continue
                 return candidate
 
-        wire, assigned = resolve_batch(items, author=author, assign=assign)
+        ptag = part_tag(author)
+        counters.setdefault(ptag, self._id_counters.get(ptag, 0))
+        mentioned: set[str] | None = None
+
+        def assign_part(taken: Collection[str], owner: str | None, page_id: str) -> str:
+            # A row or column id must be free in its own table: not one it has
+            # (they are not page objects, and a reloaded Document's counters
+            # start again at 0), not one the batch names, not one the journal
+            # saw in that table (a deleted row's old writers stay STALE).
+            nonlocal mentioned
+            if mentioned is None:
+                mentioned = batch_strings(items)
+            page = self._pages.get(page_id)
+            obj = page.get(owner) if page is not None and owner is not None else None
+            parts_of: object = getattr(obj, "part_ids", None)
+            existing = cast("Collection[str]", parts_of()) if callable(parts_of) else ()
+            while True:
+                counters[ptag] += 1
+                candidate = f"{ptag}-{counters[ptag]}"
+                if candidate in taken or candidate in existing or candidate in mentioned:
+                    continue
+                if owner is not None and self._history.knows(part_id(owner, candidate)):
+                    continue
+                return candidate
+
+        wire, assigned = resolve_batch(
+            items, author=author, assign=assign, assign_part=assign_part
+        )
         resolved: list[Op] = []
         for index, item in enumerate(wire):
             try:
@@ -889,7 +945,8 @@ class Document:
             fields = _str_keyed(item)
             if fields is None:
                 raise DocumentError("ops entries must be objects")
-            ops_items.append(fields)
+            # A file from before the numeric bounds (apeSketch.limits) still opens.
+            ops_items.append(limits.repair_numbers(fields))
         pages_raw: object = data.get("pages")
 
         if ops_items and not (is_v1 and pages_raw is not None):
@@ -911,11 +968,13 @@ class Document:
             fields = _str_keyed(page_data)
             if not isinstance(pid, str) or fields is None:
                 raise DocumentError("invalid page entry")
+            # A number out of range (apeSketch.limits) is pulled to its bound: an old board opens.
+            fields = limits.repair_numbers(fields)
             try:
                 page = Page.from_dict(fields) if is_v1 else Page.from_v0_dict(fields)
             except DocumentError:
                 raise
-            except ValueError as exc:
+            except (ValueError, OverflowError) as exc:
                 raise DocumentError(f"page {pid!r}: {exc}") from exc
             if page.page_id != pid:
                 raise DocumentError(f"page keyed {pid!r} has page_id {page.page_id!r}")

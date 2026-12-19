@@ -35,6 +35,15 @@ export const DEFAULT_COLUMN_WIDTH = 120;
 export const MIN_COLUMN_WIDTH = 16;
 export const MAX_ROWS = 1000;
 export const MAX_COLUMNS = 200;
+/** Rows x columns, at most (kinds/table.py MAX_CELLS): every cell is a text box to lay out. */
+export const MAX_CELLS = 10000;
+
+/** Whether one more row (`dr` 1) or column (`dc` 1) still fits under MAX_ROWS, MAX_COLUMNS, MAX_CELLS. */
+export function canGrow(table, dr, dc) {
+  const rows = table.rows.length + dr;
+  const columns = table.columns.length + dc;
+  return rows <= MAX_ROWS && columns <= MAX_COLUMNS && rows * columns <= MAX_CELLS;
+}
 export const TABLE_DEFAULTS = Object.freeze({
   header_rows: 0,
   border_color: "#111111",
@@ -504,7 +513,7 @@ const ops = {
   },
   insert_row(page, op) {
     const table = open(page, op);
-    if (!table || partIds(table).has(op.row_id) || table.rows.length >= MAX_ROWS) return;
+    if (!table || partIds(table).has(op.row_id) || !canGrow(table, 1, 0)) return;
     let at = table.rows.length;
     if (op.before != null) {
       at = rowIndex(table, op.before);
@@ -529,7 +538,7 @@ const ops = {
   },
   insert_column(page, op) {
     const table = open(page, op);
-    if (!table || partIds(table).has(op.col_id) || table.columns.length >= MAX_COLUMNS) return;
+    if (!table || partIds(table).has(op.col_id) || !canGrow(table, 0, 1)) return;
     let at = table.columns.length;
     if (op.before != null) {
       at = columnIndex(table, op.before);
@@ -684,7 +693,7 @@ const applicable = {
   },
   insert_row(op, page) {
     const table = open(page, op);
-    if (!table || partIds(table).has(op.row_id) || table.rows.length >= MAX_ROWS) return null;
+    if (!table || partIds(table).has(op.row_id) || !canGrow(table, 1, 0)) return null;
     const next = { ...op, cells: keptCells(op.cells, (id) => !!columnOf(table, id)) };
     if (next.before != null && rowIndex(table, next.before) < 0) delete next.before;
     return next;
@@ -695,7 +704,7 @@ const applicable = {
   },
   insert_column(op, page) {
     const table = open(page, op);
-    if (!table || partIds(table).has(op.col_id) || table.columns.length >= MAX_COLUMNS) return null;
+    if (!table || partIds(table).has(op.col_id) || !canGrow(table, 0, 1)) return null;
     const next = { ...op, cells: keptCells(op.cells, (id) => !!rowOf(table, id)) };
     if (next.before != null && columnIndex(table, next.before) < 0) delete next.before;
     return next;

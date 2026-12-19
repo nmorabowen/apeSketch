@@ -12,12 +12,13 @@ and check ``allow_foreign`` (:func:`resolve_batch`, :func:`op_ids`).
 
 from __future__ import annotations
 
-import math
+import hashlib
 import re
 from collections.abc import Callable, Collection, Mapping, Sequence
 from dataclasses import dataclass
 from typing import Any, ClassVar, Protocol, TypeVar, cast
 
+from apeSketch import limits
 from apeSketch.errors import BatchError, DocumentError
 from apeSketch.kinds import kind_specs
 from apeSketch.types import InkPoint, Page
@@ -327,6 +328,46 @@ def actor_tag(author: str) -> str:
     return _TAG_UNSAFE.sub("-", author).strip("-") or "agent"
 
 
+PART_TAG_MAX = 40
+"""The longest actor tag in an assigned part id: ``<tag>-<n>`` must stay a valid row or
+column id (``kinds.table.PART_ID_RE``, 64 characters at most)."""
+
+
+def part_tag(author: str) -> str:
+    """:func:`actor_tag`, cut to ``PART_TAG_MAX`` characters for a part id.
+
+    A longer tag keeps its start and gains a hash of the whole, so two long
+    tags that share a start still get different prefixes.
+    """
+    tag = actor_tag(author)
+    if len(tag) <= PART_TAG_MAX:
+        return tag
+    digest = hashlib.blake2s(tag.encode("utf-8"), digest_size=4).hexdigest()
+    head = tag[: PART_TAG_MAX - len(digest) - 1].rstrip("-")
+    return f"{head}-{digest}"
+
+
+def batch_strings(items: Sequence[Mapping[str, Any]]) -> set[str]:
+    """Every string anywhere in the wire ops (keys and values, at any depth).
+
+    What a part id assigned in the batch must not be: a row the batch names
+    itself, in an ``add_table`` or an ``insert_row``, is not on any page yet.
+    """
+    out: set[str] = set()
+    todo: list[object] = list(items)
+    while todo:
+        item = todo.pop()
+        if isinstance(item, str):
+            out.add(item)
+        elif isinstance(item, Mapping):
+            for key, value in cast("Mapping[object, object]", item).items():
+                todo.append(key)
+                todo.append(value)
+        elif isinstance(item, (list, tuple)):
+            todo.extend(cast("Sequence[object]", item))
+    return out
+
+
 def _deref_ref(value: object, *, index: int, created: Mapping[int, str]) -> object:
     """A ``refs`` field's value with ``$<k>`` resolved: an id, a list of ids, or an
     object whose ``object_id`` names one (a connector end)."""
@@ -364,12 +405,17 @@ def resolve_batch(
     *,
     author: str,
     assign: Callable[[Collection[str]], str],
+    assign_part: Callable[[Collection[str], str | None, str], str] | None = None,
 ) -> tuple[list[dict[str, Any]], dict[int, str]]:
     """Resolve the batch-only id forms in wire ops; return the ops and the assigned ids.
 
     - A creating op (``add_*``, ``begin_stroke``) whose id is ``""`` gets
       ``assign(taken)``, where ``taken`` holds the ids the batch itself gives
       new objects; the returned map is ``{op index: assigned id}``.
+    - An op making a part of an object (``Footprint.assigns``: a table's row)
+      whose id is ``""`` gets ``assign_part(taken, owner, page_id)`` instead,
+      where ``owner`` is the (resolved) id in its ``within`` field: a part id
+      must be free in its own object, which ``assign`` cannot see.
     - Any target id written ``"$<k>"`` becomes the id op ``k`` created, where
       ``k`` is an earlier index in this batch. A new id may not look like that.
     - With a batch ``author``, a creating op takes it when its own ``author``
@@ -413,7 +459,18 @@ def resolve_batch(
         made_field = footprint.creates if footprint.creates is not None else footprint.assigns
         if made_field is not None:
             value = item.get(made_field)
-            if value == "":
+            if value == "" and footprint.assigns is not None and assign_part is not None:
+                owner: object = item.get(footprint.within[0]) if footprint.within else None
+                page_id: object = item.get("page_id", "p0")
+                value = assign_part(
+                    taken,
+                    owner if isinstance(owner, str) else None,
+                    page_id if isinstance(page_id, str) else "p0",
+                )
+                taken.add(value)
+                item[made_field] = value
+                assigned[index] = value
+            elif value == "":
                 value = assign(taken)
                 taken.add(value)
                 item[made_field] = value
@@ -438,10 +495,27 @@ def resolve_batch(
     return resolved, assigned
 
 
+_SLASH_ALLOWED = frozenset({"page_id", "asset_id"})
+"""Id fields that never name a page object or a group, so may hold ``/``."""
+
+
 def require_id(name: str, value: str) -> str:
+    """``value`` stripped; refused when empty, or when an object or group id holds ``/``.
+
+    ``/`` separates an object's id from the name of a part of it
+    (:func:`part_id`): the journal reads ``a/b`` as part ``b`` of object ``a``,
+    so an object called ``a/b`` would share its changes with ``a`` (a lost
+    update, or a false ``STALE``). A file saved before the rule has its ids
+    renamed when it loads (``types.Page.from_dict``).
+    """
     stripped = value.strip()
     if stripped == "":
         raise DocumentError(f"{name} must be a non-empty string")
+    if PART_SEP in stripped and name not in _SLASH_ALLOWED:
+        raise DocumentError(
+            f"{name} {stripped!r} must not contain {PART_SEP!r} "
+            f"(it names a part of an object, as in a table's <table>{PART_SEP}<row>)"
+        )
     return stripped
 
 
@@ -453,13 +527,9 @@ def require_str(data: dict[str, Any], key: str) -> str:
 
 
 def finite(name: str, value: object) -> float:
-    """``value`` as a float: a number (not a bool) that is neither NaN nor infinite."""
-    if isinstance(value, bool) or not isinstance(value, (int, float)):
-        raise DocumentError(f"{name} must be a number")
-    number = float(value)
-    if not math.isfinite(number):
-        raise DocumentError(f"{name} must be finite")
-    return number
+    """``value`` as a float: a number (not a bool) that is finite and inside the bound
+    for the wire field ``name`` (:mod:`apeSketch.limits`); never ``OverflowError``."""
+    return limits.field(name, value)
 
 
 def points_from_raw(raw: object) -> tuple[InkPoint, ...]:
@@ -471,7 +541,7 @@ def points_from_raw(raw: object) -> tuple[InkPoint, ...]:
             raise DocumentError("each point must be a list of numbers")
         try:
             # float() would take a string such as "nan": finite numbers only.
-            points.append(InkPoint.from_list([finite("point", v) for v in item]))
+            points.append(InkPoint.from_list(limits.point_values(item)))
         except (TypeError, ValueError) as exc:
             raise DocumentError(f"invalid point: {exc}") from exc
     return tuple(points)

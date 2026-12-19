@@ -31,7 +31,7 @@
  *   binds(obj), bindOps(obj, pageId, recreated), pin(obj, page),
  *   release(obj, pinned, page)   optional: ids it is bound to (a connector), the
  *                                ops that bind it again, and the erase-frees-end
- *                                rule (structure.js pinBindings / releaseBindings)
+ *                                rule (structure.js pinErased / releaseBindings)
  *   undo                         {snapshot(obj, pageId, page) -> ops,
  *                                 invert: {op_name(op, page, pageId) -> ops},
  *                                 applicable: {op_name(op, page) -> op | null}}
@@ -170,6 +170,7 @@ export const Kinds = Object.freeze({
   lockedAmong: Structure.lockedAmong,
   restoreOps: Structure.restoreOps,
   pinBindings: Structure.pinBindings,
+  pinErased: Structure.pinErased,
   releaseBindings: Structure.releaseBindings,
   objectBounds: Structure.objectBounds,
   structureOps: Structure.structureOps,

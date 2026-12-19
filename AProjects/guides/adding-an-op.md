@@ -21,7 +21,15 @@ edited (ADR 0011). Checklist:
      of an object".
    - `@register` decorator (from `ops._base`)
    - `__post_init__` validation (use `require_id`, raise
-     `DocumentError`)
+     `DocumentError`). Every number goes through `apeSketch.limits`
+     (`limits.field(name, value)` picks the bound from the wire field name;
+     `coord`, `size`, `font_size` name it): finite, inside `COORD_MAX` /
+     `SIZE_MAX` / `FONT_SIZE_MAX` / `WIRE_NUMBER_MAX`, and never a bare
+     `float(value)` (a JSON integer past a float's range raises
+     `OverflowError`). A new numeric field name needs its row in
+     `limits.COORD_KEYS` / `SIZE_KEYS` / `FONT_KEYS`, or it gets the generous
+     default; `op_from_dict` already refuses any number out of range by its
+     field name, before your class runs
    - `to_dict(self)` returning the wire payload (include `"op":
      self.kind` and `page_id`)
    - `@classmethod from_payload(cls, data, page_id)` parsing the wire
@@ -43,7 +51,9 @@ edited (ADR 0011). Checklist:
      not at all. `Page.copy` (`types.py`) copies every registered kind
      through its own `copy`, which is how a batch stays atomic;
    - add behavior tests for the Document handler in the matching
-     `tests/test_*.py`.
+     `tests/test_*.py`;
+   - add the op's numeric fields to `_cases` in `tests/test_limits.py`: a
+     number past its bound, and a huge integer, must each be a refusal.
 6. **Client**: mirror the op in its kind's board module
    (`static/kinds/<kind>.js`, `ops`), give it an undo inverse there
    (`undo.invert`, `undo.applicable`; ADR 0015), and emit it where the

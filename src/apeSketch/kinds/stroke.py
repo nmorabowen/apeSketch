@@ -13,6 +13,7 @@ from collections.abc import Mapping
 from dataclasses import dataclass, field, replace
 from typing import Any, ClassVar
 
+from apeSketch import limits
 from apeSketch.kinds._base import (
     BBox,
     KindSpec,
@@ -131,7 +132,7 @@ class StrokeStyle:
             raise ValueError("style.fill must be a colour string or null")
         return cls(
             color=color,
-            width=float(width),
+            width=limits.size("style.width", width),
             kind=kind,
             tip=tip,
             dash=dash,

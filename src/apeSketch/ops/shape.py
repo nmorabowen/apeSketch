@@ -8,11 +8,11 @@ height rises to what the text needs and never falls.
 
 from __future__ import annotations
 
-import math
 from collections.abc import Callable
 from dataclasses import dataclass
 from typing import Any, ClassVar, Final
 
+from apeSketch import limits
 from apeSketch.errors import DocumentError
 from apeSketch.kinds import shape as shape_kind
 from apeSketch.ops._base import Footprint, blocks_tuple, register, require_id, require_str
@@ -43,11 +43,7 @@ def _checked(check: Callable[[Any], object], value: Any) -> Any:
 
 
 def _finite(name: str, value: object) -> float:
-    if isinstance(value, bool) or not isinstance(value, (int, float)):
-        raise DocumentError(f"{name} must be a number")
-    if not math.isfinite(float(value)):
-        raise DocumentError(f"{name} must be finite")
-    return float(value)
+    return limits.field(name, value)
 
 
 def _number(data: dict[str, Any], key: str, default: float | None = None) -> float | None:
