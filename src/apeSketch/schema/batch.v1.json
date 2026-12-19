@@ -335,7 +335,7 @@
       "additionalProperties": false
     },
     "revert_request": {
-      "description": "The body of POST /api/revert (ADR 0016 A2): roll revision rev back as one new revision. What rev created goes, what it edited or erased is as before; nothing else is touched. An agent rolls back its own revisions; for another actor's, allow_foreign lists each object the rollback changes that the agent did not create. A person may roll back any revision. Clients then receive a broadcast (a rollback that only removes what rev created, as an erase) or, when object states are put back, a snapshot.",
+      "description": "The body of POST /api/revert (ADR 0016 A2): roll revision rev back as one new revision. What rev created goes, what it edited or erased is as before; nothing else is touched. An agent rolls back its own revisions; for another actor's, allow_foreign lists each object the rollback changes that the agent did not create. A person may roll back any revision. Clients then receive an incremental broadcast, never a snapshot: a batch with an erase when rev only created objects, else a rollback message with the objects in their new state, the ids removed and the draw order (revert.rollback_patch).",
       "type": "object",
       "properties": {
         "rev": { "type": "integer", "minimum": 1 },

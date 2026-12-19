@@ -169,6 +169,9 @@ async def handle_client(
     snapshot = session.attach(on_message)
     try:
         await websocket.send(safe_dumps(snapshot))
+        cursors = session.presence_message()
+        if cursors["cursors"]:
+            await websocket.send(safe_dumps(cursors))  # agents already at work (spec item 15)
 
         async def sender() -> None:
             while True:

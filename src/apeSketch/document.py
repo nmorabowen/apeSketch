@@ -106,6 +106,7 @@ from apeSketch.revert import (
     RestoreBackground,
     RestoreObject,
     inverse_ops,
+    rollback_patch,
     same_state,
     state_conflicts,
     wire_ops,
@@ -371,13 +372,16 @@ class RevertResult:
 
     ``wire`` is the same change as registered ops, proved equal on a copy of the
     pages, for a client that only knows the wire vocabulary (a board); ``None``
-    when the rollback has no such form (``revert.wire_ops``): send a snapshot.
+    when the rollback has no such form (``revert.wire_ops``): send ``patch``.
+    ``patch`` is what the rollback made of each page it changed
+    (``revert.rollback_patch``), for a board to apply in place; never a snapshot.
     """
 
     revision: Revision
     reverted: int
     ops: tuple[InverseOp, ...]
     wire: tuple[Op, ...] | None = None
+    patch: tuple[dict[str, Any], ...] = ()
 
     @property
     def rev(self) -> int:
@@ -943,6 +947,11 @@ class Document:
                 for page_id, names in watched.items()
             )
             wire = self._wire_equivalent(ops, staged)
+            patch = (
+                rollback_patch(self._pages, staged, watched)
+                if wire is None and staged
+                else ()
+            )
             self._pages.update(staged)
             self._revision += 1
             made = Revision(
@@ -956,7 +965,7 @@ class Document:
                 reverts=rev,
             )
             self._history.record(made, own_records)
-            return RevertResult(revision=made, reverted=rev, ops=ops, wire=wire)
+            return RevertResult(revision=made, reverted=rev, ops=ops, wire=wire, patch=patch)
 
     def _wire_equivalent(
         self, ops: tuple[InverseOp, ...], staged: Mapping[str, Page]

@@ -15,7 +15,9 @@ what the boards are sent).
 For agents (spec 0.7): ``GET /api/changes?since=N`` (the revision journal),
 ``GET /api/wait?rev=N&timeout=s`` (long-poll until the revision moves),
 ``GET /api/claims``, and ``POST /api/claims`` / ``/api/claims/release`` (an
-attached actor's "working here" regions, display only).
+attached actor's "working here" regions, display only), and
+``POST /api/presence`` / ``GET /api/presence`` (an attached actor's cursor,
+shown for a few seconds, never part of the Document; spec item 15).
 """
 
 from __future__ import annotations
@@ -51,6 +53,7 @@ from apeSketch.host.qr_svg import board_qr_svg
 from apeSketch.host.session_store import SessionStore
 from apeSketch.host.ws import WsControl
 from apeSketch.limits import safe_dumps
+from apeSketch.presence import PresenceError
 from apeSketch.session import WAIT_MAX_S, SketchSession, error_response, internal_response
 from apeSketch.substrate import (
     canonical_json,
@@ -501,7 +504,7 @@ class SessionHttpHandler(BaseHTTPRequestHandler):
         if path == "/api/pair":
             self._send_json(200, self.server.pair_payload())
             return
-        if path in ("/api/changes", "/api/wait", "/api/claims"):
+        if path in ("/api/changes", "/api/wait", "/api/claims", "/api/presence"):
             self._send_agent_read(path, parse_qs(parsed.query))
             return
         if path == "/api/perf/summary":
@@ -605,6 +608,9 @@ class SessionHttpHandler(BaseHTTPRequestHandler):
             return
         if parsed.path in ("/api/claims", "/api/claims/release"):
             self._post_claim(parsed.path, caller)
+            return
+        if parsed.path == "/api/presence":
+            self._post_presence(caller)
             return
         if parsed.path == "/api/perf":
             try:
@@ -864,8 +870,51 @@ class SessionHttpHandler(BaseHTTPRequestHandler):
                 if not timeout >= 0:
                     raise DocumentError("timeout must be a non-negative number")
                 body = session.wait_for_change(rev, min(timeout, WAIT_MAX_S))
+            elif path == "/api/presence":
+                body = {"cursors": session.presence_cursors(_first(query, "page"))}
             else:
                 body = {"claims": session.claims(_first(query, "page"))}
+        except DocumentError as exc:
+            self._send_json(400, {"error": str(exc)})
+            return
+        self._send_json(200, body)
+
+    def _post_presence(self, caller: Caller) -> None:
+        """``POST /api/presence`` ``{x, y, page_id?, label?, ttl?}`` shows an attached actor's
+        cursor; ``{clear: true}`` ends it. 200 ``{shown, throttled, expires_in}`` or
+        ``{cleared}``; 403 for a caller that is not an attached actor."""
+        try:
+            payload = self._read_json_object()
+        except (json.JSONDecodeError, UnicodeDecodeError):
+            self._send_json(400, {"error": "invalid JSON"})
+            return
+        except DocumentError as exc:
+            self._send_json(400, {"error": str(exc)})
+            return
+        if caller.actor is None:
+            self._send_auth_error(
+                AuthError(403, "a cursor is an attached agent's: POST /api/agents/attach first")
+            )
+            return
+        session = self.server.session
+        try:
+            if payload.get("clear") is True:
+                body = session.clear_presence(caller.actor)
+            else:
+                unknown = sorted(set(payload) - {"x", "y", "page_id", "label", "ttl", "clear"})
+                if unknown:
+                    raise PresenceError(f"unknown presence field(s): {', '.join(unknown)}")
+                page_id: object = payload.get("page_id")
+                if page_id is not None and not isinstance(page_id, str):
+                    raise PresenceError("page_id must be a string")
+                body = session.set_presence(
+                    caller.actor,
+                    page_id=page_id,
+                    x=payload.get("x"),
+                    y=payload.get("y"),
+                    label=payload.get("label"),
+                    ttl=payload.get("ttl"),
+                )
         except DocumentError as exc:
             self._send_json(400, {"error": str(exc)})
             return

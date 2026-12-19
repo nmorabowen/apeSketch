@@ -741,7 +741,7 @@ def _post_board(host: LiveHost) -> int:
     return int(made["rev"])
 
 
-def test_post_revert_rolls_back_and_broadcasts_a_snapshot(tmp_path: Path) -> None:
+def test_post_revert_rolls_back_and_broadcasts_a_rollback_not_a_snapshot(tmp_path: Path) -> None:
     with LiveHost(tmp_path / "root", document=board()) as host:
         rev = _post_board(host)
         status, _ = host.post(
@@ -757,12 +757,18 @@ def test_post_revert_rolls_back_and_broadcasts_a_snapshot(tmp_path: Path) -> Non
                 "applied": 2,
                 "touched": {"p0": ["a-note", "t1"]},
             }
-            seen = client.recv_until(lambda m: m.get("type") == "snapshot")
-        snapshot = seen[-1]["document"]
-        assert snapshot["revision"] == rev + 2
-        page = snapshot["pages"]["p0"]
-        assert "a-note" not in page["texts"] and page["texts"]["t1"]["content"] == "first"
-        assert "ink-1" in page["strokes"]
+            message = client.recv()
+        # One incremental message, no snapshot: what the rollback made of the page.
+        assert message["type"] == "rollback"
+        assert message["rev"] == rev + 2 and message["reverts"] == rev
+        assert message["author"] == A and message["note"] == f"revert r{rev}"
+        (patch,) = message["pages"]
+        assert patch["page_id"] == "p0" and patch["remove"] == ["a-note"]
+        assert patch["set"]["t1"]["content"] == "first"
+        assert "a-note" not in patch["z_order"] and "ink-1" in patch["z_order"]
+        page = host.session.document.page()
+        assert page.get("a-note") is None and page.texts["t1"].content == "first"
+        assert "ink-1" in page.strokes  # the person's later ink stays
         status, changes = host.get(f"/api/changes?since={rev + 1}")
         assert changes["revisions"][0]["reverts"] == rev
         assert changes["revisions"][0]["author"] == A

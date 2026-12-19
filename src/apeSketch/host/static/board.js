@@ -29,6 +29,9 @@ import { innerOf, insideShape, layoutShape, outlinePath } from "./kinds/shape.js
 import { flattenBlocksPlain } from "./kinds/text.js";
 import { blocksToFragment } from "./editordom.js";
 import { createResync } from "./resync.js";
+import { createPresence, drawCursors } from "./presence.js";
+import { applyRollback } from "./rollback.js";
+import { JOURNAL_WINDOW, createAgentPanel, objectLabel } from "./agentpanel.js";
 import { createShapeDock } from "./shapedock.js";
 import { createConnectorDock } from "./connectordock.js";
 import { createConnectorTool } from "./connectortool.js";
@@ -132,6 +135,12 @@ import { createTableTool, tidyBlocks as tidyCellBlocks } from "./tabletool.js";
    */
   let claims = [];
   let claimTimer = null;
+  /**
+   * Agents' cursors (spec item 15): display only, painted on the overlay, never
+   * on the board canvas, so no export, recording or save can carry them.
+   */
+  const presence = createPresence();
+  let presenceTimer = null;
   let currentStrokeId = null;
   let flushTimer = null;
   /**
@@ -1833,6 +1842,33 @@ import { createTableTool, tidyBlocks as tidyCellBlocks } from "./tabletool.js";
     const pid = (documentState && documentState.active_page_id) || "p0";
     const now = performance.now();
     return claims.filter((c) => c.page_id === pid && c.until > now);
+  }
+
+  function setPresence(list) {
+    presence.set(list);
+    schedulePresenceExpiry();
+    paintPresence();
+  }
+
+  function schedulePresenceExpiry() {
+    if (presenceTimer !== null) clearTimeout(presenceTimer);
+    presenceTimer = null;
+    const wait = presence.nextExpiry();
+    if (wait === null) return;
+    presenceTimer = setTimeout(() => {
+      presenceTimer = null;
+      schedulePresenceExpiry();
+      paintPresence();
+    }, wait + 20);
+  }
+
+  /** Repaint the overlay for a cursor, but never while a stroke is being drawn (IQ-1). */
+  function paintPresence() {
+    if (!currentStrokeId) scheduleOverlay();
+  }
+
+  function pageCursors() {
+    return presence.size ? presence.live((documentState && documentState.active_page_id) || "p0") : [];
   }
 
   function drawClaims(list) {
@@ -4922,6 +4958,7 @@ import { createTableTool, tidyBlocks as tidyCellBlocks } from "./tabletool.js";
     const hasSelectionUi =
       selectedIds.size > 0 || selectDrag || singleBox || selectedImageId || selectedTextId;
     const shownClaims = pageClaims();
+    const shownCursors = pageCursors();
     if (
       !hasSelectionUi &&
       !eraserCursor &&
@@ -4929,6 +4966,7 @@ import { createTableTool, tidyBlocks as tidyCellBlocks } from "./tabletool.js";
       !shapeCreateDrag &&
       !rule &&
       !shownClaims.length &&
+      !shownCursors.length &&
       !(connectorTool && connectorTool.showing()) &&
       !(tableTool && tableTool.showing())
     ) {
@@ -4939,6 +4977,7 @@ import { createTableTool, tidyBlocks as tidyCellBlocks } from "./tabletool.js";
     octx.scale(view.scale, view.scale);
 
     if (shownClaims.length) drawClaims(shownClaims);
+    if (shownCursors.length) drawCursors(octx, shownCursors, view.scale, (size) => textFontCss(size, true, false));
 
     if (textCreateDrag) {
       const rect = normalizeCreateRect(
@@ -5605,6 +5644,25 @@ import { createTableTool, tidyBlocks as tidyCellBlocks } from "./tabletool.js";
     bumpDoc(op.op, op.stroke_id);
   }
 
+  /** Apply a `rollback` message to the board's copy (rollback.js). */
+  function applyRollbackMessage(msg) {
+    if (!documentState) return;
+    const { backgrounds, touched } = applyRollback(
+      Kinds,
+      documentState,
+      msg,
+      kindServices,
+      emptyPage
+    );
+    const active = documentState.active_page_id || "p0";
+    if (backgrounds[active]) applyPageBackground(backgrounds[active]);
+    bumpDoc("rollback");
+    scheduleRedraw();
+    setStatus(
+      `${msg.author || "someone"} undid r${msg.reverts}${touched.length ? ` · ${touched.length} changed` : ""}`
+    );
+  }
+
   // A refusal from the host reloads the board (resync.js): the sender never
   // gets its own ops back, so a refused op would leave this copy ahead.
   const resync = createResync({
@@ -5897,6 +5955,18 @@ import { createTableTool, tidyBlocks as tidyCellBlocks } from "./tabletool.js";
         setClaims(msg.claims);
         return;
       }
+      if (msg.type === "presence") {
+        setPresence(msg.cursors);
+        return;
+      }
+      // A rollback that puts objects back (ADR 0016 A2): applied in place, like a
+      // batch. No snapshot, so a stroke or edit in progress and this device's undo
+      // history stay as they are (rollback.js).
+      if (msg.type === "rollback") {
+        applyRollbackMessage(msg);
+        agentPanel.heard(msg);
+        return;
+      }
       if (msg.type === "op" && msg.op) {
         applyLocalOp(msg.op);
         return;
@@ -5907,6 +5977,7 @@ import { createTableTool, tidyBlocks as tidyCellBlocks } from "./tabletool.js";
           applyLocalOp(op, { paint: false });
         }
         scheduleRedraw();
+        if (msg.type === "batch") agentPanel.heard(msg);
       }
     };
   }
@@ -7295,6 +7366,62 @@ import { createTableTool, tidyBlocks as tidyCellBlocks } from "./tabletool.js";
   document.getElementById("btn-export").onclick = () => toggleExportDock();
   const btnSessions = document.getElementById("btn-sessions");
   if (btnSessions) btnSessions.onclick = () => toggleSessionsDock();
+
+  // ---- Agents panel (spec item 15): the recent agent batches, each with Undo.
+  const dockAgents = document.getElementById("dock-agents");
+  const btnAgents = document.getElementById("btn-agents");
+  const agentPanel = createAgentPanel({
+    list: document.getElementById("agent-list") || document.createElement("div"),
+    note: document.getElementById("agent-note"),
+    async fetchRevisions() {
+      // The journal has no times: read the tail of it (the current revision first).
+      const head = await fetch("/api/changes?since=2147483647", { headers: authHeaders() });
+      if (!head.ok) throw new Error("no history");
+      const current = (await head.json()).revision;
+      const since = Math.max(0, current - JOURNAL_WINDOW);
+      const res = await fetch(`/api/changes?since=${since}`, { headers: authHeaders() });
+      if (!res.ok) throw new Error("no history");
+      return (await res.json()).revisions || [];
+    },
+    async revert(rev) {
+      const res = await fetch("/api/revert", {
+        method: "POST",
+        headers: authHeaders({ "Content-Type": "application/json" }),
+        body: JSON.stringify({ rev, author }),
+      });
+      let body = {};
+      try {
+        body = await res.json();
+      } catch (_) {
+        // not JSON: refusalText falls back on the status
+      }
+      return { status: res.status, body };
+    },
+    labelOf: (id) => objectLabel(Kinds, getPage(), id),
+    selectIds(ids) {
+      const page = getPage();
+      const keys = [];
+      for (const id of ids) {
+        const kind = page ? Kinds.kindOf(page, id) : null;
+        if (kind) keys.push(Sel.refKey(kind.name, id));
+      }
+      if (keys.length) setSelection(keys);
+      return keys.length;
+    },
+    status: setStatus,
+  });
+
+  function setAgentsDockOpen(open) {
+    if (!dockAgents) return;
+    dockAgents.classList.toggle("open", !!open);
+    if (open) dockAgents.removeAttribute("hidden");
+    else dockAgents.setAttribute("hidden", "");
+    if (btnAgents) btnAgents.classList.toggle("active", !!open);
+    agentPanel.setOpen(!!open);
+  }
+  if (btnAgents) {
+    btnAgents.onclick = () => setAgentsDockOpen(dockAgents.hasAttribute("hidden"));
+  }
   const btnSessionSave = document.getElementById("btn-session-save");
   const btnSessionNew = document.getElementById("btn-session-new");
   const btnSessionOpen = document.getElementById("btn-session-open");
