@@ -29,19 +29,64 @@
       "properties": {
         "bbox": { "$ref": "#/$defs/bbox" },
         "lines": { "type": "integer", "minimum": 1 },
-        "content_height": { "$ref": "#/$defs/positive" },
+        "content_height": { "$ref": "#/$defs/length" },
         "overflow": { "type": "boolean" },
+        "inner": {
+          "description": "Shapes only: the rectangle the text wraps in (kinds/shape.py inner_rect). For a shape, bbox is the stored box grown to the height the text needs and content_height is that height (0 when the shape has no text).",
+          "$ref": "#/$defs/bbox"
+        },
         "missing": { "$ref": "#/$defs/code_points" }
       },
       "required": ["bbox", "lines", "content_height", "overflow"],
       "additionalProperties": false
     },
+    "point": {
+      "type": "array",
+      "items": { "type": "number" },
+      "minItems": 2,
+      "maxItems": 2
+    },
+    "connector_entry": {
+      "description": "One connector, as routed now from its bound objects' boxes (routing.py): points, start first (two or more; an elbow has one or two bends); start_side / end_side, the edge a bound end sits on (null for a free end and a straight center end); label, the label's box centred on the route's midpoint (null without a label) and lines, its wrapped lines (0 without one); bbox, the line and heads with the label.",
+      "type": "object",
+      "properties": {
+        "bbox": { "$ref": "#/$defs/bbox" },
+        "points": { "type": "array", "items": { "$ref": "#/$defs/point" }, "minItems": 2 },
+        "start_side": { "enum": ["top", "right", "bottom", "left", null] },
+        "end_side": { "enum": ["top", "right", "bottom", "left", null] },
+        "label": { "oneOf": [{ "$ref": "#/$defs/bbox" }, { "type": "null" }] },
+        "lines": { "type": "integer", "minimum": 0 },
+        "missing": { "$ref": "#/$defs/code_points" }
+      },
+      "required": ["bbox", "points", "start_side", "end_side", "label", "lines"],
+      "additionalProperties": false
+    },
+    "table_entry": {
+      "description": "One table (tablelayout.py). bbox: its box, the column widths by the laid-out row heights. col_x and row_y: the edges of its columns and rows as offsets from the box's corner (one more than the columns / rows; the last is the width / height). row_heights: each row's height, its tallest cell's text plus 2 x cell_padding. overflow: some word is wider than its column (clipped at the cell's edge).",
+      "type": "object",
+      "properties": {
+        "bbox": { "$ref": "#/$defs/bbox" },
+        "col_x": { "type": "array", "items": { "$ref": "#/$defs/length" }, "minItems": 2 },
+        "row_y": { "type": "array", "items": { "$ref": "#/$defs/length" }, "minItems": 2 },
+        "row_heights": { "type": "array", "items": { "$ref": "#/$defs/length" }, "minItems": 1 },
+        "overflow": { "type": "boolean" },
+        "missing": { "$ref": "#/$defs/code_points" }
+      },
+      "required": ["bbox", "col_x", "row_y", "row_heights", "overflow"],
+      "additionalProperties": false
+    },
     "snapshot_layout": {
-      "description": "{page_id: {text_id: text_entry}} for every text box of every page.",
+      "description": "{page_id: {object_id: entry}} for every text box and shape (text_entry), connector (connector_entry) and table (table_entry) of every page.",
       "type": "object",
       "additionalProperties": {
         "type": "object",
-        "additionalProperties": { "$ref": "#/$defs/text_entry" }
+        "additionalProperties": {
+          "anyOf": [
+            { "$ref": "#/$defs/text_entry" },
+            { "$ref": "#/$defs/connector_entry" },
+            { "$ref": "#/$defs/table_entry" }
+          ]
+        }
       }
     },
     "measure_request": {

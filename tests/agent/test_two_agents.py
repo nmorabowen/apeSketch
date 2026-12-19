@@ -118,7 +118,11 @@ def _fill_half(agent: AttachBackend, x0: float, shared: str, log: list[str]) -> 
             assert envelope["error"]["code"] == "STALE", envelope
             assert shared in envelope["error"]["changed"]
             log.append(f"stale {agent.actor} {n}")
-            time.sleep(random.uniform(0.0, 0.03))  # back off, as SKILL.md says
+            # Back off as SKILL.md says, longer each attempt and different per agent
+            # (by its actor number), so two agents that collided do not collide again
+            # in lockstep on every retry.
+            stagger = 1.0 + 0.7 * (int(agent.actor.rsplit("#", 1)[1]) % 2)
+            time.sleep(0.02 * (2**attempt) * stagger + random.uniform(0.0, 0.01))
         else:
             raise AssertionError(f"{agent.actor} row {n}: still STALE after {RETRIES} retries")
 

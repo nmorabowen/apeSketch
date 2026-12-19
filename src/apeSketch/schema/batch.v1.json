@@ -93,7 +93,7 @@
       ]
     },
     "batch_op": {
-      "description": "An op of ops.v1.json, or a creating op that leaves its id to the host. In any op, an id of an existing object (stroke_id, image_id, text_id, an entry of stroke_ids) may be written \"$<k>\": the id that op k created, k being an earlier index in this batch. A new object's id may not have that form.",
+      "description": "An op of ops.v1.json, or a creating op that leaves its id to the host. In any op, an id of an existing object (stroke_id, image_id, text_id, an entry of stroke_ids, a connector end's object_id) may be written \"$<k>\": the id that op k created, k being an earlier index in this batch. A new object's id may not have that form.",
       "anyOf": [
         { "$ref": "ops.v1.json" },
         { "$ref": "#/$defs/host_assigned" }
@@ -124,6 +124,64 @@
             "text_id": { "const": "" }
           },
           "required": ["text_id"]
+        },
+        {
+          "properties": {
+            "op": { "const": "add_shape" },
+            "shape_id": { "const": "" }
+          },
+          "required": ["shape_id"]
+        },
+        {
+          "properties": {
+            "op": { "const": "add_frame" },
+            "frame_id": { "const": "" }
+          },
+          "required": ["frame_id"]
+        },
+        {
+          "properties": {
+            "op": { "const": "add_connector" },
+            "connector_id": { "const": "" }
+          },
+          "required": ["connector_id"]
+        },
+        {
+          "properties": {
+            "op": { "const": "group" },
+            "group_id": { "const": "" }
+          },
+          "required": ["group_id"]
+        },
+        {
+          "properties": {
+            "op": { "const": "add_equation" },
+            "equation_id": { "const": "" }
+          },
+          "required": ["equation_id"]
+        },
+        {
+          "properties": {
+            "op": { "const": "add_table" },
+            "table_id": { "const": "" }
+          },
+          "required": ["table_id"]
+        },
+        {
+          "description": "A new row: the id is the row's, unique in its table (not an object id; the page has no object by that name).",
+          "properties": {
+            "op": { "const": "insert_row" },
+            "row_id": { "const": "" }
+          },
+          "required": ["row_id"]
+        },
+        {
+          "description": "A new column, as for a row.",
+          "properties": {
+            "op": { "const": "insert_column" },
+            "col_id": { "const": "" }
+          },
+          "required": ["col_id"]
         }
       ]
     },
@@ -179,7 +237,7 @@
       "additionalProperties": false
     },
     "refusal": {
-      "description": "400: the batch was refused and nothing was applied. index is the position of the failing op, absent when the batch as a whole is at fault. foreign lists other actors' objects an agent touched without naming them in allow_foreign.",
+      "description": "400: the batch was refused and nothing was applied. index is the position of the failing op, absent when the batch as a whole is at fault. foreign lists other actors' objects an agent touched without naming them in allow_foreign. 501 has the same body with code UNAVAILABLE: an op needs an extra this host lacks (math without [math]).",
       "type": "object",
       "properties": {
         "error": {
@@ -187,7 +245,8 @@
           "not": { "enum": ["stale", "idempotency_conflict"] }
         },
         "index": { "type": "integer", "minimum": 0 },
-        "foreign": { "type": "array", "items": { "type": "string" }, "minItems": 1 }
+        "foreign": { "type": "array", "items": { "type": "string" }, "minItems": 1 },
+        "code": { "const": "UNAVAILABLE" }
       },
       "required": ["error"],
       "additionalProperties": false,

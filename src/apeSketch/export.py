@@ -15,6 +15,9 @@ What is drawn, and where (spec 0.4):
   per px for PDF) and never the geometry.
 - **Ink** is drawn as ``geometry`` measures it (one path, or one segment per
   pressure change), in ``page.z_order``.
+- **Frames** draw their border and title band; a *collapsed* frame draws only
+  the band and hides its children (``structure.drawn_objects``), in the
+  view, the bounds and every format.
 - **Text** is drawn line by line from ``textlayout.draw_lines``: the same
   wrapped lines, the same x offset for every part, the board's list markers and
   indents, clipped to the stored box, in the board's font stack
@@ -22,6 +25,12 @@ What is drawn, and where (spec 0.4):
   ``embed_fonts=True`` carries the faces it uses as ``@font-face`` data URIs.
   PNG loads the shipped font files into the rasteriser; PDF embeds them.
 - **PNG** is the SVG rasterised by ``resvg`` (``resvg-py``, MIT/Apache-2.0).
+  A page holding SVG pictures is rasterised in a child process stopped after
+  ``svgpdf.RASTER_TIMEOUT`` seconds (resvg holds the GIL: no thread can stop
+  it); past that, each picture that cannot be drawn in time alone becomes a
+  placeholder box. A page without SVG pictures is drawn in this process. PDF
+  draws an SVG picture it cannot draw as paths as pixels, under the same
+  timeout and a page budget of ``svgpdf.RASTER_BUDGET`` seconds, else as a box.
   **PDF** is *vector*: ``reportlab`` (BSD) draws the same shapes, text and
   images, with the shipped fonts embedded (subset). Both come from the
   ``[render]`` extra and raise ``RenderUnavailableError`` naming it when missing.
@@ -38,34 +47,27 @@ import io
 import json
 import math
 import re
+import time
 from collections.abc import Sequence
-from dataclasses import dataclass
 from importlib import resources
 from pathlib import Path
 from typing import TYPE_CHECKING, Any
 
+from apeSketch import svgpdf
 from apeSketch.errors import DocumentError, RenderUnavailableError
-from apeSketch.geometry import (
-    BBox,
-    pressure_varies,
-    stroke_tip,
-    uniform_stroke_width,
-    union_bbox,
-    width_at_pressure,
-)
+from apeSketch.geometry import BBox, drawn_union_bbox
+from apeSketch.kinds import kind_specs, spec_of
+from apeSketch.kinds._render import PdfOut, SvgOut, num, pdf_font_name, rgb, xml_escape
 from apeSketch.ops import SCHEMA_ID, UNITS
+from apeSketch.structure import drawn_objects
+from apeSketch.svgsafe import SVG_MIME
 from apeSketch.textlayout import (
-    BASELINE_RATIO,
     FONT_STACK,
     all_font_file_names,
-    draw_lines,
     font_file_bytes,
     font_file_names,
-    font_segments,
-    measure_text,
-    measured_text_box,
 )
-from apeSketch.types import ImageObject, Page, Stroke, TextObject
+from apeSketch.types import Page
 
 if TYPE_CHECKING:
     from apeSketch.document import Document
@@ -88,17 +90,17 @@ MAX_PDF_POINTS = 14400.0
 BUNDLE_MAX_SIDE = 4096
 """``write_agent_bundle`` shrinks ``board.png`` so neither side exceeds this."""
 
-_CSS_FAMILY = ", ".join(f"'{name}'" for name in FONT_STACK)
-_CSS_FALLBACK_FIRST = ", ".join(f"'{name}'" for name in reversed(FONT_STACK))
+_num = num
+_xml_escape = xml_escape
 
 
 def page_bounds(page: Page) -> dict[str, float] | None:
     """Tight bounding box over everything on the page; None when empty.
 
-    Uses ``geometry.bbox`` (strokes grown by their drawn width, texts by their
-    measured box) so it agrees with what ``fit="content"`` shows.
+    Uses ``geometry.drawn_bbox`` (strokes grown by their drawn width, texts by
+    their measured box) so it agrees with what ``fit="content"`` shows.
     """
-    box = union_bbox(page.objects(), text_measure=measured_text_box)
+    box = drawn_union_bbox(drawn_objects(page))
     if box is None:
         return None
     return {"min_x": box.min_x, "min_y": box.min_y, "max_x": box.max_x, "max_y": box.max_y}
@@ -108,7 +110,10 @@ def page_bounds(page: Page) -> dict[str, float] | None:
 
 
 def _finite(value: float, what: str) -> float:
-    number = float(value)
+    try:
+        number = float(value)
+    except OverflowError:  # a huge JSON integer
+        raise DocumentError(f"{what} must be a finite number") from None
     if not math.isfinite(number):
         raise DocumentError(f"{what} must be a finite number")
     return number
@@ -131,7 +136,7 @@ def resolve_view(page: Page, fit: Fit = "page", *, margin: float = CONTENT_MARGI
         if fit == "page":
             return BBox(0.0, 0.0, float(page.width), float(page.height))
         if fit == "content":
-            box = union_bbox(page.objects(), text_measure=measured_text_box)
+            box = drawn_union_bbox(drawn_objects(page))
             if box is None:
                 return BBox(0.0, 0.0, float(page.width), float(page.height))
             pad = max(0.0, _finite(margin, "margin"))
@@ -161,167 +166,7 @@ def parse_region(raw: str) -> tuple[float, float, float, float]:
     return x, y, w, h
 
 
-def _num(value: float) -> str:
-    """A compact decimal: at most 2 places, no trailing zeros."""
-    text = f"{value:.2f}".rstrip("0").rstrip(".")
-    return "0" if text in ("", "-0") else text
-
-
-def _svg_color(value: str) -> str:
-    """A stroke colour safe for an SVG attribute: ``#rgb``/``#rrggbb``/``#rrggbbaa`` or black."""
-    return value.strip() if _COLOR_RE.match(value.strip()) else "#000000"
-
-
-def _xml_escape(value: str) -> str:
-    return (
-        value.replace("&", "&amp;")
-        .replace("<", "&lt;")
-        .replace(">", "&gt;")
-        .replace('"', "&quot;")
-    )
-
-
-# ---------------------------------------------------------------------------- ink
-
-
-@dataclass(frozen=True, slots=True)
-class _Shape:
-    """One thing the ink draws: a stroked polyline or a filled quad."""
-
-    stroke_id: str
-    kind: str
-    tip: str
-    points: tuple[tuple[float, float], ...]
-    color: str
-    opacity: str
-    filled: bool = False
-    width: float = 0.0
-    cap: str = "round"
-    join: str = "round"
-
-
-def _stroke_shapes(stroke: Stroke) -> list[_Shape]:
-    tip = stroke_tip(stroke)
-    kind = stroke.style.kind or "pen"
-    opacity = "0.7" if kind == "chalk" else "1"
-    cap = "butt" if tip == "chisel" else ("square" if tip == "square" else "round")
-    join = "miter" if tip == "square" else "round"
-    color = stroke.style.color
-    sid = stroke.stroke_id
-    pts = stroke.points
-    if not pressure_varies(stroke) or len(pts) < 2:
-        return [
-            _Shape(
-                sid,
-                kind,
-                tip,
-                tuple((p.x, p.y) for p in pts),
-                color,
-                opacity,
-                width=uniform_stroke_width(stroke),
-                cap=cap,
-                join=join,
-            )
-        ]
-    out: list[_Shape] = []
-    for a, b in zip(pts, pts[1:], strict=False):
-        width = width_at_pressure(stroke.style.width, (a.pressure + b.pressure) * 0.5, kind, tip)
-        if tip == "chisel":
-            length = math.hypot(b.x - a.x, b.y - a.y) or 1.0
-            nx = (-(b.y - a.y) / length) * width * 0.55
-            ny = ((b.x - a.x) / length) * width * 0.55
-            quad = (
-                (a.x - nx, a.y - ny),
-                (a.x + nx, a.y + ny),
-                (b.x + nx, b.y + ny),
-                (b.x - nx, b.y - ny),
-            )
-            out.append(_Shape(sid, kind, tip, quad, color, opacity, filled=True))
-        else:
-            out.append(
-                _Shape(
-                    sid, kind, tip, ((a.x, a.y), (b.x, b.y)), color, opacity,
-                    width=width, cap=cap, join=join,
-                )
-            )  # fmt: skip
-    return out
-
-
-def _append_stroke_svg(parts: list[str], stroke: Stroke) -> None:
-    for shape in _stroke_shapes(stroke):
-        head = (
-            f'<path data-stroke-id="{_xml_escape(shape.stroke_id)}" '
-            f'data-kind="{_xml_escape(shape.kind)}" data-tip="{_xml_escape(shape.tip)}"'
-        )
-        if shape.filled:
-            pts = [f"{x:.2f},{y:.2f}" for x, y in shape.points]
-            d = f"M{pts[0]} L{pts[1]} L{pts[2]} L{pts[3]} Z"
-            parts.append(
-                f'{head} d="{d}" fill="{_svg_color(shape.color)}" stroke="none" '
-                f'fill-opacity="{shape.opacity}"/>'
-            )
-            continue
-        d = " ".join(
-            f"{'M' if i == 0 else 'L'}{x:.2f},{y:.2f}" for i, (x, y) in enumerate(shape.points)
-        )
-        parts.append(
-            f'{head} d="{d}" fill="none" stroke="{_svg_color(shape.color)}" '
-            f'stroke-width="{shape.width:.3f}" stroke-opacity="{shape.opacity}" '
-            f'stroke-linecap="{_xml_escape(shape.cap)}" '
-            f'stroke-linejoin="{_xml_escape(shape.join)}"/>'
-        )
-
-
 # --------------------------------------------------------------------------- text
-
-
-def _append_text_svg(
-    parts: list[str], text: TextObject, index: int, fonts: set[str]
-) -> None:
-    lines = draw_lines(text)
-    body: list[str] = []
-    for line_no, line in enumerate(lines):
-        placed = list(line.runs)
-        if line.marker is not None:
-            placed.insert(0, line.marker)
-        for head in placed:
-            if not head.text.strip():
-                continue
-            marked = ' data-marker="1"' if head is line.marker else ""
-            baseline = line.top + BASELINE_RATIO * head.font_size
-            # One element per word and font stretch, each at its layout x, as the board
-            # draws it. Not one per line: resvg kerns (it ignores font-kerning) and falls
-            # back for a whole element, so a long element would drift from the layout
-            # and draw a line with one Greek letter all in DejaVu.
-            x = head.x
-            for name, segment in font_segments(head.text, bold=head.bold, italic=head.italic):
-                fonts.add(name)
-                family = _CSS_FAMILY if name.startswith("Archivo") else _CSS_FALLBACK_FIRST
-                body.append(
-                    f'<text data-line="{line_no}"{marked} '
-                    f'x="{_num(x)}" y="{_num(baseline)}" '
-                    f'fill="{_xml_escape(head.color)}" '
-                    f'font-size="{_num(head.font_size)}" '
-                    f'font-weight="{"700" if head.bold else "400"}" '
-                    f'font-style="{"italic" if head.italic else "normal"}" '
-                    f'font-family="{family}" font-kerning="none">'
-                    f"{_xml_escape(segment)}</text>"
-                )
-                x += measure_text(
-                    segment, font_size=head.font_size, bold=head.bold, italic=head.italic
-                )
-    if not body:
-        # Nothing to see (empty, or below its box): the id stays in the draw order.
-        parts.append(f'<g data-text-id="{_xml_escape(text.text_id)}"/>')
-        return
-    clip = f"ape-clip-{index}"
-    parts.append(
-        f'<clipPath id="{clip}"><rect x="{_num(text.x)}" y="{_num(text.y)}" '
-        f'width="{_num(text.width)}" height="{_num(text.height)}"/></clipPath>'
-    )
-    parts.append(f'<g data-text-id="{_xml_escape(text.text_id)}" clip-path="url(#{clip})">')
-    parts.extend(body)
-    parts.append("</g>")
 
 
 def _font_face_css(files: set[str]) -> str:
@@ -339,24 +184,6 @@ def _font_face_css(files: set[str]) -> str:
                     f'src:url(data:font/ttf;base64,{data}) format("truetype")}}'
                 )
     return "".join(rules)
-
-
-# ------------------------------------------------------------------------- images
-
-
-def _append_image_svg(parts: list[str], image: ImageObject, *, assets: Any | None) -> None:
-    href = None
-    if assets is not None and hasattr(assets, "data_uri"):
-        href = assets.data_uri(image.asset_id)
-    if not href:
-        href = f"/api/asset/{image.asset_id}"
-    parts.append(
-        f'<image data-image-id="{_xml_escape(image.image_id)}" '
-        f'data-asset-id="{_xml_escape(image.asset_id)}" '
-        f'href="{_xml_escape(href)}" x="{image.x:.2f}" y="{image.y:.2f}" '
-        f'width="{image.width:.2f}" height="{image.height:.2f}" '
-        f'preserveAspectRatio="none"/>'
-    )
 
 
 # --------------------------------------------------------------------------- SVG
@@ -409,18 +236,13 @@ def _build_svg(
         f'<rect x="{_num(view.min_x)}" y="{_num(view.min_y)}" width="{_num(view.width)}" '
         f'height="{_num(view.height)}" fill="{_xml_escape(page.background)}"/>',
     ]
-    fonts: set[str] = set()
-    clips = 0
-    for obj in page.objects():
-        if isinstance(obj, ImageObject):
-            _append_image_svg(parts, obj, assets=assets)
-        elif isinstance(obj, TextObject):
-            _append_text_svg(parts, obj, clips, fonts)
-            clips += 1
-        elif obj.points:
-            _append_stroke_svg(parts, obj)
-    if embed_fonts and fonts:
-        parts.insert(1, f"<style>{_font_face_css(fonts)}</style>")
+    out = SvgOut(parts=parts, assets=assets)
+    for obj in drawn_objects(page):
+        render = spec_of(obj).svg
+        if render is not None:
+            render(obj, out)
+    if embed_fonts and out.fonts:
+        parts.insert(1, f"<style>{_font_face_css(out.fonts)}</style>")
     parts.append("</svg>")
     return "\n".join(parts)
 
@@ -480,18 +302,83 @@ def page_to_png(
             "lower the scale or crop with a region"
         )
     # Whole-pixel width and height in the SVG itself: the PNG is exactly that size.
-    svg = _build_svg(page, view, (width, height), assets=assets, embed_fonts=False, stretch=True)
+    size = (width, height)
+    svg = _build_svg(page, view, size, assets=assets, embed_fonts=False, stretch=True)
+    pictures = _svg_pictures(page, assets)
     with contextlib.ExitStack() as stack:
         files = [
             str(stack.enter_context(resources.as_file(_font_resource(name))))
             for name in all_font_file_names()
         ]
-        data = resvg.svg_to_bytes(
-            svg_string=svg,
-            font_files=files,
-            skip_system_fonts=True,
-        )
-    return bytes(data)
+        args: dict[str, Any] = {"font_files": files, "skip_system_fonts": True}
+        if not pictures:  # only what apeSketch draws itself: no guard needed
+            return bytes(resvg.svg_to_bytes(svg_string=svg, **args))
+        try:
+            return svgpdf.run_resvg(resvg, svgpdf.RASTER_TIMEOUT, svg_string=svg, **args)
+        except svgpdf.RasterTimeout:
+            pass
+        except svgpdf.RasterFailed as exc:
+            raise DocumentError(f"PNG render failed: {exc}") from None
+        # Too slow: find the pictures too slow on their own and draw boxes for them
+        # (within RASTER_BUDGET; those it leaves untried get boxes too).
+        deadline = time.monotonic() + svgpdf.RASTER_BUDGET
+        slow: set[str] = set()
+        for asset_id, (data, w, h) in pictures.items():
+            timeout = min(svgpdf.RASTER_TIMEOUT, deadline - time.monotonic())
+            if svgpdf.rasterise_svg(data, w * factor, h * factor, timeout=timeout) is None:
+                slow.add(asset_id)
+        slow = slow or set(pictures)
+        boxed = _Placeholders(assets, slow)
+        svg = _build_svg(page, view, size, assets=boxed, embed_fonts=False, stretch=True)
+        try:
+            return svgpdf.run_resvg(resvg, svgpdf.RASTER_TIMEOUT, svg_string=svg, **args)
+        except (svgpdf.RasterTimeout, svgpdf.RasterFailed) as exc:
+            raise DocumentError(f"PNG render failed: {exc}") from None
+
+
+PLACEHOLDER_SVG_URI = "data:image/svg+xml;base64," + base64.b64encode(
+    b'<svg xmlns="http://www.w3.org/2000/svg" width="100" height="100" viewBox="0 0 100 100" '
+    b'preserveAspectRatio="none"><rect width="100" height="100" fill="#eeeeee" '
+    b'stroke="#999999" stroke-width="2"/><path d="M0 0L100 100M100 0L0 100" '
+    b'stroke="#999999" stroke-width="1"/></svg>'
+).decode("ascii")
+"""What a picture that cannot be rasterised in time is drawn as (a grey box with a cross)."""
+
+
+def _svg_pictures(page: Page, assets: Any | None) -> dict[str, tuple[bytes, float, float]]:
+    """``asset_id -> (svg bytes, largest drawn width, height)`` of the page's SVG pictures."""
+    get = getattr(assets, "get", None)
+    found: dict[str, tuple[bytes, float, float]] = {}
+    if get is None:
+        return found
+    for obj in drawn_objects(page):
+        asset_id = getattr(obj, "asset_id", None)
+        if not isinstance(asset_id, str):
+            continue
+        item = get(asset_id)
+        if item is None or getattr(item, "mime", None) != SVG_MIME:
+            continue
+        _, w, h = found.get(asset_id, (b"", 0.0, 0.0))
+        width, height = float(getattr(obj, "width", 0.0)), float(getattr(obj, "height", 0.0))
+        found[asset_id] = (item.data, max(w, width), max(h, height))
+    return found
+
+
+class _Placeholders:
+    """``assets`` with the pictures in ``boxed`` drawn as ``PLACEHOLDER_SVG_URI``."""
+
+    def __init__(self, assets: Any, boxed: set[str]) -> None:
+        self.assets = assets
+        self.boxed = boxed
+
+    def data_uri(self, asset_id: str) -> str | None:
+        if asset_id in self.boxed:
+            return PLACEHOLDER_SVG_URI
+        data_uri = getattr(self.assets, "data_uri", None)
+        return None if data_uri is None else data_uri(asset_id)
+
+    def get(self, asset_id: str) -> Any:
+        return self.assets.get(asset_id)
 
 
 def _font_resource(name: str) -> Any:
@@ -499,31 +386,6 @@ def _font_resource(name: str) -> Any:
 
 
 # --------------------------------------------------------------------------- PDF
-
-_COLOR_RE = re.compile(r"^#([0-9a-fA-F]{3}|[0-9a-fA-F]{6}|[0-9a-fA-F]{8})$")
-
-
-def _rgb(color: str) -> tuple[float, float, float]:
-    match = _COLOR_RE.match(color.strip())
-    if match is None:
-        return (0.0, 0.0, 0.0)
-    digits = match.group(1)
-    if len(digits) == 3:
-        digits = "".join(ch * 2 for ch in digits)
-    return (
-        int(digits[0:2], 16) / 255.0,
-        int(digits[2:4], 16) / 255.0,
-        int(digits[4:6], 16) / 255.0,
-    )
-
-
-def _pdf_font_name(file: str) -> str:
-    return "apeSketch-" + file.removesuffix(".ttf")
-
-
-_PDF_CAP = {"butt": 0, "round": 1, "square": 2}
-_PDF_JOIN = {"miter": 0, "round": 1}
-
 
 def page_to_pdf(
     page: Page,
@@ -553,7 +415,7 @@ def page_to_pdf(
             "limit; lower the scale or crop with a region"
         )
     for name in all_font_file_names():
-        reg = _pdf_font_name(name)
+        reg = pdf_font_name(name)
         if reg not in pdfmetrics.getRegisteredFontNames():
             pdfmetrics.registerFont(ttfonts.TTFont(reg, io.BytesIO(font_file_bytes(name))))
     buf = io.BytesIO()
@@ -564,90 +426,17 @@ def page_to_pdf(
     pdf.translate(0, h_pt)
     pdf.scale(unit, -unit)
     pdf.translate(-view.min_x, -view.min_y)
-    pdf.setFillColorRGB(*_rgb(page.background))
+    pdf.setFillColorRGB(*rgb(page.background))
     pdf.rect(view.min_x, view.min_y, view.width, view.height, stroke=0, fill=1)
-    for obj in page.objects():
-        if isinstance(obj, ImageObject):
-            _pdf_image(pdf, utils, obj, assets)
-        elif isinstance(obj, TextObject):
-            _pdf_text(pdf, obj)
-        elif obj.points:
-            _pdf_stroke(pdf, obj)
+    deadline = time.monotonic() + svgpdf.RASTER_BUDGET
+    out = PdfOut(pdf=pdf, utils=utils, assets=assets, scale=factor, raster_deadline=deadline)
+    for obj in drawn_objects(page):
+        render = spec_of(obj).pdf
+        if render is not None:
+            render(obj, out)
     pdf.showPage()
     pdf.save()
     return buf.getvalue()
-
-
-def _pdf_stroke(pdf: Any, stroke: Stroke) -> None:
-    for shape in _stroke_shapes(stroke):
-        alpha = float(shape.opacity)
-        pdf.saveState()
-        if shape.filled:
-            pdf.setFillColorRGB(*_rgb(shape.color))
-            pdf.setFillAlpha(alpha)
-            path = pdf.beginPath()
-            path.moveTo(*shape.points[0])
-            for point in shape.points[1:]:
-                path.lineTo(*point)
-            path.close()
-            pdf.drawPath(path, stroke=0, fill=1)
-        elif len(shape.points) >= 2:
-            pdf.setStrokeColorRGB(*_rgb(shape.color))
-            pdf.setStrokeAlpha(alpha)
-            pdf.setLineWidth(shape.width)
-            pdf.setLineCap(_PDF_CAP[shape.cap])
-            pdf.setLineJoin(_PDF_JOIN[shape.join])
-            path = pdf.beginPath()
-            path.moveTo(*shape.points[0])
-            for point in shape.points[1:]:
-                path.lineTo(*point)
-            pdf.drawPath(path, stroke=1, fill=0)
-        pdf.restoreState()
-
-
-def _pdf_text(pdf: Any, text: TextObject) -> None:
-    lines = draw_lines(text)
-    if not lines:
-        return
-    pdf.saveState()
-    clip = pdf.beginPath()
-    clip.rect(text.x, text.y, text.width, text.height)
-    pdf.clipPath(clip, stroke=0, fill=0)
-    for line in lines:
-        placed = list(line.runs)
-        if line.marker is not None:
-            placed.insert(0, line.marker)
-        for run in placed:
-            if not run.text.strip():
-                continue
-            pdf.setFillColorRGB(*_rgb(run.color))
-            baseline = line.top + BASELINE_RATIO * run.font_size
-            x = run.x
-            for name, segment in font_segments(run.text, bold=run.bold, italic=run.italic):
-                reg = _pdf_font_name(name)
-                pdf.saveState()
-                pdf.translate(x, baseline)
-                pdf.scale(1, -1)  # the page space is y-down; text must not mirror
-                pdf.setFont(reg, run.font_size)
-                pdf.drawString(0, 0, segment)
-                pdf.restoreState()
-                x += pdf.stringWidth(segment, reg, run.font_size)
-    pdf.restoreState()
-
-
-def _pdf_image(pdf: Any, utils: Any, image: ImageObject, assets: Any | None) -> None:
-    item = assets.get(image.asset_id) if assets is not None and hasattr(assets, "get") else None
-    if item is None:
-        return
-    try:
-        reader = utils.ImageReader(io.BytesIO(item.data))
-    except Exception:  # an image reportlab/Pillow cannot decode is left out, not fatal
-        return
-    pdf.saveState()
-    pdf.translate(image.x, image.y + image.height)
-    pdf.scale(1, -1)
-    pdf.drawImage(reader, 0, 0, width=image.width, height=image.height, mask="auto")
-    pdf.restoreState()
 
 
 # ------------------------------------------------------------------------- bundle
@@ -674,14 +463,13 @@ def write_agent_bundle(
 
     view = resolve_view(page, "content")
     bundle_scale = min(1.0, BUNDLE_MAX_SIDE / max(view.width, view.height))
+    counts = {f"{spec.name}_count": len(page.by_kind[spec.name]) for spec in kind_specs()}
     ink = {
         "schema": SCHEMA_ID,
         "units": UNITS,
         "revision": revision,
         "page": page.to_dict(),
-        "stroke_count": len(page.strokes),
-        "image_count": len(page.images),
-        "text_count": len(page.texts),
+        **counts,
         "bounds": page_bounds(page),
     }
     ink_path.write_text(json.dumps(ink, indent=2), encoding="utf-8")
@@ -692,9 +480,7 @@ def write_agent_bundle(
         "revision": revision,
         "page_id": page.page_id,
         "page_size": {"width": page.width, "height": page.height},
-        "stroke_count": len(page.strokes),
-        "image_count": len(page.images),
-        "text_count": len(page.texts),
+        **counts,
         "view": view.to_dict(),
         "ink": str(ink_path.name),
         "board": str(svg_path.name),

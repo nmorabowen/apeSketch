@@ -34,6 +34,9 @@ reasoning lives there, not here.
 
 - [ ] Follow `AProjects/guides/adding-an-op.md` in order, steps 1–7: the op
       class, export, the `_<kind>` handler, `SAMPLES`, the client, and SVG export.
+- [ ] A new kind of page object (shape, connector, table...)? Follow
+      `AProjects/guides/adding-an-object-kind.md`: its own `kinds/<kind>.py`
+      and `static/kinds/<kind>.js`, one registration line on each side.
 - [ ] The op kind must not collide with a private `Document` name.
       adding-an-op.md, step 4 (the name is the dispatch).
 - [ ] The wire format is locked by the round-trips in `tests/test_ops.py`.

@@ -223,7 +223,7 @@ suggestion) follow, each stopping for review. Detail:
 - New dependencies, each needing the ADR 0005 license check: `mcp` (MIT,
   extra), a font-metrics reader (`fonttools`, MIT), a PNG rasteriser for
   `render` and export (candidate: `resvg`-based wheel or Pillow, extra),
-  and vendored KaTeX (MIT) for math in Phase 1.
+  and Typst for math in Phase 1 (see Amendment A1; KaTeX is not used).
 - `memory/intent.md`, `memory/coupling.md`, the README tagline and
   `AGENTS.md`'s one-line summary follow this ADR.
 - Launchers (Workbench, Habitat, the desktop app) that pair a tablet
@@ -239,3 +239,73 @@ suggestion) follow, each stopping for review. Detail:
   `APESKETCH_REAL_BOARD`) is the acceptance fixture for Phase 0.
 - Scope creep is now the main risk. The test in "What changes" §1 is the
   gate; anything that fails it needs its own ADR.
+
+## Amendments
+
+### A1 — math is rendered by Typst on the host (2026-12-18, owner)
+
+Phase 1 item 11 first planned LaTeX source drawn by vendored KaTeX in the
+board. KaTeX runs only in a browser, so the host could neither measure an
+equation for text layout nor export one when no board had drawn it, and an
+agent working alone would get no math in SVG or PDF. The owner chose
+instead:
+
+- **The stored source is Typst math** (`$ ... $` syntax), the language the
+  office already writes memorias in. LaTeX is not accepted in Phase 1.
+- **The host renders it** to SVG with Typst, using Typst's bundled math
+  fonts only (no system fonts, so every machine renders alike), and caches
+  the result as a content-hashed asset. The board draws that SVG; export
+  embeds the same vector paths. One renderer for board, layout and export.
+- **Python knows the size**, so inline math takes part in the wrap rule and
+  auto-grow exactly like text.
+- **Dependency:** the `typst` Python package (typst-py, Apache-2.0, wraps
+  the Typst compiler, Apache-2.0) as part of a `[math]` extra, after the
+  ADR 0005 license check. Without it the host refuses math ops with
+  `UNAVAILABLE` and existing equations draw as their source text.
+- Checked 2026-12-18 with the Typst 0.15.1 CLI: an equation renders to
+  pure vector SVG (glyph paths, no `<text>`, no script, no external
+  reference) in about 0.14 s cold with system fonts ignored; the host keeps
+  one compiler warm and caches by source, so repeat renders are free.
+
+#### A1 consequences, added 2026-12-19: the math sandbox
+
+A review found the first renderer's source check read names the way Python
+does, while in Typst math `_` is the subscript operator: `x_std.eval("...")`
+reached the standard library, so a math source could run Typst code, loop
+for ever holding the one compiler (every later render was refused "busy"),
+allocate hundreds of MB, try the package index, and read files whose error
+messages carried host paths. Renders also ran under the Document lock. The
+sandbox model is now (`mathrender.py`, `mathworker.py`):
+
+- **An allowlist, read as Typst's math lexer reads.** A name is a run of
+  letters and digits (`_` and `^` are operators); one letter is text. Every
+  name of two or more letters must be one of Typst's math functions,
+  operators or symbols (`mathrender.ALLOWED_NAMES`, taken from Typst
+  0.15.1's math scope); a field is allowed only as a symbol's variant
+  (`arrow.r.long`); a named argument only from a fixed list. Names that
+  reach outside math (`std`, `sys`, `eval`, `read`, `import`, `plugin`,
+  the data loaders, `image`, `context`, ...) are refused by name anywhere.
+  Lookalikes (fullwidth letters, combining marks, other scripts) are not
+  on the list, so they are refused, never read as the name they resemble.
+  `#`, a bare `$`, comments and raw text stay refused.
+- **The compile runs in a child process**, one kept warm and reused. It is
+  killed when it overruns its time limit (the renderer is free at once and
+  a fresh child starts in about 0.1 s), runs in a Windows Job Object that
+  caps its memory at 512 MiB (elsewhere it watches its own memory and
+  exits), compiles on a thread with a deep stack (nested `frac(` overflowed
+  a default stack and took the whole host down), has no network (every
+  proxy variable points at a dead local port; typst-py has no offline
+  switch), and its messages have host paths replaced by `<path>`.
+- **Never under the Document lock.** `Document.apply` and `apply_batch`
+  render the math an op or batch carries before taking the lock and pin the
+  answers to the thread; under the lock a render is read from the pins. A
+  miss there (a size or colour the op could not predict) compiles with a
+  1 s limit and is not remembered, so one slow source cannot stall every
+  writer.
+- **Caps per op or batch:** at most 256 distinct math sources, 100000
+  characters of math, 30 s of rendering; over that the op is refused with
+  the reason. A source that timed out is refused for 5 minutes; a passing
+  failure (renderer busy or restarting) is never remembered, and layout
+  caches key on `mathrender.generation()` so they measure again after one.
+- **Cost:** the first render starts the child (about 0.1 s instead of
+  0.01 s); warm renders stay about 2 ms and cached ones about 1 µs.

@@ -5,6 +5,8 @@ One writer at a time (ADR 0016 §9): ``apply``, ``apply_dict``,
 the Document change, the revision bump and the broadcast, whatever transport
 called them. Listeners therefore see revisions in order. Only in-memory work
 happens under the lock; change listeners (autosave) run after it is released.
+The math an op carries is rendered before the lock is taken
+(``Document.prepare_math``), so a slow equation never holds up other writers.
 
 Agents read two more things here (spec 0.7): ``wait_for_change`` blocks until
 the revision moves (a condition of its own, never the write lock), and the
@@ -27,7 +29,14 @@ from typing import Any, cast
 from apeSketch.assets import AssetStore
 from apeSketch.claims import ClaimStore
 from apeSketch.document import Document, DocumentSnapshot
-from apeSketch.errors import BatchError, DocumentError, IdempotencyConflict, StaleError
+from apeSketch.errors import (
+    BatchError,
+    DocumentError,
+    IdempotencyConflict,
+    RenderUnavailableError,
+    StaleError,
+)
+from apeSketch.mathrender import Pins
 from apeSketch.ops import Op, op_from_dict, op_to_dict
 from apeSketch.textlayout import pages_layout
 
@@ -55,6 +64,8 @@ def error_response(exc: DocumentError) -> tuple[int, dict[str, Any]]:
       used for another batch.
     - ``400 {"error": <message>}``, with ``index`` when one op of a batch is at
       fault and ``foreign`` when the batch needs ``allow_foreign``.
+    - ``501 {"error", "code": "UNAVAILABLE", "index"?}``: the op needs an extra
+      this host lacks (inline math or an equation without ``[math]``).
     """
     if isinstance(exc, StaleError):
         return 409, {
@@ -76,7 +87,26 @@ def error_response(exc: DocumentError) -> tuple[int, dict[str, Any]]:
             body["index"] = exc.index
         if exc.foreign:
             body["foreign"] = list(exc.foreign)
+    if isinstance(exc, RenderUnavailableError) or isinstance(
+        exc.__cause__, RenderUnavailableError
+    ):
+        # A renderer extra is missing (math without [math]): not the caller's fault.
+        body["code"] = "UNAVAILABLE"
+        return 501, body
     return 400, body
+
+
+def internal_response() -> tuple[int, dict[str, Any]]:
+    """The status and body for an exception nobody expected: nothing of it reaches the client.
+
+    The host logs the traceback; the client gets the same words on every transport
+    (``500``, ``code: INTERNAL``), never a traceback or a path of this machine.
+    """
+    return 500, {
+        "error": "internal error",
+        "code": "INTERNAL",
+        "message": "the host could not process this request (see its log)",
+    }
 
 
 def _fingerprint(body: Mapping[str, Any]) -> str:
@@ -206,7 +236,7 @@ class SketchSession:
                 continue
 
     def apply(self, op: Op, *, exclude: Listener | None = None) -> dict[str, Any]:
-        with self._lock:
+        with self.document.prepare_math((op,)), self._lock:
             self.document.apply(op)
             message = {
                 "type": "op",
@@ -233,7 +263,7 @@ class SketchSession:
         """
         if not items:
             return {"type": "ops", "rev": self.document.revision, "ops": []}
-        with self._lock:
+        with self._prepare_batch_math(items), self._lock:
             message = self._commit_batch(items, exclude=exclude)[0]
         self._notify_change()
         return {"type": "ops", "rev": message["rev"], "ops": message["ops"]}
@@ -273,7 +303,7 @@ class SketchSession:
                     "allow_foreign": sorted(allow_foreign),
                 }
             )
-        with self._lock:
+        with self._prepare_batch_math(wire), self._lock:
             if idempotency_key is not None:
                 seen = self._idempotent.get(idempotency_key)
                 if seen is not None:
@@ -345,6 +375,13 @@ class SketchSession:
             allow_foreign=allow_foreign,
             exclude=exclude,
         )
+
+    def _prepare_batch_math(self, ops: Sequence[Op | Mapping[str, Any]]) -> Pins:
+        """``Document.prepare_math`` for a batch: too much math is a :class:`BatchError`."""
+        try:
+            return self.document.prepare_math(ops)
+        except DocumentError as exc:
+            raise BatchError(str(exc)) from exc
 
     def _commit_batch(
         self,

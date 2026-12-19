@@ -60,12 +60,12 @@ python -m apeSketch.agent --file <board.ape> --client <your name>
 
 | Code | Meaning | Do |
 |---|---|---|
-| `STALE` | Someone changed what your batch touches since `base_revision`. `error.changed` names the ids, `error.pages` whole pages | `page_get(ids=changed)` only, re-plan around them, apply again on the new revision. **At most 3 retries**, backing off a moment each time; then stop and report what kept changing |
+| `STALE` | Someone changed what your batch touches since `base_revision`. `error.changed` names the ids (a part of a table as `table/row/col`), `error.pages` whole pages | `page_get(ids=changed)` only, re-plan around them, apply again on the new revision. **At most 3 retries**, backing off a moment each time; then stop and report what kept changing |
 | `REFUSED` with `foreign` | Those ids are another actor's | Leave them. Change one only when the person asked, naming it in `allow_foreign` and saying why in `note` |
 | `REFUSED` | Local mode while a host holds the board; another's claim; a credential refused | Read the message. Local mode: restart the server so it attaches |
 | `DETACHED` | The host stopped or restarted; your actor died with it | `reattach` (a new actor), then read again before writing. Never write blind |
 | `INVALID_ARGUMENT` | Your call or an op is wrong; `error.index` names the op | Fix it. Nothing was applied |
-| `UNAVAILABLE` | Renderer missing, or a save failed | Report it |
+| `UNAVAILABLE` | Renderer missing (math needs the `[math]` extra), or a save failed | Report it; write math as plain text instead |
 
 ## Working beside people and agents
 
@@ -87,7 +87,156 @@ python -m apeSketch.agent --file <board.ape> --client <your name>
 `add_text` (`text_id`, `content` or `blocks`, `x`, `y`, `width`, `height`,
 `font_size`), `set_text_content`, `transform_text`, `erase_text`,
 `add_stroke` (`stroke_id`, `points` `[[x, y, t, pressure], ...]`, `style`
-`{color, width}`), `move_strokes`, `set_stroke_style`, `erase_stroke`,
-`add_image` (an `asset_id` from `POST /api/asset`; no tool uploads one yet), `transform_image`, `erase_image`.
+`{color, width}`; optional `dash` `solid|dashed|dotted|dashdot`, `head_start`/`head_end`
+`none|arrow|triangle|dot|bar`, `closed`, `fill`), `move_strokes`,
+`set_stroke_style` (`stroke_ids` plus any of `color`, `width`, `dash`, `head_start`,
+`head_end`, `closed`, `fill`; fields left out stay; `fill: "none"` clears it; a fill
+shows only while `closed`), `erase_stroke`,
+`add_image` (an `asset_id` from `POST /api/asset`; no tool uploads one yet), `transform_image`, `erase_image`,
+`replace_image_source` (`image_id`, `asset_id`: another picture in the same box, z and lock).
+A picture may be PNG, JPEG, GIF, WebP or SVG. An SVG is sanitised when it is stored: script,
+event attributes, external references and DOCTYPEs never survive, so draw with plain paths,
+groups, `<use href="#id">`, gradients and text; a refusal names what it could not accept.
+`add_shape` (`shape_id`, `shape` = `rect | round_rect | ellipse | diamond | pill`,
+`x`, `y`, `width`, `height`, `fill`, `stroke`, `stroke_width`, `dash` =
+`solid | dashed | dotted | dashdot`, `opacity`, `content` or `blocks` for the
+text inside, `font_size`, `text_color`, `align`, `valign`, `auto_grow`),
+`set_shape_style` (only the fields you name change; `fill: null` or `stroke:
+null` clears that paint), `set_shape_text` (the body and its defaults),
+`transform_shape`, `erase_shape`. A shape's text wraps inside its inner
+rectangle (the box less 6 px, or the inscribed rectangle of an ellipse or
+diamond) and, with `auto_grow` (the default), the host raises the height to
+fit it, never lowers it: read `height` back, or the `layout` entry's `inner`,
+`lines` and `overflow`, before you place anything below it.
+
+Connectors join two objects with a line that follows them. `add_connector`
+(`connector_id`, `start`, `end`, `route` = `straight | elbow`, `color`, `width`,
+`dash`, `head_start`, `head_end` (default `arrow`), `opacity`, `label` or
+`label_blocks`, `label_size`, `label_color`). An end is bound,
+`{"object_id": id, "side": "auto", "anchor": 0.5}` (`side` = `top | right |
+bottom | left | center | auto`; `anchor` 0..1 along that side; `auto` faces
+the other end), or free, `{"x": .., "y": ..}`. Bind to any object with a box
+(shape, text, image, frame, stroke, equation, table), never to a connector or itself; `$k`
+works for an object made earlier in the batch, and binding to another actor's
+object needs no `allow_foreign` (it does not change that object).
+`set_connector_ends` (`connector_id`, `start` and/or `end`),
+`set_connector_style` (any style field, `route`, the label; `label: ""` drops
+it), `erase_connector`; `move` shifts only free ends. The route is never
+stored: the host draws it from the bound boxes, so moving a bound object
+moves the line without touching the connector. Read where it runs from the
+snapshot's `layout` entry: `points` (the routed polyline), `start_side`,
+`end_side`, `label` (its box). Erasing a bound object frees that end where it
+was drawn: the erase also changes the connector (it is in the revision's
+`touched`), even a locked one or another actor's, without `allow_foreign`.
+So a batch that edits a connector read before its target was erased comes
+back `STALE`, and so does an erase of a target whose connector changed since
+you read it.
+
+Tables hold text in a grid. `add_table` (`table_id`, `x`, `y`, `columns`,
+`rows`, `header_rows`, `border_color`, `border_width`, `cell_padding`,
+`font_size`, `text_color`, `header_fill`): `columns` is a count or a list of
+`{id, width, align}` (`align` = `left | center | right`; width 120 by
+default, at least 16), `rows` a count or a list of `{id, cells}` or of bare
+lists of cells in column order. A cell is a string or `{content | blocks,
+fill}`, with the same `blocks` and runs as a text box (inline math too).
+The first `header_rows` rows are drawn bold on `header_fill`. A table
+holds at most 10 000 cells (rows x columns; at most 1000 rows and 200
+columns): `add_table`, `insert_row` and `insert_column` past that are
+refused, so split a bigger dataset into several tables.
+Rows and columns have **ids** (`r1`, `c1`, ... when you give none; read
+them from `page_get`: `columns[].id`, `rows[].id`, `rows[].cells` by column
+id), and every op names a cell by `row_id` and `col_id`, never by position,
+so your edit still lands on your row after someone inserts one above it:
+`set_cell` (`table_id`, `row_id`, `col_id`, `content` or `blocks`, `fill`;
+absent fields stay, `fill: null` clears, `content: ""` empties),
+`insert_row` (`table_id`, `row_id`, `before`: the row id it goes in front
+of, absent = at the end; `cells` `{col_id: cell}`), `delete_row`,
+`insert_column` (`col_id`, `before`, `width`, `align`, `cells` `{row_id:
+cell}`), `delete_column`, `set_column` (`col_id`, `width` and/or `align`),
+`set_table_style` (any of the style fields and `header_rows`). `row_id: ""`
+or `col_id: ""` gets a host-assigned id and `$k` names it later in the
+batch, as for objects. The table is never sized by you: a cell wraps at its
+column width less the padding and a row is as tall as its tallest cell, so
+read `bbox` and the `layout` entry (`col_x`, `row_y`, `row_heights`,
+`overflow`) back before placing anything under it. Move, erase, lock,
+group, frame and restack a table with the ops on any object; connectors bind
+to it and follow it as it grows.
+Several writers can work in one table at once. `STALE` is judged on the
+parts you wrote, named `<table>/<row>/<col>` (a cell), `<table>/<row>`,
+`<table>/<col>`, `<table>/<col>/@` (a column's width and align) and
+`<table>/@` (the style): two batches from one read both commit when they
+write different cells, add rows or columns, or one resizes a column the
+other fills; a batch comes back `STALE` when its cell was written, or its
+row or column deleted, or the whole table moved, erased or locked, since you
+read. `changed` and `changes_since` list those part ids, and
+`page_get(ids=changed)` reads the table they belong to. The lock and
+ownership are on the whole table: another actor's table needs the *table*
+id in `allow_foreign`, whichever cell you write.
+
+On objects of any kind (`ids`):
+- `move` (`ids`, `dx`, `dy`) carries what they hold: a frame's children, the
+  rest of a group. `erase` (`ids`; a group id erases its members).
+- `reorder` (`ids`, `to`: `front`/`back`/`forward`/`backward`/an index, or
+  `above`: an id, `$k` too) restacks the page's one draw order.
+- `set_lock` (`ids`, `locked`). A locked object refuses moves, transforms,
+  style changes and erases from everyone, you included: unlock first in the
+  same batch if the person asked for the change. Restacking and grouping
+  still work. A locked frame also keeps its children: erasing one, or taking
+  it into another frame, is refused until the frame is unlocked.
+  (`set_image_lock` / `set_text_lock` are old aliases.)
+- `group` (`group_id`, `ids`; `""` gets an id) and `ungroup` (`ids`: a group
+  id dissolves it, an object id leaves its group). Groups do not nest. Joining
+  a group that exists touches its members (another actor's need
+  `allow_foreign`), and a group id is never an object id.
+- `clear_page` erases everything on the page except locked objects and what
+  a locked frame holds; you need `allow_foreign` for every other actor's
+  object that goes. Prefer `erase` with the ids you mean.
+- Frames: `add_frame` (`frame_id`, `x`, `y`, `width`, `height`, `title`,
+  `children`), `set_frame` (`title`, `collapsed`, geometry, `add`/`remove`
+  children; geometry reshapes the frame only), `erase_frame` (children stay
+  unless `children: true`). An object is in one frame at most; to move a
+  frame with its contents use `move`. A collapsed frame hides its children.
+
+### Math (Typst)
+
+Math is **Typst math**, the text between the dollars of `$ ... $` (not LaTeX),
+rendered by the host. `add_equation` (`equation_id`, `source`, `x`, `y`,
+`font_size` = 28, `color`; `width`/`height` only to scale it, else the host
+sizes it) places a display equation; `set_equation_source` (`equation_id`,
+any of `source`, `font_size`, `color`, `x`, `y`, `width`/`height`) changes it,
+and a new source without a box takes its natural size. Inside text (a text
+box, a shape's body, a table cell), a run `{"text": "<source>", "math": true}` in `blocks`
+is inline math: it wraps as one piece and sits on the line's baseline. Use
+`blocks` for it: `$...$` in plain `content` (or a `label`) stays literal text,
+dollars included (only a person typing in the board's editor gets `$...$`
+turned into math). A connector's `label_blocks` take it too. Move, erase, lock, group and frame it like
+anything else. Three engineering examples:
+
+| Meaning | Source |
+|---|---|
+| Flexure check | `M_u <= phi M_n` |
+| Simply supported moment | `M_u = frac(w_u L^2, 8)` |
+| Bar stiffness matrix | `K = (E A) / L mat(1, -1; -1, 1)` |
+
+Syntax in brief: `_` and `^` for sub/superscripts (`f'_c`, `A_(s,min)`),
+`frac(a, b)` or `a / b`, `sqrt(x)`, Greek by name (`phi`, `rho`, `Delta`),
+`<=`/`>=`, `sum_(i=1)^n`, `mat(a, b; c, d)` (`;` ends a row),
+`"text"` for words. Sources are math only: no `#` code, no `$`, no
+comments; a dollar sign is `\$`. Every name of two or more letters must be
+a Typst math function, operator or symbol (`frac`, `sin`, `alpha`,
+`arrow.r`); anything else is refused, so write words in quotes
+(`"total"`, not `total`) and a product of letters with spaces (`E A`, not
+`EA`). At most 256 distinct math sources and 100000 characters of math per
+op or batch. A source that does not compile is refused (`INVALID_ARGUMENT`,
+with Typst's message); without the `[math]` extra every math op is refused
+`UNAVAILABLE` and existing math draws as its source text.
+
+Moving a frame or group touches its members, so a batch that edits a member
+read before the move comes back `STALE`, and moving another actor's members
+needs their ids in `allow_foreign`. Joining or leaving a group changes the
+group, so a batch that moves, erases or locks a member read before that is
+`STALE` too (the group id is in `changed`). Numbers must be finite: `NaN` and
+`Infinity` are refused. An object or group id may not contain `/` (it
+names a part of a table, `<table>/<row>`).
 `page_id` defaults to `p0`. The full vocabulary and its JSON Schema are in
 `apeSketch/schema/ops.v1.json`.

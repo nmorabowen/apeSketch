@@ -9,7 +9,7 @@ token (``?actor=&token=``); see :mod:`apeSketch.host.auth` (ADR 0016 §6).
 from __future__ import annotations
 
 import asyncio
-import json
+import logging
 from collections.abc import Callable, Mapping
 from typing import Any, cast
 from urllib.parse import parse_qs, urlparse
@@ -17,7 +17,11 @@ from urllib.parse import parse_qs, urlparse
 from apeSketch.errors import DocumentError
 from apeSketch.host.auth import AuthError, Caller, HostAuth, is_local_request
 from apeSketch.host.instance import iter_ws_ports
-from apeSketch.session import SketchSession, error_response
+from apeSketch.limits import safe_dumps
+from apeSketch.session import SketchSession, error_response, internal_response
+from apeSketch.substrate import loads_strict
+
+log = logging.getLogger("apeSketch")
 
 CLOSE_UNAUTHORIZED = 4401
 CLOSE_LAN_CLOSED = 4403
@@ -160,111 +164,126 @@ async def handle_client(
 
     # Subscribing and taking the snapshot are one step, so this client gets
     # every revision after the snapshot once (ADR 0016 §9).
+    from websockets.exceptions import ConnectionClosed
+
     snapshot = session.attach(on_message)
     try:
-        await websocket.send(json.dumps(snapshot))
+        await websocket.send(safe_dumps(snapshot))
 
         async def sender() -> None:
             while True:
                 message = await queue.get()
-                await websocket.send(json.dumps(message))
+                await websocket.send(safe_dumps(message))
+
+        async def handle_message(raw: str | bytes) -> None:
+            try:
+                # NaN / Infinity are refused here, as on HTTP (substrate.loads_strict).
+                parsed_msg: object = loads_strict(raw)
+            except ValueError:
+                await websocket.send(safe_dumps({"type": "error", "message": "invalid json"}))
+                return
+            if not isinstance(parsed_msg, dict):
+                await websocket.send(
+                    safe_dumps({"type": "error", "message": "object required"})
+                )
+                return
+            msg_type = parsed_msg.get("type")
+            if msg_type == "hello":
+                # A person names themself; an agent: author needs its actor.
+                hello = cast("dict[str, object]", parsed_msg)
+                try:
+                    auth.check_author(caller, hello.get("author"))
+                except AuthError as exc:
+                    await websocket.send(safe_dumps(refusal(exc)))
+                return
+            if msg_type == "op":
+                op_payload = parsed_msg.get("op")
+                if not isinstance(op_payload, dict):
+                    await websocket.send(
+                        safe_dumps({"type": "error", "message": "op payload required"})
+                    )
+                    return
+                try:
+                    _apply_one(
+                        session, auth, caller, {str(k): v for k, v in op_payload.items()},
+                        exclude=on_message,
+                    )
+                except AuthError as exc:
+                    await websocket.send(safe_dumps(refusal(exc)))
+                except DocumentError as exc:
+                    await websocket.send(safe_dumps({"type": "error", "message": str(exc)}))
+                return
+            if msg_type == "ops":
+                ops_payload = parsed_msg.get("ops")
+                if not isinstance(ops_payload, list) or not ops_payload:
+                    await websocket.send(
+                        safe_dumps({"type": "error", "message": "ops array required"})
+                    )
+                    return
+                batch: list[dict[str, Any]] = []
+                for item in ops_payload:
+                    if not isinstance(item, dict):
+                        message = {"type": "error", "message": "ops entries must be objects"}
+                        await websocket.send(safe_dumps(message))
+                        batch = []
+                        break
+                    batch.append({str(k): v for k, v in item.items()})
+                if not batch:
+                    return
+                try:
+                    # Atomic: all of the ops or none, one batch broadcast.
+                    if caller.actor is not None:
+                        session.apply_batch(batch, author=caller.actor, exclude=on_message)
+                    else:
+                        auth.check_ops(caller, batch, session.document.may_restore)
+                        session.apply_many_dicts(batch, exclude=on_message)
+                except (AuthError, DocumentError) as exc:
+                    await websocket.send(safe_dumps(refusal(exc)))
+                return
+            if msg_type == "batch":
+                # The POST /api/ops body. The sender gets the batch
+                # broadcast like everyone else, then its result.
+                fields = cast("dict[object, Any]", parsed_msg)
+                body: dict[str, Any] = {
+                    str(k): v for k, v in fields.items() if k != "type"
+                }
+                key: object = body.get("idempotency_key")
+                reply: dict[str, Any]
+                try:
+                    result = session.apply_batch_payload(
+                        auth.stamp_batch(caller, body, session.document.may_restore)
+                    )
+                    reply = {"type": "batch_result", "idempotency_key": key, **result}
+                except (AuthError, DocumentError) as exc:
+                    reply = {**refusal(exc), "idempotency_key": key}
+                # Through the queue, so it follows the broadcast it caused.
+                loop.call_soon(queue.put_nowait, reply)
+                return
+            if "op" in parsed_msg:
+                try:
+                    _apply_one(
+                        session, auth, caller, {str(k): v for k, v in parsed_msg.items()},
+                        exclude=on_message,
+                    )
+                except AuthError as exc:
+                    await websocket.send(safe_dumps(refusal(exc)))
+                except DocumentError as exc:
+                    await websocket.send(safe_dumps({"type": "error", "message": str(exc)}))
+                return
+            await websocket.send(safe_dumps({"type": "error", "message": "unknown message"}))
 
         async def receiver() -> None:
             async for raw in websocket:
                 try:
-                    parsed_msg: object = json.loads(raw)
-                except json.JSONDecodeError:
-                    await websocket.send(json.dumps({"type": "error", "message": "invalid json"}))
-                    continue
-                if not isinstance(parsed_msg, dict):
-                    await websocket.send(
-                        json.dumps({"type": "error", "message": "object required"})
-                    )
-                    continue
-                msg_type = parsed_msg.get("type")
-                if msg_type == "hello":
-                    # A person names themself; an agent: author needs its actor.
-                    hello = cast("dict[str, object]", parsed_msg)
-                    try:
-                        auth.check_author(caller, hello.get("author"))
-                    except AuthError as exc:
-                        await websocket.send(json.dumps(refusal(exc)))
-                    continue
-                if msg_type == "op":
-                    op_payload = parsed_msg.get("op")
-                    if not isinstance(op_payload, dict):
-                        await websocket.send(
-                            json.dumps({"type": "error", "message": "op payload required"})
-                        )
-                        continue
-                    try:
-                        _apply_one(
-                            session, auth, caller, {str(k): v for k, v in op_payload.items()},
-                            exclude=on_message,
-                        )
-                    except AuthError as exc:
-                        await websocket.send(json.dumps(refusal(exc)))
-                    except DocumentError as exc:
-                        await websocket.send(json.dumps({"type": "error", "message": str(exc)}))
-                    continue
-                if msg_type == "ops":
-                    ops_payload = parsed_msg.get("ops")
-                    if not isinstance(ops_payload, list) or not ops_payload:
-                        await websocket.send(
-                            json.dumps({"type": "error", "message": "ops array required"})
-                        )
-                        continue
-                    batch: list[dict[str, Any]] = []
-                    for item in ops_payload:
-                        if not isinstance(item, dict):
-                            message = {"type": "error", "message": "ops entries must be objects"}
-                            await websocket.send(json.dumps(message))
-                            batch = []
-                            break
-                        batch.append({str(k): v for k, v in item.items()})
-                    if not batch:
-                        continue
-                    try:
-                        # Atomic: all of the ops or none, one batch broadcast.
-                        if caller.actor is not None:
-                            session.apply_batch(batch, author=caller.actor, exclude=on_message)
-                        else:
-                            auth.check_ops(caller, batch)
-                            session.apply_many_dicts(batch, exclude=on_message)
-                    except (AuthError, DocumentError) as exc:
-                        await websocket.send(json.dumps(refusal(exc)))
-                    continue
-                if msg_type == "batch":
-                    # The POST /api/ops body. The sender gets the batch
-                    # broadcast like everyone else, then its result.
-                    fields = cast("dict[object, Any]", parsed_msg)
-                    body: dict[str, Any] = {
-                        str(k): v for k, v in fields.items() if k != "type"
-                    }
-                    key: object = body.get("idempotency_key")
-                    reply: dict[str, Any]
-                    try:
-                        result = session.apply_batch_payload(auth.stamp_batch(caller, body))
-                        reply = {"type": "batch_result", "idempotency_key": key, **result}
-                    except (AuthError, DocumentError) as exc:
-                        reply = {**refusal(exc), "idempotency_key": key}
-                    # Through the queue, so it follows the broadcast it caused.
-                    loop.call_soon(queue.put_nowait, reply)
-                    continue
-                if "op" in parsed_msg:
-                    try:
-                        _apply_one(
-                            session, auth, caller, {str(k): v for k, v in parsed_msg.items()},
-                            exclude=on_message,
-                        )
-                    except AuthError as exc:
-                        await websocket.send(json.dumps(refusal(exc)))
-                    except DocumentError as exc:
-                        await websocket.send(json.dumps({"type": "error", "message": str(exc)}))
-                    continue
-                await websocket.send(json.dumps({"type": "error", "message": "unknown message"}))
-
-        from websockets.exceptions import ConnectionClosed
+                    await handle_message(raw)
+                except Exception as exc:
+                    if isinstance(exc, ConnectionClosed):
+                        raise
+                    # One bad message never ends the connection: log it here, tell
+                    # this client (no traceback, no host path), keep reading.
+                    log.exception("websocket message failed")
+                    status, body = internal_response()
+                    await websocket.send(safe_dumps({"type": "error", "status": status, **body}))
 
         # Either side ending ends the connection: a client that left must not
         # keep its listener (and a growing queue) subscribed to the session.
@@ -296,7 +315,7 @@ def _apply_one(
     so the author is stamped and ``allow_foreign`` applies (ADR 0016 §9)."""
     if caller.actor is not None:
         return session.apply_batch([op], author=caller.actor, exclude=exclude)
-    auth.check_ops(caller, [op])
+    auth.check_ops(caller, [op], session.document.may_restore)
     return session.apply_dict(op, exclude=exclude)
 
 

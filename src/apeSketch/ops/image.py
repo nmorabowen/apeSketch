@@ -3,11 +3,15 @@
 from __future__ import annotations
 
 from dataclasses import dataclass
-from typing import Any, ClassVar
+from typing import TYPE_CHECKING, Any, ClassVar
 
+from apeSketch import limits
 from apeSketch.assets import is_asset_id
 from apeSketch.errors import DocumentError
 from apeSketch.ops._base import Footprint, register, require_id, require_str
+
+if TYPE_CHECKING:
+    from apeSketch.types import Page
 
 
 @register
@@ -31,6 +35,8 @@ class AddImage:
         object.__setattr__(self, "asset_id", require_asset_id(self.asset_id))
         object.__setattr__(self, "page_id", require_id("page_id", self.page_id))
         object.__setattr__(self, "layer", self.layer.strip() or "images")
+        for name in ("x", "y", "width", "height"):
+            limits.field(name, getattr(self, name))
         if self.width <= 0 or self.height <= 0:
             raise DocumentError("image width/height must be positive")
 
@@ -69,10 +75,10 @@ class AddImage:
         return cls(
             image_id=image_id,
             asset_id=asset_id,
-            x=float(x),
-            y=float(y),
-            width=float(width),
-            height=float(height),
+            x=limits.field("x", x),
+            y=limits.field("y", y),
+            width=limits.field("width", width),
+            height=limits.field("height", height),
             author=author,
             layer=layer,
             page_id=page_id,
@@ -83,7 +89,7 @@ class AddImage:
 @dataclass(frozen=True, slots=True)
 class EraseImage:
     kind: ClassVar[str] = "erase_image"
-    footprint: ClassVar[Footprint] = Footprint(targets=("image_id",))
+    footprint: ClassVar[Footprint] = Footprint(targets=("image_id",), erases=True)
 
     image_id: str
     page_id: str = "p0"
@@ -116,6 +122,8 @@ class TransformImage:
     def __post_init__(self) -> None:
         object.__setattr__(self, "image_id", require_id("image_id", self.image_id))
         object.__setattr__(self, "page_id", require_id("page_id", self.page_id))
+        for name in ("x", "y", "width", "height"):
+            limits.field(name, getattr(self, name))
         if self.width <= 0 or self.height <= 0:
             raise DocumentError("image width/height must be positive")
 
@@ -146,10 +154,10 @@ class TransformImage:
             raise DocumentError("transform_image needs numeric x/y/width/height")
         return cls(
             image_id=image_id,
-            x=float(x),
-            y=float(y),
-            width=float(width),
-            height=float(height),
+            x=limits.field("x", x),
+            y=limits.field("y", y),
+            width=limits.field("width", width),
+            height=limits.field("height", height),
             page_id=page_id,
         )
 
@@ -157,8 +165,10 @@ class TransformImage:
 @register
 @dataclass(frozen=True, slots=True)
 class SetImageLock:
+    """Lock or unlock one image; an alias of ``set_lock`` kept for old clients."""
+
     kind: ClassVar[str] = "set_image_lock"
-    footprint: ClassVar[Footprint] = Footprint(targets=("image_id",))
+    footprint: ClassVar[Footprint] = Footprint(targets=("image_id",), edits=())
 
     image_id: str
     locked: bool
@@ -183,6 +193,52 @@ class SetImageLock:
         if not isinstance(locked, bool):
             raise DocumentError("locked must be a bool")
         return cls(image_id=image_id, locked=locked, page_id=page_id)
+
+
+@register
+@dataclass(frozen=True, slots=True)
+class ReplaceImageSource:
+    """Show another asset in an image: its id, box, z, lock and author stay.
+
+    Refused on an unknown or locked image (a lock stops edits: the Document
+    checks it for every op through the footprint). The asset may
+    be of any stored type; it is not looked up here (``add_image`` does not
+    either), so a missing one draws as nothing until it arrives.
+    """
+
+    kind: ClassVar[str] = "replace_image_source"
+    footprint: ClassVar[Footprint] = Footprint(targets=("image_id",))
+
+    image_id: str
+    asset_id: str
+    page_id: str = "p0"
+
+    def __post_init__(self) -> None:
+        object.__setattr__(self, "image_id", require_id("image_id", self.image_id))
+        object.__setattr__(self, "asset_id", require_asset_id(self.asset_id))
+        object.__setattr__(self, "page_id", require_id("page_id", self.page_id))
+
+    def to_dict(self) -> dict[str, Any]:
+        return {
+            "op": self.kind,
+            "image_id": self.image_id,
+            "asset_id": self.asset_id,
+            "page_id": self.page_id,
+        }
+
+    @classmethod
+    def from_payload(cls, data: dict[str, Any], page_id: str) -> ReplaceImageSource:
+        return cls(
+            image_id=require_str(data, "image_id"),
+            asset_id=require_str(data, "asset_id"),
+            page_id=page_id,
+        )
+
+    def apply(self, page: Page) -> None:
+        image = page.images.get(self.image_id)
+        if image is None:
+            raise DocumentError(f"unknown image {self.image_id!r}")
+        image.asset_id = self.asset_id
 
 
 def require_asset_id(value: str) -> str:

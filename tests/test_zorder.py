@@ -205,9 +205,13 @@ def test_multi_stroke_ops_change_nothing_when_one_id_is_unknown(op: dict[str, An
     assert doc.to_dict() == before
 
 
-def test_locked_stroke_still_ends_and_erases_like_locked_images_and_text() -> None:
+def test_locked_stroke_still_ends_but_refuses_an_erase_until_unlocked() -> None:
+    # Spec item 10: a lock stops erases too, for every kind; set_lock lifts it.
     doc = _locked_stroke_doc()
     doc.apply_dict({"op": "end_stroke", "stroke_id": "open"})
+    with pytest.raises(DocumentError, match="stroke 's1' is locked"):
+        doc.apply_dict({"op": "erase_stroke", "stroke_id": "s1"})
+    doc.apply_dict({"op": "set_lock", "ids": ["s1"], "locked": False})
     doc.apply_dict({"op": "erase_stroke", "stroke_id": "s1"})
     assert "s1" not in doc.page().z_order
 

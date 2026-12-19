@@ -14,6 +14,14 @@ by ``tests/fixtures/wrap_cases.json`` (``tests/test_textlayout.py`` here,
   box's font size (an empty line takes the box's).
 - Content height = ``max(40, 8 + sum(line heights) + 2 per block)``, the height
   ``board.js`` grows a box to after an edit (``MIN_TEXT_SIZE``).
+- An inline-math run (``TextRun.math``) is one part that never breaks, as wide
+  as its render (``mathrender``). Its baseline sits where a text run of its
+  font size has its own (``BASELINE_RATIO`` below the part's top). A line holding
+  math rises by ``rise`` (how far the tallest math reaches above its text top)
+  and is ``rise + max(1.25 x largest font size, deepest math bottom below the
+  text top)`` tall; every part of the line is drawn ``rise`` lower. Math that
+  does not render (no ``[math]`` extra, a source Typst refuses) is one part of
+  its source text, measured and drawn as text.
 
 Widths are the fonts' advances (``hmtx`` / units per em x font size), no
 kerning (the board sets ``fontKerning = "none"``), with standard ligatures
@@ -38,7 +46,10 @@ from dataclasses import dataclass, replace
 from importlib import resources
 from typing import Any
 
+from apeSketch import limits
 from apeSketch.geometry import BBox
+from apeSketch.kinds import kind_specs
+from apeSketch.kinds.shape import ShapeObject, height_for_text, round_up
 from apeSketch.types import Page, TextBlock, TextObject, TextRun, parse_blocks
 
 FONT_STACK: tuple[str, str] = ("Archivo Narrow", "DejaVu Sans")
@@ -270,6 +281,11 @@ class PlacedRun:
     bold: bool
     italic: bool
     color: str
+    math: bool = False
+    """Inline math drawn from its render: ``text`` is the source."""
+    math_height: float = 0.0
+    math_baseline: float = 0.0
+    """The render's height and baseline (from its top), for ``math`` parts."""
 
 
 @dataclass(frozen=True, slots=True)
@@ -282,6 +298,8 @@ class LineLayout:
     """``width`` without trailing whitespace: how far the line's glyphs reach."""
     runs: tuple[PlacedRun, ...] = ()
     """The parts the line is drawn from, in order (not part of ``to_dict``)."""
+    rise: float = 0.0
+    """How much lower than the line's top its parts are drawn: room for tall inline math."""
 
     def to_dict(self) -> dict[str, object]:
         return {"text": self.text, "width": self.width, "height": self.height}
@@ -364,6 +382,19 @@ class _Style:
     color: str = DEFAULT_COLOR
 
 
+def _math_metrics(source: str, font_size: float, color: str) -> tuple[float, float, float] | None:
+    """``(width, height, baseline)`` of inline math, or ``None`` to lay it out as text.
+
+    The renderer's numbers (``mathrender.metrics``); ``None`` without the
+    ``[math]`` extra or for a source that does not render. The board asks the
+    host for the same numbers (``POST /api/math/render``), so both wrap alike.
+    """
+    from apeSketch import mathrender
+
+    out = mathrender.metrics(source, font_size, color=color)
+    return None if out is None else (out.width, out.height, out.baseline)
+
+
 def _run_style(run: TextRun, base: _Style) -> _Style:
     return _Style(
         font_size=run.font_size if run.font_size is not None else base.font_size,
@@ -382,23 +413,57 @@ def _wrap_block(
     line_width = 0.0
     ink_width = 0.0
     line_height = base.font_size
+    rise = 0.0  # tallest math above its text top
+    below = 0.0  # deepest math bottom below the text top
 
     def push_line() -> None:
-        nonlocal parts, placed, line_width, ink_width, line_height
+        nonlocal parts, placed, line_width, ink_width, line_height, rise, below
         lines.append(
             LineLayout(
                 "".join(parts),
                 line_width,
-                line_height * LINE_HEIGHT,
+                rise + max(line_height * LINE_HEIGHT, below),
                 ink_width,
                 tuple(placed),
+                rise,
             )
         )
         parts, placed, line_width, ink_width, line_height = [], [], 0.0, 0.0, base.font_size
+        rise, below = 0.0, 0.0
 
     runs = block.runs if block.runs else [TextRun(text="")]
     for raw in runs:
         style = _run_style(raw, base)
+        if raw.math:
+            # One unbreakable part: the render, or (no render) the source as text.
+            part = raw.text
+            if not part:
+                continue
+            found = _math_metrics(part, style.font_size, style.color)
+            if found is None:
+                w, lacking = _measure(part, style.font_size, False, False)
+                for ch in lacking:
+                    missing.setdefault(ch, None)
+                run = PlacedRun(part, line_width, w, style.font_size, False, False, style.color)
+            else:
+                w, height, base_y = found
+                run = PlacedRun(
+                    part, line_width, w, style.font_size, False, False, style.color,
+                    True, height, base_y,
+                )  # fmt: skip
+            if parts and line_width + w > max_width:
+                push_line()
+                run = replace(run, x=0.0)
+            if found is not None:
+                text_base = BASELINE_RATIO * style.font_size
+                rise = max(rise, found[2] - text_base)
+                below = max(below, text_base + (found[1] - found[2]))
+            parts.append(part)
+            placed.append(run)
+            line_width += w
+            ink_width = line_width
+            line_height = max(line_height, style.font_size)
+            continue
         for part in _SPLIT_RE.split(raw.text):
             if not part:
                 continue
@@ -484,6 +549,8 @@ class DrawnLine:
     """The line's parts, ``x`` absolute in page space."""
     marker: PlacedRun | None = None
     """The list marker of a block's first line, ``x`` absolute."""
+    rise: float = 0.0
+    """Parts (and the marker) are drawn this much below ``top`` (``LineLayout.rise``)."""
 
 
 def draw_lines(text: TextObject) -> list[DrawnLine]:
@@ -495,13 +562,38 @@ def draw_lines(text: TextObject) -> list[DrawnLine]:
     in the box's colour at the block's indent, and only the first line of a block
     is moved past the marker's 18 px (a wrapped line starts at the indent).
     """
-    layout = layout_text(text)
-    box_size = text.font_size or DEFAULT_FONT_SIZE
-    color = text.color or DEFAULT_COLOR
-    bottom = text.y + text.height
+    return _place_lines(
+        layout_text(text),
+        left=text.x,
+        top=text.y,
+        bottom=text.y + text.height,
+        box_size=text.font_size or DEFAULT_FONT_SIZE,
+        color=text.color or DEFAULT_COLOR,
+    )
+
+
+_ALIGN_FACTOR = {"left": 0.0, "center": 0.5, "right": 1.0}
+
+
+def _place_lines(
+    layout: TextLayout,
+    *,
+    left: float,
+    top: float,
+    bottom: float,
+    box_size: float,
+    color: str,
+    align: str = "left",
+) -> list[DrawnLine]:
+    """``layout``'s lines placed from ``(left, top)``: the paint of ``draw_lines``.
+
+    ``align`` shifts each line right by that share of the room its block leaves
+    (the block's max width less the line's glyphs): 0, a half, or all of it.
+    """
+    factor = _ALIGN_FACTOR[align]
     out: list[DrawnLine] = []
     counters: dict[int, int] = {}
-    y = text.y + BOX_PADDING / 2
+    y = top + BOX_PADDING / 2
     for block in layout.blocks:
         marker_text = ""
         if block.kind == "ul":
@@ -511,11 +603,11 @@ def draw_lines(text: TextObject) -> list[DrawnLine]:
             for deeper in [k for k in counters if k > block.indent]:
                 del counters[deeper]
             marker_text = f"{counters[block.indent]}."
-        x0 = text.x + BOX_PADDING / 2 + INDENT_PX * block.indent
+        x0 = left + BOX_PADDING / 2 + INDENT_PX * block.indent
         for line in block.lines:
             if y > bottom:
                 break
-            x = x0
+            x = x0 + factor * max(0.0, block.max_width - line.ink_width)
             marker: PlacedRun | None = None
             if marker_text:
                 size = box_size * MARKER_SCALE
@@ -531,10 +623,131 @@ def draw_lines(text: TextObject) -> list[DrawnLine]:
                 x += MARKER_PX
                 marker_text = ""
             runs = tuple(replace(run, x=x + run.x) for run in line.runs)
-            out.append(DrawnLine(top=y, height=line.height, runs=runs, marker=marker))
+            out.append(
+                DrawnLine(top=y, height=line.height, runs=runs, marker=marker, rise=line.rise)
+            )
             y += line.height
         y += BLOCK_GAP
     return out
+
+
+place_lines = _place_lines
+"""The line placement shared by text boxes, shapes and table cells (``tablelayout``)."""
+
+
+# ---------------------------------------------------------------------- shapes
+
+
+def shape_inner_width(shape: ShapeObject) -> float:
+    """Width of the rectangle a shape's text wraps in (``kinds.shape.inner_rect``)."""
+    return shape.inner_rect()[2]
+
+
+def layout_shape(shape: ShapeObject) -> TextLayout:
+    """Layout of a shape's body: its blocks wrapped to the inner rectangle, with its defaults."""
+    return layout_blocks(
+        shape.blocks,
+        width=shape_inner_width(shape),
+        font_size=shape.font_size,
+        bold=shape.bold,
+        italic=shape.italic,
+        color=shape.text_color or DEFAULT_COLOR,
+    )
+
+
+def shape_required_height(shape: ShapeObject) -> float:
+    """The box height whose inner rectangle holds the text; 0 for a shape with no text.
+
+    ``kinds.shape.height_for_text(shape, text_height)`` rounded up to 1/100 px.
+    ``auto_grow`` raises the stored height to it, never lowers it.
+    """
+    if not shape.has_text():
+        return 0.0
+    return round_up(height_for_text(shape.shape, layout_shape(shape).text_height))
+
+
+def grow_shape(shape: ShapeObject) -> None:
+    """The ``auto_grow`` rule: raise ``height`` to ``shape_required_height``, never lower it."""
+    if shape.auto_grow:
+        shape.height = max(shape.height, shape_required_height(shape))
+
+
+def shape_draw_lines(shape: ShapeObject) -> list[DrawnLine]:
+    """Where the board paints each line of a shape's text (before clipping to its box).
+
+    Lines are laid out as in a text box, in the inner rectangle: the block starts at
+    the rectangle's top (``valign`` top), centred in it (``middle``) or at its bottom,
+    never above the top when the text is taller than the rectangle; ``align`` shifts
+    each line horizontally (``_place_lines``).
+    """
+    layout = layout_shape(shape)
+    ix, iy, _iw, ih = shape.inner_rect()
+    room = max(0.0, ih - layout.text_height)
+    offset = {"top": 0.0, "middle": room / 2, "bottom": room}[shape.valign]
+    return _place_lines(
+        layout,
+        left=ix,
+        top=iy + offset,
+        bottom=shape.y + shape.height,
+        box_size=shape.font_size or DEFAULT_FONT_SIZE,
+        color=shape.text_color or DEFAULT_COLOR,
+        align=shape.align,
+    )
+
+
+def shape_layout_entry(shape: ShapeObject) -> dict[str, object]:
+    """One shape's entry in the snapshot ``layout`` map.
+
+    ``bbox`` is the stored box grown to the required height (the stored box, when
+    ``auto_grow`` has done its work: with it off, the room the text would need).
+    ``inner`` is the stored box's inner rectangle, where the text is drawn, and
+    ``overflow`` says the text is taller than it, or a word wider than it.
+    """
+    layout = layout_shape(shape)
+    required = shape_required_height(shape)
+    box = BBox.from_rect(shape.x, shape.y, shape.width, max(shape.height, required))
+    ix, iy, iw, ih = shape.inner_rect()
+    entry: dict[str, object] = {
+        "bbox": box.to_dict(),
+        "inner": {"x": ix, "y": iy, "width": iw, "height": ih},
+        "lines": len(layout.lines),
+        "content_height": required,
+        "overflow": shape.has_text() and (layout.text_height > ih or layout.text_width > iw),
+    }
+    if layout.missing:
+        entry["missing"] = [f"U+{ord(ch):04X}" for ch in layout.missing]
+    return entry
+
+
+def label_draw_lines(
+    layout: TextLayout,
+    *,
+    left: float,
+    top: float,
+    width: float,
+    box_size: float,
+    color: str,
+) -> list[DrawnLine]:
+    """A box-less label's lines (a connector's), each centred in a box ``width`` wide.
+
+    ``layout`` is the label wrapped at its own wrap width; ``width`` is the box
+    that holds it as wrapped (``layout.text_width``). Each block is centred on
+    that box's width less its padding, indent and marker, as ``_place_lines``
+    centres a shape's text on its block width.
+    """
+    blocks = tuple(
+        replace(block, max_width=max(MIN_BLOCK_WIDTH, width - block.inset - BOX_PADDING / 2))
+        for block in layout.blocks
+    )
+    return _place_lines(
+        replace(layout, blocks=blocks),
+        left=left,
+        top=top,
+        bottom=float("inf"),
+        box_size=box_size,
+        color=color,
+        align="center",
+    )
 
 
 def _measured_box(text: TextObject, layout: TextLayout) -> BBox:
@@ -577,8 +790,17 @@ def text_layout_entry(text: TextObject) -> dict[str, object]:
 
 
 def page_layout(page: Page) -> dict[str, dict[str, object]]:
-    """``{text_id: entry}`` for every text box on ``page``."""
-    return {tid: text_layout_entry(text) for tid, text in page.texts.items()}
+    """``{object_id: entry}`` for every object on ``page`` whose kind lays out text.
+
+    Each kind's ``KindSpec.layout`` builds its entries (text boxes today).
+    """
+    entries: dict[str, dict[str, object]] = {}
+    for spec in kind_specs():
+        if spec.layout is None:
+            continue
+        for oid, obj in page.by_kind[spec.name].items():
+            entries[oid] = spec.layout(obj)
+    return entries
 
 
 def pages_layout(pages: Iterable[Page]) -> dict[str, dict[str, dict[str, object]]]:
@@ -592,8 +814,9 @@ def _number(payload: Mapping[str, object], key: str, default: float | None) -> f
         raise ValueError(f"{key} is required")
     if isinstance(value, bool) or not isinstance(value, (int, float)):
         raise ValueError(f"{key} must be a number")
-    if not float(value) > 0 or float(value) == float("inf"):
-        raise ValueError(f"{key} must be a positive finite number")
+    limit = limits.limit_for(key)
+    if not value > 0 or value > limit:  # no float(): an integer may be past its range
+        raise ValueError(f"{key} must be a positive number of at most {limit:g}")
     return float(value)
 
 

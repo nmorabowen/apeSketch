@@ -47,7 +47,12 @@
         },
         "strokes": { "type": "object", "additionalProperties": { "$ref": "#/$defs/stroke" } },
         "images": { "type": "object", "additionalProperties": { "$ref": "#/$defs/image" } },
-        "texts": { "type": "object", "additionalProperties": { "$ref": "#/$defs/text" } }
+        "texts": { "type": "object", "additionalProperties": { "$ref": "#/$defs/text" } },
+        "shapes": { "type": "object", "additionalProperties": { "$ref": "#/$defs/shape" } },
+        "frames": { "type": "object", "additionalProperties": { "$ref": "#/$defs/frame" } },
+        "equations": { "type": "object", "additionalProperties": { "$ref": "#/$defs/equation" } },
+        "connectors": { "type": "object", "additionalProperties": { "$ref": "#/$defs/connector" } },
+        "tables": { "type": "object", "additionalProperties": { "$ref": "#/$defs/table" } }
       },
       "required": ["page_id", "width", "height", "background", "z_order", "strokes", "images", "texts"],
       "additionalProperties": false
@@ -58,7 +63,7 @@
       "type": "object",
       "properties": {
         "id": { "$ref": "#/$defs/object_id" },
-        "kind": { "enum": ["stroke", "image", "text"] },
+        "kind": { "enum": ["stroke", "image", "text", "shape", "frame", "equation", "connector", "table"] },
         "author": { "type": "string" },
         "layer": { "type": "string" },
         "locked": { "type": "boolean" },
@@ -80,7 +85,12 @@
         "color": { "type": "string" },
         "width": { "type": "number" },
         "kind": { "enum": ["pen", "fountain", "chalk"] },
-        "tip": { "enum": ["round", "square", "chisel"] }
+        "tip": { "enum": ["round", "square", "chisel"] },
+        "dash": { "enum": ["solid", "dashed", "dotted", "dashdot"], "description": "Pattern lengths scale with the stroke width. Default solid." },
+        "head_start": { "enum": ["none", "arrow", "triangle", "dot", "bar"], "description": "Head at the first point (open strokes only). Default none." },
+        "head_end": { "enum": ["none", "arrow", "triangle", "dot", "bar"], "description": "Head at the last point (open strokes only). Default none." },
+        "closed": { "type": "boolean", "description": "Join the last point back to the first. Default false." },
+        "fill": { "type": ["string", "null"], "description": "Fill colour, drawn only when closed. Default none (null or absent)." }
       },
       "required": ["color", "width", "kind", "tip"],
       "additionalProperties": false
@@ -118,7 +128,11 @@
         "font_size": { "$ref": "#/$defs/positive" },
         "bold": { "type": "boolean" },
         "italic": { "type": "boolean" },
-        "color": { "$ref": "#/$defs/color" }
+        "color": { "$ref": "#/$defs/color" },
+        "math": {
+          "description": "Inline math: text is a Typst math source (spec 11), laid out as one part the size of its render; drawn as its source text where it does not render.",
+          "const": true
+        }
       },
       "required": ["text"],
       "additionalProperties": false
@@ -162,6 +176,232 @@
         "bold",
         "italic",
         "blocks"
+      ],
+      "unevaluatedProperties": false
+    },
+    "shape": {
+      "description": "A rectangle, rounded rectangle, ellipse, diamond or pill with a text body. The text wraps in the inner rectangle (the box less 6 px; for an ellipse or diamond the inscribed rectangle less 6 px). With auto_grow the writes keep height at least what the text needs.",
+      "allOf": [{ "$ref": "#/$defs/envelope" }],
+      "properties": {
+        "kind": { "const": "shape" },
+        "shape_id": { "$ref": "#/$defs/object_id" },
+        "shape": { "enum": ["rect", "round_rect", "ellipse", "diamond", "pill"] },
+        "x": { "type": "number" },
+        "y": { "type": "number" },
+        "width": { "$ref": "#/$defs/positive" },
+        "height": { "$ref": "#/$defs/positive" },
+        "fill": { "type": ["string", "null"], "pattern": "\\S" },
+        "stroke": { "type": ["string", "null"], "pattern": "\\S" },
+        "stroke_width": { "$ref": "#/$defs/positive" },
+        "dash": { "enum": ["solid", "dashed", "dotted", "dashdot"] },
+        "opacity": { "type": "number", "minimum": 0, "maximum": 1 },
+        "content": { "type": "string" },
+        "blocks": { "type": "array", "items": { "$ref": "#/$defs/text_block" } },
+        "font_size": { "$ref": "#/$defs/positive" },
+        "text_color": { "$ref": "#/$defs/color" },
+        "bold": { "type": "boolean" },
+        "italic": { "type": "boolean" },
+        "align": { "enum": ["left", "center", "right"] },
+        "valign": { "enum": ["top", "middle", "bottom"] },
+        "auto_grow": { "type": "boolean" }
+      },
+      "required": [
+        "shape_id",
+        "shape",
+        "x",
+        "y",
+        "width",
+        "height",
+        "fill",
+        "stroke",
+        "stroke_width",
+        "dash",
+        "opacity",
+        "content",
+        "blocks",
+        "font_size",
+        "text_color",
+        "bold",
+        "italic",
+        "align",
+        "valign",
+        "auto_grow"
+      ],
+      "unevaluatedProperties": false
+    },
+    "frame": {
+      "description": "A titled region that holds other objects (children: ids on the same page, each in one frame at most). Collapsed: drawn as its title bar, children hidden.",
+      "allOf": [{ "$ref": "#/$defs/envelope" }],
+      "properties": {
+        "kind": { "const": "frame" },
+        "frame_id": { "$ref": "#/$defs/object_id" },
+        "x": { "type": "number" },
+        "y": { "type": "number" },
+        "width": { "$ref": "#/$defs/positive" },
+        "height": { "$ref": "#/$defs/positive" },
+        "title": { "type": "string" },
+        "collapsed": { "type": "boolean" },
+        "children": {
+          "type": "array",
+          "items": { "$ref": "#/$defs/object_id" },
+          "uniqueItems": true
+        }
+      },
+      "required": ["frame_id", "x", "y", "width", "height", "title", "collapsed", "children"],
+      "unevaluatedProperties": false
+    },
+    "equation": {
+      "description": "A display equation: Typst math source (without the dollars), rendered by the host (spec 11). The box starts as the render's size at font_size; the picture is drawn stretched to it. Where it does not render (no [math] extra, a source Typst refuses), its source is drawn as text from the box's top left.",
+      "allOf": [{ "$ref": "#/$defs/envelope" }],
+      "properties": {
+        "kind": { "const": "equation" },
+        "equation_id": { "$ref": "#/$defs/object_id" },
+        "source": { "type": "string" },
+        "x": { "type": "number" },
+        "y": { "type": "number" },
+        "width": { "$ref": "#/$defs/positive" },
+        "height": { "$ref": "#/$defs/positive" },
+        "font_size": { "$ref": "#/$defs/positive" },
+        "color": { "$ref": "#/$defs/color" }
+      },
+      "required": ["equation_id", "source", "x", "y", "width", "height", "font_size", "color"],
+      "unevaluatedProperties": false
+    },
+    "connector_end": {
+      "description": "Bound to an object ({object_id, side, anchor}: the end follows the object's box) or free ({x, y}).",
+      "oneOf": [
+        {
+          "type": "object",
+          "properties": {
+            "object_id": { "$ref": "#/$defs/object_id" },
+            "side": { "enum": ["top", "right", "bottom", "left", "center", "auto"] },
+            "anchor": { "type": "number", "minimum": 0, "maximum": 1 }
+          },
+          "required": ["object_id", "side", "anchor"],
+          "additionalProperties": false
+        },
+        {
+          "type": "object",
+          "properties": { "x": { "type": "number" }, "y": { "type": "number" } },
+          "required": ["x", "y"],
+          "additionalProperties": false
+        }
+      ]
+    },
+    "connector": {
+      "description": "A line between two ends, each bound to an object on the page or free. Its route and label are derived from the bound objects' boxes when drawn (the snapshot layout reports them), never stored.",
+      "allOf": [{ "$ref": "#/$defs/envelope" }],
+      "properties": {
+        "kind": { "const": "connector" },
+        "connector_id": { "$ref": "#/$defs/object_id" },
+        "start": { "$ref": "#/$defs/connector_end" },
+        "end": { "$ref": "#/$defs/connector_end" },
+        "route": { "enum": ["straight", "elbow"] },
+        "color": { "$ref": "#/$defs/color" },
+        "width": { "$ref": "#/$defs/positive" },
+        "dash": { "enum": ["solid", "dashed", "dotted", "dashdot"] },
+        "head_start": { "enum": ["none", "arrow", "triangle", "dot", "bar"] },
+        "head_end": { "enum": ["none", "arrow", "triangle", "dot", "bar"] },
+        "opacity": { "type": "number", "minimum": 0, "maximum": 1 },
+        "label": { "type": "string" },
+        "label_blocks": { "type": "array", "items": { "$ref": "#/$defs/text_block" } },
+        "label_size": { "$ref": "#/$defs/positive" },
+        "label_color": { "$ref": "#/$defs/color" },
+        "label_width": { "$ref": "#/$defs/positive" }
+      },
+      "required": [
+        "connector_id",
+        "start",
+        "end",
+        "route",
+        "color",
+        "width",
+        "dash",
+        "head_start",
+        "head_end",
+        "opacity",
+        "label",
+        "label_blocks",
+        "label_size",
+        "label_color",
+        "label_width"
+      ],
+      "unevaluatedProperties": false
+    },
+    "table_part_id": {
+      "description": "A row or column id: unique in its table across rows and columns. Cells are addressed by (row id, column id).",
+      "type": "string",
+      "pattern": "^[A-Za-z0-9][A-Za-z0-9_.:\\-]{0,63}$"
+    },
+    "table_cell": {
+      "type": "object",
+      "properties": {
+        "blocks": { "type": "array", "items": { "$ref": "#/$defs/text_block" } },
+        "fill": { "type": ["string", "null"], "pattern": "\\S" }
+      },
+      "required": ["blocks"],
+      "additionalProperties": false
+    },
+    "table": {
+      "description": "A grid of cells (spec 13). columns carry width and align; rows carry their cells by column id (a column with no entry has a blank cell). The first header_rows rows are the header: bold on header_fill. No height is stored: a row is as tall as its tallest cell, the text wrapped in the column width less 2 x cell_padding, plus 2 x cell_padding (tablelayout.py).",
+      "allOf": [{ "$ref": "#/$defs/envelope" }],
+      "properties": {
+        "kind": { "const": "table" },
+        "table_id": { "$ref": "#/$defs/object_id" },
+        "x": { "type": "number" },
+        "y": { "type": "number" },
+        "columns": {
+          "type": "array",
+          "minItems": 1,
+          "items": {
+            "type": "object",
+            "properties": {
+              "id": { "$ref": "#/$defs/table_part_id" },
+              "width": { "type": "number", "minimum": 16 },
+              "align": { "enum": ["left", "center", "right"] }
+            },
+            "required": ["id", "width", "align"],
+            "additionalProperties": false
+          }
+        },
+        "rows": {
+          "type": "array",
+          "minItems": 1,
+          "items": {
+            "type": "object",
+            "properties": {
+              "id": { "$ref": "#/$defs/table_part_id" },
+              "cells": {
+                "type": "object",
+                "propertyNames": { "$ref": "#/$defs/table_part_id" },
+                "additionalProperties": { "$ref": "#/$defs/table_cell" }
+              }
+            },
+            "required": ["id", "cells"],
+            "additionalProperties": false
+          }
+        },
+        "header_rows": { "type": "integer", "minimum": 0 },
+        "border_color": { "$ref": "#/$defs/color" },
+        "border_width": { "type": "number", "minimum": 0 },
+        "cell_padding": { "type": "number", "minimum": 0 },
+        "font_size": { "$ref": "#/$defs/positive" },
+        "text_color": { "$ref": "#/$defs/color" },
+        "header_fill": { "type": ["string", "null"], "pattern": "\\S" }
+      },
+      "required": [
+        "table_id",
+        "x",
+        "y",
+        "columns",
+        "rows",
+        "header_rows",
+        "border_color",
+        "border_width",
+        "cell_padding",
+        "font_size",
+        "text_color",
+        "header_fill"
       ],
       "unevaluatedProperties": false
     }

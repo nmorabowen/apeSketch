@@ -10,6 +10,7 @@ them; apeSketch is the first consumer.
 from __future__ import annotations
 
 import json
+import math
 import os
 import tempfile
 import time
@@ -44,14 +45,36 @@ def canonical_json(data: Any) -> str:
     trailing newline. Saving an unchanged value twice gives identical bytes,
     so a board kept in git diffs only by what changed. A string that cannot be
     UTF-8 (a lone surrogate from the client) falls back to escapes, which are
-    still deterministic.
+    still deterministic. ``NaN`` and ``Infinity`` are not JSON: a value
+    holding one raises ``ValueError`` rather than being written.
     """
-    text = json.dumps(data, indent=2, sort_keys=True, ensure_ascii=False)
+    text = json.dumps(data, indent=2, sort_keys=True, ensure_ascii=False, allow_nan=False)
     try:
         text.encode("utf-8")
     except UnicodeEncodeError:
-        text = json.dumps(data, indent=2, sort_keys=True, ensure_ascii=True)
+        text = json.dumps(data, indent=2, sort_keys=True, ensure_ascii=True, allow_nan=False)
     return text + "\n"
+
+
+def _refuse_constant(name: str) -> object:
+    raise ValueError(f"{name} is not a JSON number")
+
+
+def _finite_float(text: str) -> float:
+    value = float(text)
+    if not math.isfinite(value):
+        raise ValueError(f"{text} is not a finite number")
+    return value
+
+
+def loads_strict(text: str | bytes) -> object:
+    """``json.loads`` that refuses ``NaN``, ``Infinity`` and numbers too big for a float.
+
+    Python's ``json`` reads all three (as non-finite floats) though JSON has
+    none of them; a request body or WebSocket message carrying one is refused
+    with ``ValueError`` (``json.JSONDecodeError`` is one too) before an op sees it.
+    """
+    return json.loads(text, parse_constant=_refuse_constant, parse_float=_finite_float)
 
 
 def _replace(source: Path, target: Path) -> None:

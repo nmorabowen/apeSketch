@@ -4,11 +4,44 @@ import {
   ensureTextBlocks,
   loadTextFonts,
   measureContentHeight,
-  prepareTextContext,
-  resolveRunStyle,
   textFontCss,
-  wrapBlockRuns,
 } from "./textwrap.js";
+import {
+  blocksForEditor,
+  blocksFromEditor,
+  createMathClient,
+  demoteFailedMath,
+  mathRunsOf,
+} from "./mathclient.js";
+import { createEquationEditor } from "./equationeditor.js";
+import { equationMath } from "./kinds/equation.js";
+import { pointInBox as pointInImage, setBox } from "./kinds/box.js";
+import Kinds from "./kinds/index.js";
+import { dashArray, drawHeads, endDirection, headParts, isDecorated, styleExtras } from "./kinds/linestyle.js";
+import {
+  bboxHitsCircle,
+  dist2,
+  distPointSeg2,
+  pointAsList,
+  strokeBBox,
+} from "./kinds/stroke.js";
+import { innerOf, insideShape, layoutShape, outlinePath } from "./kinds/shape.js";
+import { flattenBlocksPlain } from "./kinds/text.js";
+import { blocksToFragment } from "./editordom.js";
+import { createResync } from "./resync.js";
+import { createShapeDock } from "./shapedock.js";
+import { createConnectorDock } from "./connectordock.js";
+import { createConnectorTool } from "./connectortool.js";
+import {
+  LABEL_SIZE as CONNECTOR_LABEL_SIZE,
+  LABEL_WIDTH as CONNECTOR_LABEL_WIDTH,
+  layoutLabel,
+  routed as routedConnector,
+  usePages as useConnectorPages,
+} from "./kinds/connector.js";
+import { midpoint as routeMidpoint } from "./kinds/routing.js";
+import { cellAt as tableCellAt, resetLayouts as resetTableLayouts } from "./kinds/table.js";
+import { createTableTool, tidyBlocks as tidyCellBlocks } from "./tabletool.js";
 
 (() => {
   const canvas = document.getElementById("board");
@@ -24,6 +57,14 @@ import {
   const btnErasePartial = document.getElementById("btn-erase-partial");
   const btnRule = document.getElementById("btn-rule");
   const btnText = document.getElementById("btn-text");
+  const btnShape = document.getElementById("btn-shape");
+  const btnEquation = document.getElementById("btn-equation");
+  const dockShape = document.getElementById("dock-shape");
+  const btnConnector = document.getElementById("btn-connector");
+  const dockConnector = document.getElementById("dock-connector");
+  const btnTable = document.getElementById("btn-table");
+  const dockTable = document.getElementById("dock-table");
+  const tableMenu = document.getElementById("table-menu");
   const textEditor = document.getElementById("text-editor");
   const dockStyle = document.getElementById("dock-style");
   const dockSelect = document.getElementById("dock-select");
@@ -52,8 +93,23 @@ import {
   const btnPickTap = document.getElementById("btn-pick-tap");
   const btnPickRect = document.getElementById("btn-pick-rect");
   const btnPickLasso = document.getElementById("btn-pick-lasso");
+  // Arrange row of the selection dock (spec item 10); each may be absent.
+  const ARRANGE_BUTTONS = {
+    "btn-sel-lock": () => toggleSelectionLock(),
+    "btn-sel-group": () => groupSelection(),
+    "btn-sel-ungroup": () => ungroupSelection(),
+    "btn-sel-front": () => reorderSelection("front"),
+    "btn-sel-forward": () => reorderSelection("forward"),
+    "btn-sel-backward": () => reorderSelection("backward"),
+    "btn-sel-back": () => reorderSelection("back"),
+    "btn-sel-frame": () => frameSelection(),
+    "btn-sel-fold": () => toggleFrameFold(),
+    "btn-sel-title": () => renameFrame(),
+  };
   const Sel = window.ApeSketchSelection;
   const History = window.ApeSketchHistory;
+  // Undo builds each kind's inverses through the kind registry (kinds/index.js).
+  History.useKinds(Kinds);
 
   let pair = null;
   let ws = null;
@@ -141,6 +197,12 @@ import {
   let inkTip = "round";
   let inkColor = "#000000";
   let inkWidth = 2.5;
+  // Line style of the next stroke (and of a selection when one is picked).
+  let inkDash = "solid";
+  let inkHeadStart = "none";
+  let inkHeadEnd = "none";
+  let inkClosed = false;
+  let inkFill = "none";
   let pageBackground = "#fafaf7";
   let styleDockOpen = false;
   let eraserDockOpen = false;
@@ -170,6 +232,51 @@ import {
   let pendingTextEdit = null;
   /** @type {{ startX: number, startY: number, curX: number, curY: number, pointerId: number } | null} */
   let textCreateDrag = null;
+  /** @type {{ startX: number, startY: number, curX: number, curY: number, pointerId: number } | null} */
+  let shapeCreateDrag = null;
+  /** What the next shape is made with; the shape dock sets it while the shape tool is on. */
+  const shapeDefaults = {
+    shape: "rect",
+    fill: null,
+    stroke: "#111111",
+    stroke_width: 2,
+    dash: "solid",
+    opacity: 1,
+    align: "center",
+    valign: "middle",
+    auto_grow: true,
+  };
+  /** The shape dock's controller (shapedock.js), made once the board is up. */
+  let shapeDock = null;
+  const SHAPE_STYLE_KEYS = ["shape", "fill", "stroke", "stroke_width", "dash", "opacity"];
+  const SHAPE_TEXT_KEYS = ["align", "valign", "auto_grow"];
+  const DEFAULT_SHAPE_WIDTH = 160;
+  const DEFAULT_SHAPE_HEIGHT = 100;
+  const SHAPE_CREATE_DRAG_MIN = 12;
+  /** What a new connector looks like (the connector dock changes it). */
+  const connectorDefaults = {
+    route: "straight",
+    color: "#111111",
+    width: 2,
+    dash: "solid",
+    head_start: "none",
+    head_end: "arrow",
+    opacity: 1,
+  };
+  const CONNECTOR_STYLE_KEYS = Object.keys(connectorDefaults);
+  let connectorDock = null;
+  let connectorTool = null;
+  /** Tables (spec item 13): the tool, the gestures and the panel (tabletool.js). */
+  let tableTool = null;
+  /** The cell the text editor is on, {rowId, colId}, while editingKind is "table". */
+  let editingCell = null;
+  /** Live ink: the ops that never erase, so need no connector pin / release. */
+  const PEN_OPS = new Set(["begin_stroke", "append_points", "end_stroke"]);
+  /** Which kind the text editor is on: a text box ("text") or a shape's text ("shape"). */
+  let editingKind = "text";
+  /** The last press of the select tool, for a double tap on a shape (edit its text). */
+  let lastSelectPress = null;
+  const DOUBLE_TAP_MS = 400;
   let ignoreTextEditorBlur = false;
   const MIN_IMAGE_SIZE = 24;
   const DEFAULT_TEXT_WIDTH = 240;
@@ -483,6 +590,12 @@ import {
       textCreateDrag = null;
       scheduleOverlay();
     }
+    if (shapeCreateDrag) {
+      shapeCreateDrag = null;
+      scheduleOverlay();
+    }
+    if (connectorTool) connectorTool.cancel();
+    if (tableTool) tableTool.cancel();
     if (next !== "rule") ruleGesture = null;
     if (selectDrag) {
       selectDrag = null;
@@ -495,6 +608,11 @@ import {
     btnErasePartial.classList.toggle("active", tool === "erase-partial");
     if (btnRule) btnRule.classList.toggle("active", tool === "rule");
     if (btnText) btnText.classList.toggle("active", tool === "text");
+    if (btnShape) btnShape.classList.toggle("active", tool === "shape");
+    if (btnConnector) btnConnector.classList.toggle("active", tool === "connector");
+    if (btnTable) btnTable.classList.toggle("active", tool === "table");
+    if (btnEquation) btnEquation.classList.toggle("active", tool === "equation");
+    if (equationEditor && equationEditor.isOpen) equationEditor.close();
     if (tool === "select") setSelectDockOpen(true);
     else setSelectDockOpen(false);
     if (tool === "text") setTextDockOpen(true);
@@ -507,6 +625,9 @@ import {
       setRuleDockOpen(false);
     }
     updateCursor();
+    syncShapeDock();
+    syncConnectorDock();
+    if (tableTool) tableTool.sync();
     scheduleOverlay();
   }
 
@@ -1360,10 +1481,13 @@ import {
     if (page && page.background) {
       applyPageBackground(page.background);
     }
-    if (page && page.images) {
-      for (const iid of imageIdsOf(page)) {
-        const image = page.images[iid];
-        if (image && image.asset_id) ensureImageAsset(image.asset_id);
+    if (page) {
+      for (const kind of Kinds.KINDS) {
+        if (!kind.onLoad) continue;
+        const objs = Kinds.objectsOf(page, kind);
+        for (const id of idsOfKind(page, kind.name)) {
+          if (objs[id]) kind.onLoad(objs[id], kindServices);
+        }
       }
     }
     scheduleRedraw();
@@ -1385,6 +1509,36 @@ import {
     for (const btn of document.querySelectorAll("#color-swatches .swatch")) {
       btn.classList.toggle("active", btn.getAttribute("data-color") === inkColor);
     }
+  }
+
+  function syncLineStyleButtons() {
+    for (const btn of document.querySelectorAll(".dash-btn")) {
+      btn.classList.toggle("active", btn.getAttribute("data-dash") === inkDash);
+    }
+    for (const btn of document.querySelectorAll(".head-btn")) {
+      const current = btn.getAttribute("data-end") === "start" ? inkHeadStart : inkHeadEnd;
+      btn.classList.toggle("active", btn.getAttribute("data-head") === current);
+    }
+    for (const btn of document.querySelectorAll(".fill-swatch")) {
+      btn.classList.toggle("active", btn.getAttribute("data-fill") === inkFill);
+    }
+    const closedBtn = document.getElementById("btn-closed");
+    if (closedBtn) closedBtn.classList.toggle("active", inkClosed);
+  }
+
+  /** Set line-style fields; on a selection they restyle it, otherwise they shape the next stroke. */
+  function setLineStyle(partial) {
+    if (partial.dash != null) inkDash = partial.dash;
+    if (partial.head_start != null) inkHeadStart = partial.head_start;
+    if (partial.head_end != null) inkHeadEnd = partial.head_end;
+    if (partial.closed != null) inkClosed = !!partial.closed;
+    if (partial.fill != null) inkFill = partial.fill;
+    syncLineStyleButtons();
+    if (tool === "select" && selectedIds.size > 0) {
+      pushSelectionStyle(partial);
+      return;
+    }
+    if (tool !== "pen" && tool !== "select") setTool("pen");
   }
 
   function syncBgButtons() {
@@ -1800,138 +1954,106 @@ import {
     return img;
   }
 
-  function drawImageObject(image) {
-    if (!image) return;
-    const el = ensureImageAsset(image.asset_id);
-    if (!el || !el.complete || !el.naturalWidth) return;
-    ctx.drawImage(el, image.x, image.y, image.width, image.height);
+  /** A math render's <img> once it has loaded, else null (and its download starts). */
+  function mathImage(assetId) {
+    const img = ensureImageAsset(assetId);
+    return img && img.complete && img.naturalWidth ? img : null;
   }
 
-  function flattenBlocksPlain(blocks) {
-    return (blocks || []).map((b) => (b.runs || []).map((r) => r.text || "").join("")).join("\n");
+  // Math is rendered by the host (spec 11): renders the layout and the kinds
+  // need are asked for in batches; their answers repaint the page.
+  const math = createMathClient({
+    authHeaders: (extra) => authHeaders(extra),
+    onChange: () => scheduleRedraw(),
+  });
+  const equationPanel = document.getElementById("equation-editor");
+  const equationEditor = equationPanel
+    ? createEquationEditor({ panel: equationPanel, math, assetUrl: (id) => assetUrl(id) })
+    : null;
+
+  /** Open the equation editor on a new equation at (worldX, worldY). */
+  function placeEquationAt(worldX, worldY) {
+    if (!equationEditor) return;
+    const at = worldToScreen(worldX, worldY);
+    const color = inkColor || "#111111";
+    equationEditor.open({
+      sx: at.sx,
+      sy: at.sy,
+      font_size: textFontSize || DEFAULT_TEXT_FONT,
+      color,
+      onCommit({ source, font_size, info }) {
+        const equationId = `eq-${Date.now().toString(36)}-${Math.random().toString(36).slice(2, 6)}`;
+        sendOp({
+          op: "add_equation",
+          equation_id: equationId,
+          source,
+          x: worldX,
+          y: worldY,
+          font_size,
+          color,
+          width: info.width,
+          height: info.height,
+          author,
+          page_id: "p0",
+        });
+        setTool("select");
+        setSelection([Sel.refKey("equation", equationId)]);
+        scheduleOverlay();
+      },
+    });
+  }
+
+  /** Open the equation editor on equation `id`; a new source keeps its scale. */
+  function editEquation(id) {
+    const eq = getObject("equation", id);
+    if (!eq || !equationEditor) return;
+    if (eq.locked) {
+      setStatus("equation locked");
+      return;
+    }
+    const at = worldToScreen(eq.x, eq.y + eq.height + 6 / view.scale);
+    const before = equationMath(eq);
+    const scale = before ? eq.width / before.width : 1;
+    equationEditor.open({
+      sx: at.sx,
+      sy: at.sy,
+      source: eq.source,
+      font_size: eq.font_size,
+      color: eq.color,
+      onCommit({ source, font_size, info }) {
+        const now = getObject("equation", id);
+        if (!now || (source === now.source && font_size === now.font_size)) return;
+        sendOp({
+          op: "set_equation_source",
+          equation_id: id,
+          source,
+          font_size,
+          width: info.width * scale,
+          height: info.height * scale,
+          page_id: "p0",
+        });
+      },
+    });
   }
 
   // Text waits for its fonts: no frame is painted in a fallback font.
   let textFontsReady = false;
   loadTextFonts().then(() => {
     textFontsReady = true;
+    resetTableLayouts();
     scheduleRedraw();
   });
 
-  function drawTextObject(text) {
-    if (!text || text.text_id === editingTextId || !textFontsReady) return;
-    ctx.save();
-    prepareTextContext(ctx);
-    ctx.beginPath();
-    ctx.rect(text.x, text.y, text.width, text.height);
-    ctx.clip();
+  // Blocks -> editor DOM: editordom.js builds nodes, never an HTML string, so
+  // a run's colour or text can never become markup.
 
-    const blocks = ensureTextBlocks(text);
-    let y = text.y + 4;
-    const olCounters = {};
-    for (const block of blocks) {
-      const indentPx = 18 * (block.indent || 0);
-      let marker = "";
-      if (block.kind === "ul") marker = "•";
-      else if (block.kind === "ol") {
-        olCounters[block.indent || 0] = (olCounters[block.indent || 0] || 0) + 1;
-        for (const k of Object.keys(olCounters)) {
-          if (Number(k) > (block.indent || 0)) delete olCounters[k];
-        }
-        marker = `${olCounters[block.indent || 0]}.`;
-      }
-      const markerW = marker ? 18 : 0;
-      const maxW = Math.max(8, text.width - 8 - indentPx - markerW);
-      const lines = wrapBlockRuns(ctx, block, text, maxW);
-      for (const line of lines) {
-        if (y > text.y + text.height) break;
-        let x = text.x + 4 + indentPx;
-        if (marker) {
-          const fs = text.font_size || DEFAULT_TEXT_FONT;
-          ctx.font = textFontCss(fs * 0.9, false, false);
-          ctx.fillStyle = text.color || "#111111";
-          ctx.textBaseline = "top";
-          ctx.fillText(marker, x, y);
-          x += markerW;
-          marker = ""; // only first line of block
-        }
-        for (const run of line.runs) {
-          ctx.font = textFontCss(run.font_size, run.bold, run.italic);
-          ctx.fillStyle = run.color;
-          ctx.textBaseline = "top";
-          ctx.fillText(run.text, x, y);
-          x += ctx.measureText(run.text).width;
-        }
-        y += line.height;
-      }
-      y += 2;
-    }
-    ctx.restore();
-  }
-
-  function escapeHtml(s) {
-    return String(s)
-      .replace(/&/g, "&amp;")
-      .replace(/</g, "&lt;")
-      .replace(/>/g, "&gt;")
-      .replace(/"/g, "&quot;");
-  }
-
-  function runToHtml(run, text) {
-    const style = resolveRunStyle(run, text);
-    let inner = escapeHtml(style.text).replace(/\n/g, "<br>");
-    const needsSpan =
-      run.font_size != null ||
-      run.color != null ||
-      (run.bold != null && run.bold !== !!text.bold) ||
-      (run.italic != null && run.italic !== !!text.italic);
-    if (needsSpan || run.font_size != null) {
-      const css = [
-        run.font_size != null ? `font-size:${run.font_size}px` : "",
-        run.color != null ? `color:${run.color}` : "",
-      ]
-        .filter(Boolean)
-        .join(";");
-      const attrs = run.font_size != null ? ` data-fs="${run.font_size}"` : "";
-      inner = `<span${attrs}${css ? ` style="${css}"` : ""}>${inner}</span>`;
-    }
-    if (style.bold) inner = `<b>${inner}</b>`;
-    if (style.italic) inner = `<i>${inner}</i>`;
-    return inner;
-  }
-
-  function blocksToHtml(blocks, text) {
-    const parts = [];
-    let i = 0;
-    while (i < blocks.length) {
-      const block = blocks[i];
-      if (block.kind === "ul" || block.kind === "ol") {
-        const kind = block.kind;
-        const indent = block.indent || 0;
-        const tag = kind === "ul" ? "ul" : "ol";
-        const items = [];
-        while (
-          i < blocks.length &&
-          blocks[i].kind === kind &&
-          (blocks[i].indent || 0) === indent
-        ) {
-          const html = (blocks[i].runs || [])
-            .map((r) => runToHtml(r, text))
-            .join("");
-          items.push(
-            `<li style="margin-left:${indent * 18}px">${html || "<br>"}</li>`
-          );
-          i++;
-        }
-        parts.push(`<${tag}>${items.join("")}</${tag}>`);
-        continue;
-      }
-      const html = (block.runs || []).map((r) => runToHtml(r, text)).join("");
-      const pad = block.indent ? ` style="margin-left:${block.indent * 18}px"` : "";
-      parts.push(`<p${pad}>${html || "<br>"}</p>`);
-      i++;
-    }
-    return parts.join("") || "<p><br></p>";
+  /** "rgb(198, 74, 26)" (how the browser reports a colour) -> "#c64a1a"; null otherwise. */
+  function cssColorToHex(value) {
+    const m = /^rgba?\(\s*(\d+)\s*,\s*(\d+)\s*,\s*(\d+)\s*(?:,\s*([\d.]+)\s*)?\)$/.exec(String(value).trim());
+    if (!m) return /^#[0-9a-f]{6}$/i.test(String(value).trim()) ? String(value).trim().toLowerCase() : null;
+    const hex = (n) => Math.max(0, Math.min(255, Number(n))).toString(16).padStart(2, "0");
+    const alpha = m[4] != null && Number(m[4]) < 1 ? hex(Math.round(Number(m[4]) * 255)) : "";
+    return `#${hex(m[1])}${hex(m[2])}${hex(m[3])}${alpha}`;
   }
 
   function parseInlineRuns(node, inherited) {
@@ -1973,6 +2095,11 @@ import {
       }
       if (n.style && n.style.fontStyle === "italic") next.italic = true;
       if (n.style && n.style.fontStyle === "normal") next.italic = false;
+      // A run's colour survives an edit (the browser reads it back as rgb()).
+      if (n.style && n.style.color) {
+        const color = cssColorToHex(n.style.color);
+        if (color) next.color = color;
+      }
       for (const child of n.childNodes) walk(child, next);
     }
     walk(node, inherited);
@@ -2124,7 +2251,7 @@ import {
 
   function applyTextStyleToEditor() {
     if (!textEditor || textEditor.hidden) return;
-    const text = editingTextId ? getText(editingTextId) : null;
+    const text = editingTextId ? editableText(editingTextId) : null;
     const size = (text && text.font_size) || textFontSize;
     textEditor.style.fontSize = `${Math.max(12, size * view.scale)}px`;
     textEditor.style.fontWeight = (text ? text.bold : textBold) ? "700" : "400";
@@ -2150,7 +2277,7 @@ import {
 
     const textId = styledTextTargetId();
     if (textId) {
-      const text = getText(textId);
+      const text = textOrShapeView(textId);
       if (!text || text.locked) {
         setStatus("text locked");
         return;
@@ -2159,12 +2286,7 @@ import {
         applyTextStyleToEditor();
         return;
       }
-      sendOp({
-        op: "set_text_style",
-        text_id: textId,
-        page_id: "p0",
-        font_size: next,
-      });
+      sendOp(textStyleOp(textId, { font_size: next }));
       applyTextStyleToEditor();
       scheduleRedraw();
       return;
@@ -2205,12 +2327,7 @@ import {
         setStatus("text locked");
         return;
       }
-      sendOp({
-        op: "set_text_style",
-        text_id: textId,
-        page_id: "p0",
-        ...partial,
-      });
+      sendOp(textStyleOp(textId, partial));
       loadTextStyleFromObject(text);
       scheduleRedraw();
       return;
@@ -2231,6 +2348,68 @@ import {
   function getText(textId) {
     const page = getPage();
     return page && page.texts ? page.texts[textId] : null;
+  }
+
+  /** A shape's text as the editor sees it: a text-like record over the shape's inner rectangle. */
+  function shapeTextView(shape) {
+    if (!shape) return null;
+    const [x, y, width, height] = innerOf(shape);
+    return {
+      x,
+      y,
+      width,
+      height,
+      font_size: shape.font_size,
+      bold: shape.bold,
+      italic: shape.italic,
+      color: shape.text_color,
+      locked: shape.locked,
+      blocks: shape.blocks,
+      content: shape.content,
+    };
+  }
+
+  /** The text box `id`, or the text view of the shape or connector label `id`, or null. */
+  function textOrShapeView(id) {
+    if (editingKind === "table" && editingTextId === id) return tableCellView(id, editingCell);
+    return (
+      getText(id) ||
+      shapeTextView(getObject("shape", id)) ||
+      connectorTextView(getObject("connector", id))
+    );
+  }
+
+  /** What the text editor is working on, as a text-like record. */
+  function editableText(id) {
+    if (editingKind === "table") return tableCellView(id, editingCell);
+    if (editingKind === "connector") return connectorTextView(getObject("connector", id));
+    return editingKind === "shape" ? shapeTextView(getObject("shape", id)) : getText(id);
+  }
+
+  /** The op that styles the text box or shape `id` (a shape's text defaults live on set_shape_text). */
+  function textStyleOp(id, partial) {
+    if (getObject("table", id)) {
+      // A table's text defaults: its size and colour (bold and italic are per run).
+      const op = { op: "set_table_style", table_id: id, page_id: "p0" };
+      if (partial.font_size != null) op.font_size = partial.font_size;
+      if (partial.color != null) op.text_color = partial.color;
+      return op;
+    }
+    if (getObject("connector", id)) {
+      // A label's defaults: its size and colour (bold and italic are per run).
+      const op = { op: "set_connector_style", connector_id: id, page_id: "p0" };
+      if (partial.font_size != null) op.label_size = partial.font_size;
+      if (partial.color != null) op.label_color = partial.color;
+      return op;
+    }
+    if (getObject("shape", id)) {
+      const op = { op: "set_shape_text", shape_id: id, page_id: "p0" };
+      for (const [key, value] of Object.entries(partial)) {
+        op[key === "color" ? "text_color" : key] = value;
+      }
+      return op;
+    }
+    return { op: "set_text_style", text_id: id, page_id: "p0", ...partial };
   }
 
   function setSelectedText(textId) {
@@ -2277,17 +2456,50 @@ import {
     scheduleOverlay();
   }
 
+  /**
+   * `keys` with every member of each group a key's object is in (spec item 10:
+   * a group is selected, moved, locked and erased as one).
+   */
+  function withGroups(keys) {
+    const page = getPage();
+    if (!page || !keys.length) return keys;
+    const groups = Kinds.groupsOf(page);
+    if (!groups.size) return keys;
+    const out = [];
+    const seen = new Set();
+    for (const key of keys) {
+      const { kind: kindName, id } = Sel.parseRef(key);
+      const obj = getObject(kindName, id);
+      const ids = obj && obj.group_id != null ? groups.get(obj.group_id) || [id] : [id];
+      for (const member of ids) {
+        const kind = Kinds.kindOf(page, member);
+        const memberKey = kind ? Sel.refKey(kind.name, member) : key;
+        if (!seen.has(memberKey)) {
+          seen.add(memberKey);
+          out.push(memberKey);
+        }
+      }
+    }
+    return out;
+  }
+
+  /** The selected object ids (any kind), in selection order. */
+  function selectedObjectIds() {
+    return [...selectedIds].map((key) => Sel.parseRef(key).id);
+  }
+
   function setSelection(keys, { additive = false } = {}) {
     if (!additive) selectedIds.clear();
-    for (const k of keys) selectedIds.add(k);
+    for (const k of withGroups(keys)) selectedIds.add(k);
     syncLegacySelectionIds();
     if (selectedTextId) loadTextStyleFromObject(getText(selectedTextId));
     scheduleOverlay();
   }
 
   function toggleSelectionKey(key) {
-    if (selectedIds.has(key)) selectedIds.delete(key);
-    else selectedIds.add(key);
+    const keys = withGroups([key]);
+    if (selectedIds.has(key)) for (const k of keys) selectedIds.delete(k);
+    else for (const k of keys) selectedIds.add(k);
     syncLegacySelectionIds();
     if (selectedTextId) loadTextStyleFromObject(getText(selectedTextId));
     scheduleOverlay();
@@ -2298,18 +2510,6 @@ import {
     selectedIds.delete(key);
     syncLegacySelectionIds();
     scheduleOverlay();
-  }
-
-  function hitTopTextAt(x, y) {
-    const page = getPage();
-    if (!page) return null;
-    const tids = textIdsOf(page);
-    for (let i = tids.length - 1; i >= 0; i--) {
-      const tid = tids[i];
-      const text = page.texts && page.texts[tid];
-      if (text && pointInImage(text, x, y)) return tid;
-    }
-    return null;
   }
 
   function placeTextAt(worldX, worldY, width, height) {
@@ -2371,6 +2571,249 @@ import {
     return textId;
   }
 
+  /** Pointer up of the shape tool: add the shape, select it, and go back to the select tool. */
+  function finishShapeCreateDrag() {
+    if (!shapeCreateDrag) return null;
+    const drag = shapeCreateDrag;
+    shapeCreateDrag = null;
+    let rect = normalizeCreateRect(drag.startX, drag.startY, drag.curX, drag.curY);
+    if (rect.width < SHAPE_CREATE_DRAG_MIN && rect.height < SHAPE_CREATE_DRAG_MIN) {
+      // A click: a default-sized shape centred on the point.
+      rect = {
+        x: drag.startX - DEFAULT_SHAPE_WIDTH / 2,
+        y: drag.startY - DEFAULT_SHAPE_HEIGHT / 2,
+        width: DEFAULT_SHAPE_WIDTH,
+        height: DEFAULT_SHAPE_HEIGHT,
+      };
+    } else {
+      rect.width = Math.max(MIN_IMAGE_SIZE, rect.width);
+      rect.height = Math.max(MIN_IMAGE_SIZE, rect.height);
+    }
+    const shapeId = `sh-${Date.now().toString(36)}-${Math.random().toString(36).slice(2, 6)}`;
+    sendOp({
+      op: "add_shape",
+      shape_id: shapeId,
+      ...shapeDefaults,
+      ...rect,
+      content: "",
+      author,
+      page_id: "p0",
+    });
+    setTool("select");
+    setSelection([Sel.refKey("shape", shapeId)]);
+    scheduleOverlay();
+    return shapeId;
+  }
+
+  /** The shapes in the selection, in selection order. */
+  function selectedShapes() {
+    const out = [];
+    for (const key of selectedIds) {
+      const { kind, id } = Sel.parseRef(key);
+      const shape = kind === "shape" ? getObject("shape", id) : null;
+      if (shape) out.push(shape);
+    }
+    return out;
+  }
+
+  shapeDock = dockShape ? createShapeDock(dockShape, { onChange: onShapeDockChange }) : null;
+
+  /** Show the shape dock for the shape tool (the defaults) or a selected shape (its values). */
+  function syncShapeDock() {
+    if (!shapeDock) return;
+    const shapes = tool === "select" ? selectedShapes() : [];
+    const show = tool === "shape" || shapes.length > 0;
+    shapeDock.sync(show, shapes.length ? shapes[0] : shapeDefaults, tool === "shape" ? "New shapes" : "Selection");
+  }
+
+  /** The shape dock changed a field: the defaults of the shape tool, or the selected shapes. */
+  function onShapeDockChange(partial) {
+    const shapes = tool === "shape" ? [] : selectedShapes().filter((shape) => !shape.locked);
+    if (!shapes.length) {
+      Object.assign(shapeDefaults, partial);
+      syncShapeDock();
+      return;
+    }
+    const style = {};
+    const text = {};
+    for (const [key, value] of Object.entries(partial)) {
+      if (SHAPE_STYLE_KEYS.includes(key)) style[key] = value;
+      else if (SHAPE_TEXT_KEYS.includes(key)) text[key] = value;
+    }
+    const ops = [];
+    for (const shape of shapes) {
+      if (Object.keys(style).length) {
+        ops.push({ op: "set_shape_style", shape_id: shape.shape_id, page_id: "p0", ...style });
+      }
+      if (Object.keys(text).length) {
+        ops.push({ op: "set_shape_text", shape_id: shape.shape_id, page_id: "p0", ...text });
+      }
+    }
+    if (ops.length) sendOps(ops, { paint: true });
+    syncShapeDock();
+  }
+
+  // ---- connectors (spec item 8): the tool, the end handles and the dock.
+
+  /** The connectors in the selection, in selection order. */
+  function selectedConnectors() {
+    const out = [];
+    for (const key of selectedIds) {
+      const { kind, id } = Sel.parseRef(key);
+      const conn = kind === "connector" ? getObject("connector", id) : null;
+      if (conn) out.push(conn);
+    }
+    return out;
+  }
+
+  /** The id of the one selected object when it is a connector (its ends get handles), else null. */
+  function soleSelectedConnectorId() {
+    if (selectedIds.size !== 1) return null;
+    const { kind, id } = Sel.parseRef([...selectedIds][0]);
+    return kind === "connector" && getObject("connector", id) ? id : null;
+  }
+
+  connectorDock = dockConnector
+    ? createConnectorDock(dockConnector, { onChange: onConnectorDockChange })
+    : null;
+
+  /** Show the connector dock for the tool (the defaults) or a selected connector (its values). */
+  function syncConnectorDock() {
+    if (!connectorDock) return;
+    const conns = tool === "select" ? selectedConnectors() : [];
+    const show = tool === "connector" || conns.length > 0;
+    connectorDock.sync(
+      show,
+      conns.length ? conns[0] : connectorDefaults,
+      tool === "connector" ? "New connectors" : "Connector"
+    );
+  }
+
+  /** The connector dock changed a field: the tool's defaults, or the selected connectors. */
+  function onConnectorDockChange(partial) {
+    const conns = tool === "connector" ? [] : selectedConnectors().filter((c) => !c.locked);
+    if (!conns.length) {
+      for (const [key, value] of Object.entries(partial)) {
+        if (CONNECTOR_STYLE_KEYS.includes(key)) connectorDefaults[key] = value;
+      }
+      syncConnectorDock();
+      scheduleOverlay();
+      return;
+    }
+    const ops = conns.map((c) => ({
+      op: "set_connector_style",
+      connector_id: c.connector_id,
+      page_id: "p0",
+      ...partial,
+    }));
+    sendOps(ops, { paint: true });
+    syncConnectorDock();
+  }
+
+  connectorTool = createConnectorTool({
+    page: () => getPage(),
+    scale: () => view.scale,
+    hidden: (page) => hiddenOn(page),
+    sendOp: (op) => sendOp(op),
+    author: () => author,
+    defaults: () => ({ ...connectorDefaults }),
+    created(id) {
+      setTool("select");
+      setSelection([Sel.refKey("connector", id)]);
+      scheduleOverlay();
+    },
+    status: (msg) => setStatus(msg),
+    overlay: () => scheduleOverlay(),
+    redraw: () => scheduleRedraw(),
+  });
+
+  // Connectors find the page they are on to read their bound objects' boxes.
+  useConnectorPages(() => (documentState && documentState.pages ? Object.values(documentState.pages) : []));
+
+  /** A connector's label as the text editor sees it: a box label_width wide on the route's midpoint. */
+  function connectorTextView(conn) {
+    if (!conn) return null;
+    const page = getPage();
+    const [mx, my] = routeMidpoint(routedConnector(conn, page).points);
+    const size = conn.label_size || CONNECTOR_LABEL_SIZE;
+    const width = conn.label_width || CONNECTOR_LABEL_WIDTH;
+    const laid = layoutLabel(conn);
+    // Room for the editor's paragraph margins (0.15em each side) as well as the lines.
+    const height = Math.max(laid.height + size * 0.3, size * 1.6 + 10);
+    return {
+      x: mx - width / 2,
+      y: my - height / 2,
+      width,
+      height,
+      font_size: size,
+      bold: false,
+      italic: false,
+      color: conn.label_color || "#111111",
+      locked: conn.locked,
+      blocks: conn.label_blocks,
+      content: conn.label || "",
+    };
+  }
+
+  // ---- tables (spec item 13): the tool, cell editing and the panel (tabletool.js).
+
+  /** The tables in the selection, in selection order. */
+  function selectedTables() {
+    const out = [];
+    for (const key of selectedIds) {
+      const { kind, id } = Sel.parseRef(key);
+      const table = kind === "table" ? getObject("table", id) : null;
+      if (table) out.push(table);
+    }
+    return out;
+  }
+
+  tableTool = createTableTool({
+    page: () => getPage(),
+    scale: () => view.scale,
+    tool: () => tool,
+    selectedTables,
+    sendOp: (op) => sendOp(op),
+    sendOps: (ops) => sendOps(ops, { paint: true }),
+    author: () => author,
+    created(id, cell) {
+      setTool("select");
+      setSelection([Sel.refKey("table", id)]);
+      scheduleOverlay();
+      requestAnimationFrame(() => openTextEditor(id, true, "table", cell));
+    },
+    editCell: (id, cell) => openTextEditor(id, true, "table", cell),
+    editing: () =>
+      editingKind === "table" && editingTextId && editingCell
+        ? { tableId: editingTextId, ...editingCell }
+        : null,
+    commitEdit: () => commitTextEditor(),
+    cursor(name) {
+      canvas.style.cursor = name;
+    },
+    status: (msg) => setStatus(msg),
+    overlay: () => scheduleOverlay(),
+    redraw: () => scheduleRedraw(),
+    dock: dockTable,
+    menu: tableMenu,
+  });
+
+  /** A table's cell as the text editor sees it: a text-like record over the cell. */
+  function tableCellView(tableId, cell) {
+    return tableTool.cellView(getObject("table", tableId), cell);
+  }
+
+  /** Tab, Shift+Tab or Enter in a cell: commit it and edit the next one (Tab at the end adds a row). */
+  function moveTableEdit(dir) {
+    const tableId = editingTextId;
+    const cell = editingCell;
+    if (!tableId || !cell) return;
+    commitTextEditor();
+    const next = tableTool.step(tableId, cell, dir);
+    if (next) openTextEditor(tableId, true, "table", next);
+    else tableTool.setFocus(tableId, cell);
+  }
+
   function worldToScreen(x, y) {
     return { sx: x * view.scale + view.x, sy: y * view.scale + view.y };
   }
@@ -2407,24 +2850,44 @@ import {
     return String(ev.key || "").toLowerCase();
   }
 
-  function openTextEditor(textId, selectAll) {
-    const text = getText(textId);
+  function openTextEditor(textId, selectAll, kind = "text", cell = null) {
+    const shape = kind === "shape" ? getObject("shape", textId) : null;
+    const conn = kind === "connector" ? getObject("connector", textId) : null;
+    // A cell being typed in is sent first: its row may grow, and so move this one.
+    if (kind === "table" && editingTextId) commitTextEditor();
+    const inCell = kind === "table" ? tableCellView(textId, cell) : null;
+    const text =
+      kind === "table"
+        ? inCell
+        : shape
+          ? shapeTextView(shape)
+          : conn
+            ? connectorTextView(conn)
+            : getText(textId);
     if (!text || !textEditor) return;
     if (text.locked) {
-      setStatus("text locked");
+      setStatus(
+        inCell ? "table locked" : shape ? "shape locked" : conn ? "connector locked" : "text locked"
+      );
       return;
     }
     if (editingTextId && editingTextId !== textId) {
       commitTextEditor();
     }
+    editingKind = kind;
     editingTextId = textId;
+    editingCell = inCell ? { rowId: cell.rowId, colId: cell.colId } : null;
+    if (inCell) tableTool.setFocus(textId, editingCell);
     const blocks = ensureTextBlocks(text);
-    editingTextBaseline = JSON.stringify(blocks);
+    editingTextBaseline = canonicalJson(inCell ? tidyCellBlocks(blocks) : blocks);
     loadTextStyleFromObject(text);
     const topLeft = worldToScreen(text.x, text.y);
     textEditor.removeAttribute("hidden");
     textEditor.hidden = false;
-    textEditor.innerHTML = blocksToHtml(blocks, text);
+    // A header cell is bold through the editor itself, not through a <b> around
+    // each run: read back, that would write the header's weight into the runs.
+    const editorDefaults = inCell ? { ...text, bold: false } : text;
+    textEditor.replaceChildren(blocksToFragment(document, blocksForEditor(blocks), editorDefaults));
     textEditor.style.left = `${Math.max(8, topLeft.sx)}px`;
     textEditor.style.top = `${Math.max(8, topLeft.sy)}px`;
     textEditor.style.width = `${Math.max(80, text.width * view.scale)}px`;
@@ -2434,10 +2897,44 @@ import {
     textEditor.style.fontStyle = text.italic ? "italic" : "normal";
     textEditor.style.color = text.color || "#111111";
     textEditor.style.pointerEvents = "auto";
+    if (shape) {
+      // The editor sits on the shape's inner rectangle, aligned as the shape aligns its text.
+      textEditor.style.textAlign = shape.align || "center";
+      const laid = layoutShape(shape);
+      const room = Math.max(0, text.height - laid.textHeight);
+      const offset = shape.valign === "top" ? 0 : shape.valign === "bottom" ? room : room / 2;
+      textEditor.style.paddingTop = `${4 + offset * view.scale}px`;
+      // The editor's 1.5px border is inside its box: grow it so the text wraps where the shape's does.
+      textEditor.style.left = `${topLeft.sx - 1.5}px`;
+      textEditor.style.top = `${topLeft.sy - 1.5}px`;
+      textEditor.style.width = `${text.width * view.scale + 3}px`;
+      textEditor.style.height = `${Math.max(24, text.height * view.scale) + 3}px`;
+    }
+    if (conn) {
+      // A label is centred on the route's midpoint, each line centred.
+      textEditor.style.textAlign = "center";
+      textEditor.style.left = `${topLeft.sx}px`;
+      textEditor.style.top = `${topLeft.sy}px`;
+      // Plus the editor's own padding and border, which do not scale with the view.
+      textEditor.style.height = `${Math.max(40, text.height * view.scale + 11)}px`;
+      growLabelEditor();
+    }
+    if (inCell) {
+      // The editor covers the cell; its padding is the cell's (and the text's own
+      // 4 px), so the words wrap where the table wraps them, aligned as the column.
+      const inset = Math.max(0, (inCell.padding + 4) * view.scale - 1.5);
+      textEditor.style.textAlign = inCell.align;
+      textEditor.style.padding = `${inset}px`;
+      textEditor.style.left = `${topLeft.sx - 1.5}px`;
+      textEditor.style.top = `${topLeft.sy - 1.5}px`;
+      textEditor.style.width = `${Math.max(48, text.width * view.scale + 3)}px`;
+      textEditor.style.height = `${Math.max(24, text.height * view.scale + 3)}px`;
+      growLabelEditor();
+    }
     setTextDockOpen(true);
     ignoreTextEditorBlur = true;
     scheduleRedraw();
-    requestAnimationFrame(() => {
+    const focusEditor = () => {
       textEditor.focus({ preventScroll: true });
       if (selectAll) {
         const range = document.createRange();
@@ -2446,22 +2943,127 @@ import {
         sel.removeAllRanges();
         sel.addRange(range);
       }
+    };
+    // From cell to cell (Tab, Enter) the keys keep coming: no frame may pass unfocused.
+    if (inCell) focusEditor();
+    requestAnimationFrame(() => {
+      if (!inCell) focusEditor();
       ignoreTextEditorBlur = false;
     });
+  }
+
+  /** A label editor grows with what is in it: a `$...$` source is longer than its render. */
+  function growLabelEditor() {
+    if ((editingKind !== "connector" && editingKind !== "table") || !textEditor || textEditor.hidden) {
+      return;
+    }
+    const need = textEditor.scrollHeight + 3; // plus its 1.5px border (border-box)
+    if (need > textEditor.offsetHeight) textEditor.style.height = `${need}px`;
   }
 
   function commitTextEditor() {
     if (!editingTextId || !textEditor) return;
     const textId = editingTextId;
-    const text = getText(textId);
-    const blocks = htmlToBlocks(textEditor, text || {});
-    const content = flattenBlocksPlain(blocks);
+    const kind = editingKind;
+    const cell = editingCell;
+    const text =
+      kind === "shape" || kind === "connector" || kind === "table"
+        ? getObject(kind, textId)
+        : getText(textId);
+    const read = blocksFromEditor(htmlToBlocks(textEditor, text || {}));
+    const edited = kind === "table" ? tidyCellBlocks(read) : read;
     const baseline = editingTextBaseline;
+    const view =
+      kind === "shape"
+        ? shapeTextView(text)
+        : kind === "connector"
+          ? connectorTextView(text)
+          : kind === "table"
+            ? tableCellView(textId, cell)
+            : text;
+    const needs = text && view ? mathRunsOf(edited, view) : [];
+    if (!needs.length) {
+      finishTextCommit(textId, kind, text, edited, baseline, false, cell);
+      return;
+    }
+    // Inline math: its renders size the layout, so they come before the ops.
+    closeTextEditorDom(kind);
+    math.ensure(needs).then((infos) => {
+      const failed = new Set();
+      const reasons = [];
+      infos.forEach((info, i) => {
+        if (!info || info.error) {
+          failed.add(needs[i].run);
+          reasons.push((info && info.error) || "no render");
+        }
+      });
+      if (reasons.length) setStatus(`math kept as text: ${reasons[0]}`);
+      finishTextCommit(textId, kind, text, demoteFailedMath(edited, failed), baseline, true, cell);
+    });
+  }
+
+  /** Hide and empty the editor (the commit may finish later). */
+  function closeTextEditorDom(kind) {
     editingTextId = null;
+    editingKind = "text";
+    editingCell = null;
     editingTextBaseline = "";
     textEditor.hidden = true;
     textEditor.setAttribute("hidden", "");
     textEditor.innerHTML = "";
+    textEditor.style.textAlign = "";
+    textEditor.style.padding = "";
+    textEditor.style.paddingTop = "";
+    if ((kind === "shape" || kind === "connector" || kind === "table") && tool === "select") {
+      setSelectDockOpen(true);
+    }
+  }
+
+  function finishTextCommit(textId, kind, text, blocks, baseline, closed = false, cell = null) {
+    const content = flattenBlocksPlain(blocks);
+    if (closed) {
+      // The object may have changed or gone while the renders came.
+      text =
+        kind === "shape" || kind === "connector" || kind === "table"
+          ? getObject(kind, textId)
+          : getText(textId);
+    }
+    if (!closed) closeTextEditorDom(kind);
+    if (kind === "table") {
+      // The row or column may have been deleted by someone else meanwhile: then
+      // there is no cell to write (the host would refuse the op).
+      const there = text && cell && !text.locked && tableCellView(textId, cell);
+      if (there && canonicalJson(blocks) !== baseline) {
+        sendOp({
+          op: "set_cell",
+          table_id: textId,
+          row_id: cell.rowId,
+          col_id: cell.colId,
+          blocks,
+          page_id: "p0",
+        });
+      } else {
+        scheduleRedraw();
+      }
+      return;
+    }
+    if (kind === "connector") {
+      if (text && canonicalJson(blocks) !== baseline) {
+        sendOp({ op: "set_connector_style", connector_id: textId, label: content, label_blocks: blocks, page_id: "p0" });
+      } else {
+        scheduleRedraw();
+      }
+      return;
+    }
+    if (kind === "shape") {
+      // The host (and this board's mirror) grow the shape to fit; only the text is sent.
+      if (text && canonicalJson(blocks) !== baseline) {
+        sendOp({ op: "set_shape_text", shape_id: textId, content, blocks, page_id: "p0" });
+      } else {
+        scheduleRedraw();
+      }
+      return;
+    }
     if (!text) {
       scheduleRedraw();
       return;
@@ -2478,7 +3080,7 @@ import {
         page_id: "p0",
       });
     }
-    const serialized = JSON.stringify(blocks);
+    const serialized = canonicalJson(blocks);
     if (serialized !== baseline) {
       sendOp({
         op: "set_text_content",
@@ -2492,41 +3094,25 @@ import {
     }
   }
 
+  /** JSON with sorted keys: an edit that only reorders a run's keys is no edit. */
+  function canonicalJson(value) {
+    return JSON.stringify(value, (key, v) =>
+      v && typeof v === "object" && !Array.isArray(v)
+        ? Object.fromEntries(Object.keys(v).sort().map((k) => [k, v[k]]))
+        : v
+    );
+  }
+
   function applyTextBoxLocal(textId, box) {
-    const text = getText(textId);
-    if (!text || text.locked) return;
-    text.x = box.x;
-    text.y = box.y;
-    text.width = box.width;
-    text.height = box.height;
+    setBox(getText(textId), box);
   }
 
   function commitTextTransform(textId, orig = null) {
-    const text = getText(textId);
-    if (!text || text.locked) return;
-    const op = {
-      op: "transform_text",
-      text_id: textId,
-      x: text.x,
-      y: text.y,
-      width: text.width,
-      height: text.height,
-      page_id: "p0",
-    };
-    const undo = orig ? inversesAgainst([op], pageWith({ texts: { [textId]: orig } })) : null;
-    sendOp(op, { undo });
+    commitBoxTransform(Kinds.KIND_BY_NAME.get("text"), textId, orig);
   }
 
   function toggleTextLock(textId) {
-    const text = getText(textId);
-    if (!text) return;
-    sendOp({
-      op: "set_text_lock",
-      text_id: textId,
-      locked: !text.locked,
-      page_id: "p0",
-    });
-    setStatus(text.locked ? "text unlocked" : "text locked");
+    toggleBoxLock(Kinds.KIND_BY_NAME.get("text"), textId);
   }
 
   function getPage() {
@@ -2540,18 +3126,20 @@ import {
     return page && page.images ? page.images[imageId] : null;
   }
 
-  function getStroke(strokeId) {
+  /** The object `id` of the kind called `kindName` on the active page, or null. */
+  function getObject(kindName, id) {
+    const kind = Kinds.KIND_BY_NAME.get(kindName);
     const page = getPage();
-    return page && page.strokes ? page.strokes[strokeId] : null;
+    return kind && page ? Kinds.objectsOf(page, kind)[id] || null : null;
   }
 
   // ---- page z_order (schema v1): one list of every object id, bottom first.
-  // The per-kind maps (strokes / images / texts) hold the objects; z_order is
-  // the only draw order. Every change to a z_order goes through these helpers,
-  // which bump zVersion so the per-kind id lists below are recomputed.
+  // The per-kind maps (page[kind.collection], kinds/index.js) hold the objects;
+  // z_order is the only draw order. Every change to a z_order goes through these
+  // helpers, which bump zVersion so the per-kind id lists below are recomputed.
 
   let zVersion = 0;
-  /** @type {{page: any, version: number, strokes: string[], images: string[], texts: string[]} | null} */
+  /** @type {{page: any, version: number, lists: Record<string, string[]>} | null} */
   let zKindCache = null;
 
   function touchZ() {
@@ -2561,21 +3149,16 @@ import {
   /** Give a page its z_order; a v0-shaped page maps to images, then text, then strokes. */
   function ensureZOrder(page) {
     if (!page) return page;
-    if (!page.strokes) page.strokes = {};
-    if (!page.images) page.images = {};
-    if (!page.texts) page.texts = {};
+    Kinds.ensureCollections(page);
     if (!Array.isArray(page.z_order)) {
-      page.z_order = [
-        ...(page.image_order || Object.keys(page.images)),
-        ...(page.text_order || Object.keys(page.texts)),
-        ...(page.stroke_order || Object.keys(page.strokes)),
-      ];
+      page.z_order = [];
+      for (const kind of Kinds.V0_KINDS) {
+        page.z_order.push(...(page[kind.legacyOrderKey] || Object.keys(page[kind.collection])));
+      }
       touchZ();
     }
-    if ("stroke_order" in page || "image_order" in page || "text_order" in page) {
-      delete page.stroke_order;
-      delete page.image_order;
-      delete page.text_order;
+    for (const kind of Kinds.V0_KINDS) {
+      if (kind.legacyOrderKey in page) delete page[kind.legacyOrderKey];
     }
     return page;
   }
@@ -2586,40 +3169,29 @@ import {
 
   function zKindLists(page) {
     if (zKindCache && zKindCache.page === page && zKindCache.version === zVersion) {
-      return zKindCache;
+      return zKindCache.lists;
     }
-    const strokes = [];
-    const images = [];
-    const texts = [];
+    const lists = {};
+    for (const kind of Kinds.KINDS) lists[kind.name] = [];
     for (const id of zOrderOf(page)) {
-      if (page.strokes && page.strokes[id]) strokes.push(id);
-      else if (page.images && page.images[id]) images.push(id);
-      else if (page.texts && page.texts[id]) texts.push(id);
+      const kind = Kinds.kindOf(page, id);
+      if (kind) lists[kind.name].push(id);
     }
-    zKindCache = { page, version: zVersion, strokes, images, texts };
-    return zKindCache;
+    zKindCache = { page, version: zVersion, lists };
+    return lists;
   }
 
-  /** Stroke ids in draw order (a view of z_order; do not mutate). */
+  /** Ids of one kind in draw order (a view of z_order; do not mutate). */
+  function idsOfKind(page, kindName) {
+    return page ? zKindLists(page)[kindName] || [] : [];
+  }
+
   function strokeIdsOf(page) {
-    return page ? zKindLists(page).strokes : [];
-  }
-
-  function imageIdsOf(page) {
-    return page ? zKindLists(page).images : [];
-  }
-
-  function textIdsOf(page) {
-    return page ? zKindLists(page).texts : [];
+    return idsOfKind(page, "stroke");
   }
 
   function pageObjectOf(page, id) {
-    return (
-      (page.strokes && page.strokes[id]) ||
-      (page.images && page.images[id]) ||
-      (page.texts && page.texts[id]) ||
-      null
-    );
+    return Kinds.objectOf(page, id);
   }
 
   /**
@@ -2627,20 +3199,18 @@ import {
    * Returns false, adding nothing, when the id is already on the page (the
    * host refuses such an add too).
    */
-  function pushZ(page, id, kind, obj) {
+  function pushZ(page, id, kindName, obj) {
     ensureZOrder(page);
     if (pageObjectOf(page, id)) return false;
     const order = page.z_order;
     const top = order.length ? pageObjectOf(page, order[order.length - 1]) : null;
     obj.id = id;
-    obj.kind = kind;
+    obj.kind = kindName;
     obj.z = top && typeof top.z === "number" ? top.z + 1 : order.length;
     if (obj.group_id === undefined) obj.group_id = null;
     if (obj.locked === undefined) obj.locked = false;
     order.push(id);
-    if (kind === "stroke") page.strokes[id] = obj;
-    else if (kind === "image") page.images[id] = obj;
-    else page.texts[id] = obj;
+    page[Kinds.KIND_BY_NAME.get(kindName).collection][id] = obj;
     touchZ();
     return true;
   }
@@ -2650,19 +3220,17 @@ import {
    * renumbering z. Returns false, adding nothing, when the id is taken or refId
    * is not on the page (the host refuses such an add too).
    */
-  function insertZAbove(page, id, kind, obj, refId) {
+  function insertZAbove(page, id, kindName, obj, refId) {
     ensureZOrder(page);
     if (pageObjectOf(page, id)) return false;
     const at = page.z_order.indexOf(refId);
     if (at < 0) return false;
     obj.id = id;
-    obj.kind = kind;
+    obj.kind = kindName;
     if (obj.group_id === undefined) obj.group_id = null;
     if (obj.locked === undefined) obj.locked = false;
     page.z_order.splice(at + 1, 0, id);
-    if (kind === "stroke") page.strokes[id] = obj;
-    else if (kind === "image") page.images[id] = obj;
-    else page.texts[id] = obj;
+    page[Kinds.KIND_BY_NAME.get(kindName).collection][id] = obj;
     page.z_order.forEach((oid, z) => {
       const o = pageObjectOf(page, oid);
       if (o) o.z = z;
@@ -2673,29 +3241,58 @@ import {
 
   function dropZ(page, id) {
     if (Array.isArray(page.z_order)) page.z_order = page.z_order.filter((other) => other !== id);
+    // Objects that name it (a frame's children) let it go, as Page.remove does.
+    for (const kind of Kinds.KINDS) {
+      if (typeof kind.forget !== "function") continue;
+      for (const obj of Object.values(Kinds.objectsOf(page, kind))) kind.forget(obj, id);
+    }
     touchZ();
   }
 
-  function boxBounds(obj) {
-    return {
-      minX: obj.x,
-      minY: obj.y,
-      maxX: obj.x + obj.width,
-      maxY: obj.y + obj.height,
-    };
+  /** Mirror of Page.restack: `order` (a permutation of z_order) becomes the draw order. */
+  function setZOrder(page, order) {
+    page.z_order = order.slice();
+    page.z_order.forEach((oid, z) => {
+      const o = pageObjectOf(page, oid);
+      if (o) o.z = z;
+    });
+    touchZ();
   }
 
-  function hitTopStrokeAt(x, y, radius) {
+  /** Take any object off the page (the generic erase ops). */
+  function removeObject(page, id) {
+    const kind = Kinds.kindOf(page, id);
+    if (!kind) return;
+    delete page[kind.collection][id];
+    dropZ(page, id);
+    kindServices.objectErased(kind.name, id);
+  }
+
+  /** Ids a collapsed frame hides: not drawn, picked or erased. */
+  function hiddenOn(page) {
+    return page ? Kinds.hiddenIds(page) : new Set();
+  }
+
+  /** The topmost object of one kind under (x, y), or null. */
+  function hitTopOfKind(kindName, x, y, radius) {
     const page = getPage();
     if (!page) return null;
-    const r = radius != null ? radius : Math.max(4 / view.scale, 3);
-    const sids = strokeIdsOf(page);
-    for (let i = sids.length - 1; i >= 0; i--) {
-      const sid = sids[i];
-      const stroke = page.strokes && page.strokes[sid];
-      if (stroke && strokeHitsPoint(stroke, x, y, r)) return sid;
+    const kind = Kinds.KIND_BY_NAME.get(kindName);
+    const objs = Kinds.objectsOf(page, kind);
+    const ids = idsOfKind(page, kindName);
+    for (let i = ids.length - 1; i >= 0; i--) {
+      const obj = objs[ids[i]];
+      if (obj && kind.hit(obj, x, y, radius)) return ids[i];
     }
     return null;
+  }
+
+  function hitTopTextAt(x, y) {
+    return hitTopOfKind("text", x, y, 0);
+  }
+
+  function hitTopImageAt(x, y) {
+    return hitTopOfKind("image", x, y, 0);
   }
 
   /** The topmost object under (x, y) in the page's z_order, any kind. */
@@ -2704,61 +3301,82 @@ import {
     if (!page) return null;
     const r = Math.max(4 / view.scale, 3);
     const order = zOrderOf(page);
+    const hidden = hiddenOn(page);
     for (let i = order.length - 1; i >= 0; i--) {
       const id = order[i];
-      const text = page.texts && page.texts[id];
-      if (text) {
-        if (pointInImage(text, x, y)) return Sel.refKey("text", id);
-        continue;
-      }
-      const image = page.images && page.images[id];
-      if (image) {
-        if (pointInImage(image, x, y)) return Sel.refKey("image", id);
-        continue;
-      }
-      const stroke = page.strokes && page.strokes[id];
-      if (stroke && strokeHitsPoint(stroke, x, y, r)) return Sel.refKey("stroke", id);
+      if (hidden.has(id)) continue;
+      const kind = Kinds.kindOf(page, id);
+      if (kind && kind.hit(page[kind.collection][id], x, y, r)) return Sel.refKey(kind.name, id);
     }
     return null;
   }
 
+  /**
+   * The shape a double tap at (x, y) edits: the topmost object there, if it is a shape,
+   * counting the inside of an unfilled one (a tap alone only hits its outline).
+   */
+  function pickShapeToEditAt(x, y) {
+    const page = getPage();
+    if (!page) return null;
+    const r = Math.max(4 / view.scale, 3);
+    const order = zOrderOf(page);
+    const hidden = hiddenOn(page);
+    for (let i = order.length - 1; i >= 0; i--) {
+      const id = order[i];
+      const kind = Kinds.kindOf(page, id);
+      if (!kind || hidden.has(id)) continue;
+      const obj = page[kind.collection][id];
+      if (kind.name === "shape") {
+        if (insideShape(obj, x, y)) return Sel.refKey("shape", id);
+      } else if (kind.name === "connector") {
+        if (kind.hit(obj, x, y, r)) return Sel.refKey("connector", id);
+      } else if (kind.hit(obj, x, y, r)) {
+        return null;
+      }
+    }
+    return null;
+  }
+
+  // Marquee and lasso report boxes first, then ink (Kinds.PICK_ORDER), so the
+  // order of a selection, and of the ops it sends, is as it was.
   function queryObjectsInRect(x0, y0, x1, y1) {
     const page = getPage();
     const keys = [];
     if (!page) return keys;
     const pickRect = Sel.normalizeRect(x0, y0, x1, y1);
+    const hidden = hiddenOn(page);
 
-    for (const iid of imageIdsOf(page)) {
-      const image = page.images && page.images[iid];
-      if (image && Sel.rectsIntersect(pickRect, boxBounds(image))) {
-        keys.push(Sel.refKey("image", iid));
+    for (const kind of Kinds.PICK_ORDER) {
+      const objs = Kinds.objectsOf(page, kind);
+      if (kind.ink) {
+        // Ink is found through the spatial index, cell by cell.
+        const cx0 = Math.floor(pickRect.minX / SPATIAL_CELL);
+        const cx1 = Math.floor(pickRect.maxX / SPATIAL_CELL);
+        const cy0 = Math.floor(pickRect.minY / SPATIAL_CELL);
+        const cy1 = Math.floor(pickRect.maxY / SPATIAL_CELL);
+        const index = ensureSpatial(page);
+        const seen = new Set();
+        for (let cx = cx0; cx <= cx1; cx++) {
+          for (let cy = cy0; cy <= cy1; cy++) {
+            const bucket = index.get(`${cx}:${cy}`);
+            if (!bucket) continue;
+            for (const sid of bucket) {
+              if (seen.has(sid)) continue;
+              seen.add(sid);
+              const obj = objs[sid];
+              if (!obj || hidden.has(sid)) continue;
+              if (Sel.rectsIntersect(pickRect, kind.pickBounds(obj))) {
+                keys.push(Sel.refKey(kind.name, sid));
+              }
+            }
+          }
+        }
+        continue;
       }
-    }
-    for (const tid of textIdsOf(page)) {
-      const text = page.texts && page.texts[tid];
-      if (text && Sel.rectsIntersect(pickRect, boxBounds(text))) {
-        keys.push(Sel.refKey("text", tid));
-      }
-    }
-
-    const cx0 = Math.floor(pickRect.minX / SPATIAL_CELL);
-    const cx1 = Math.floor(pickRect.maxX / SPATIAL_CELL);
-    const cy0 = Math.floor(pickRect.minY / SPATIAL_CELL);
-    const cy1 = Math.floor(pickRect.maxY / SPATIAL_CELL);
-    const index = ensureSpatial(page);
-    const seen = new Set();
-    for (let cx = cx0; cx <= cx1; cx++) {
-      for (let cy = cy0; cy <= cy1; cy++) {
-        const bucket = index.get(`${cx}:${cy}`);
-        if (!bucket) continue;
-        for (const sid of bucket) {
-          if (seen.has(sid)) continue;
-          seen.add(sid);
-          const stroke = page.strokes[sid];
-          if (!stroke) continue;
-          const pad = ((stroke.style && stroke.style.width) || 2) / 2;
-          const bb = strokeBBox(stroke, pad);
-          if (Sel.rectsIntersect(pickRect, bb)) keys.push(Sel.refKey("stroke", sid));
+      for (const id of idsOfKind(page, kind.name)) {
+        const obj = objs[id];
+        if (obj && !hidden.has(id) && Sel.rectsIntersect(pickRect, kind.pickBounds(obj))) {
+          keys.push(Sel.refKey(kind.name, id));
         }
       }
     }
@@ -2769,46 +3387,25 @@ import {
     const page = getPage();
     const keys = [];
     if (!page || !poly || poly.length < 3) return keys;
+    const hidden = hiddenOn(page);
 
-    for (const iid of imageIdsOf(page)) {
-      const image = page.images && page.images[iid];
-      if (image && Sel.bboxCenterInPolygon(boxBounds(image), poly)) {
-        keys.push(Sel.refKey("image", iid));
+    for (const kind of Kinds.PICK_ORDER) {
+      const objs = Kinds.objectsOf(page, kind);
+      for (const id of idsOfKind(page, kind.name)) {
+        const obj = objs[id];
+        if (obj && !hidden.has(id) && Sel.bboxCenterInPolygon(kind.pickBounds(obj), poly)) {
+          keys.push(Sel.refKey(kind.name, id));
+        }
       }
-    }
-    for (const tid of textIdsOf(page)) {
-      const text = page.texts && page.texts[tid];
-      if (text && Sel.bboxCenterInPolygon(boxBounds(text), poly)) {
-        keys.push(Sel.refKey("text", tid));
-      }
-    }
-    for (const sid of strokeIdsOf(page)) {
-      const stroke = page.strokes && page.strokes[sid];
-      if (!stroke) continue;
-      const pad = ((stroke.style && stroke.style.width) || 2) / 2;
-      const bb = strokeBBox(stroke, pad);
-      if (Sel.bboxCenterInPolygon(bb, poly)) keys.push(Sel.refKey("stroke", sid));
     }
     return keys;
   }
 
   function boundsOfSelectionKey(key) {
-    const { kind, id } = Sel.parseRef(key);
-    if (kind === "stroke") {
-      const stroke = getStroke(id);
-      if (!stroke) return null;
-      const pad = ((stroke.style && stroke.style.width) || 2) / 2 + 2;
-      return strokeBBox(stroke, pad);
-    }
-    if (kind === "image") {
-      const image = getImage(id);
-      return image ? boxBounds(image) : null;
-    }
-    if (kind === "text") {
-      const text = getText(id);
-      return text ? boxBounds(text) : null;
-    }
-    return null;
+    const { kind: kindName, id } = Sel.parseRef(key);
+    const kind = Kinds.KIND_BY_NAME.get(kindName);
+    const obj = kind ? getObject(kindName, id) : null;
+    return obj ? kind.bounds(obj) : null;
   }
 
   function getSelectionBounds() {
@@ -2820,71 +3417,57 @@ import {
     return Sel.unionBounds(boxes);
   }
 
+  /** The selected object when exactly one box-kind object is selected. */
   function getSingleBoxSelection() {
     if (selectedIds.size !== 1) return null;
     const key = [...selectedIds][0];
-    const { kind, id } = Sel.parseRef(key);
-    if (kind === "image") return getImage(id);
-    if (kind === "text") return getText(id);
-    return null;
+    const { kind: kindName, id } = Sel.parseRef(key);
+    const kind = Kinds.KIND_BY_NAME.get(kindName);
+    const obj = kind && kind.box ? getObject(kindName, id) : null;
+    // A box that cannot be resized as it is (a collapsed frame) gets no handles.
+    if (obj && typeof kind.resizable === "function" && !kind.resizable(obj)) return null;
+    return obj;
   }
 
+  /**
+   * What a selection drag starts from: per kind name, [id, snapshot] pairs in
+   * selection order (kind.move.capture; a locked box is left out).
+   */
   function captureSelectionSnapshots() {
-    const snaps = { strokes: {}, images: {}, texts: {} };
-    for (const key of selectedIds) {
-      const { kind, id } = Sel.parseRef(key);
-      if (kind === "stroke") {
-        const stroke = getStroke(id);
-        if (stroke) {
-          snaps.strokes[id] = (stroke.points || []).map((p) => pointAsList(p));
-        }
-      } else if (kind === "image") {
-        const image = getImage(id);
-        if (image && !image.locked) {
-          snaps.images[id] = {
-            x: image.x,
-            y: image.y,
-            width: image.width,
-            height: image.height,
-          };
-        }
-      } else if (kind === "text") {
-        const text = getText(id);
-        if (text && !text.locked) {
-          snaps.texts[id] = {
-            x: text.x,
-            y: text.y,
-            width: text.width,
-            height: text.height,
-          };
-        }
-      }
+    const snaps = {};
+    for (const kind of Kinds.KINDS) snaps[kind.name] = [];
+    const page = getPage();
+    const selected = selectedObjectIds();
+    // What moves: the selection plus what it carries (a frame's children, the
+    // rest of a group). When that is more than the selection, the drag commits
+    // one generic `move`, which refuses a locked object anywhere in it.
+    const moving = page ? Kinds.carried(page, selected) : selected;
+    const chosen = new Set(selected);
+    snaps.generic = moving.some((id) => !chosen.has(id));
+    if (snaps.generic) {
+      const locked = Kinds.lockedAmong(page, moving);
+      if (locked.length) snaps.blocked = locked;
+    }
+    for (const id of moving) {
+      const kind = page ? Kinds.kindOf(page, id) : null;
+      const obj = kind ? page[kind.collection][id] : null;
+      if (!obj || obj.locked) continue; // a locked object stays put
+      const snap = kind.move.capture(obj);
+      if (snap) snaps[kind.name].push([id, snap]);
     }
     return snaps;
   }
 
+  /** Move the board's copy of the selection to its start plus (dx, dy). */
   function applySelectionSnapshots(orig, dx, dy) {
-    for (const [id, points] of Object.entries(orig.strokes)) {
-      const stroke = getStroke(id);
-      if (!stroke) continue;
-      stroke.points = points.map((pt) => [pt[0] + dx, pt[1] + dy, pt[2], pt[3]]);
-      stroke._bbox = null;
-    }
-    for (const [id, box] of Object.entries(orig.images)) {
-      applyImageBoxLocal(id, {
-        x: box.x + dx,
-        y: box.y + dy,
-        width: box.width,
-        height: box.height,
-      });
-    }
-    for (const [id, box] of Object.entries(orig.texts)) {
-      applyTextBoxLocal(id, {
-        x: box.x + dx,
-        y: box.y + dy,
-        width: box.width,
-        height: box.height,
-      });
+    const page = getPage();
+    if (!page) return;
+    for (const kind of Kinds.KINDS) {
+      const objs = Kinds.objectsOf(page, kind);
+      for (const [id, snap] of orig[kind.name] || []) {
+        const obj = objs[id];
+        if (obj) kind.move.apply(obj, snap, dx, dy);
+      }
     }
   }
 
@@ -2892,128 +3475,345 @@ import {
     const dx = gesture.dx;
     const dy = gesture.dy;
     if (dx === 0 && dy === 0) return;
+    const page = getPage();
+    if (!page) return;
+    if (gesture.orig.generic) {
+      // Put everything back at the start, then one relative move carries it all.
+      applySelectionSnapshots(gesture.orig, 0, 0);
+      const ids = [];
+      for (const kind of Kinds.KINDS) for (const [id] of gesture.orig[kind.name] || []) ids.push(id);
+      if (!ids.length) return;
+      const op = { op: "move", ids, dx, dy, page_id: "p0" };
+      sendOps([op], { paint: true, undo: inversesAgainst([op], page) });
+      return;
+    }
     const ops = [];
-    const strokeIds = Object.keys(gesture.orig.strokes);
-    if (strokeIds.length) {
-      // The drag already moved these strokes' points; move_strokes is relative
-      // and sendOps applies it locally, so put them back first or this tab
-      // moves them twice. (Image/text transforms are absolute: no reset.)
-      applySelectionSnapshots({ strokes: gesture.orig.strokes, images: {}, texts: {} }, 0, 0);
-      ops.push({
-        op: "move_strokes",
-        stroke_ids: strokeIds,
-        dx,
-        dy,
-        page_id: "p0",
-      });
-    }
-    for (const [id, orig] of Object.entries(gesture.orig.images)) {
-      const image = getImage(id);
-      if (!image || image.locked) continue;
-      if (image.x !== orig.x || image.y !== orig.y) {
-        ops.push({
-          op: "transform_image",
-          image_id: id,
-          x: image.x,
-          y: image.y,
-          width: image.width,
-          height: image.height,
-          page_id: "p0",
-        });
-      }
-    }
-    for (const [id, orig] of Object.entries(gesture.orig.texts)) {
-      const text = getText(id);
-      if (!text || text.locked) continue;
-      if (text.x !== orig.x || text.y !== orig.y) {
-        ops.push({
-          op: "transform_text",
-          text_id: id,
-          x: text.x,
-          y: text.y,
-          width: text.width,
-          height: text.height,
-          page_id: "p0",
-        });
-      }
+    const before = {};
+    for (const kind of Kinds.KINDS) {
+      const entries = gesture.orig[kind.name] || [];
+      if (!entries.length) continue;
+      // A relative op (move_strokes) puts the board's copy back first, or this
+      // tab would move it twice; absolute boxes need no reset (ADR 0015).
+      ops.push(...kind.move.commit(entries, Kinds.objectsOf(page, kind), "p0", dx, dy));
+      const states = {};
+      for (const [id, snap] of entries) states[id] = kind.move.before(snap);
+      before[kind.collection] = states;
     }
     if (!ops.length) return;
-    const undo = inversesAgainst(
-      ops,
-      pageWith({ images: gesture.orig.images, texts: gesture.orig.texts })
-    );
-    // The drag already moved everything locally. move_strokes is relative, so
-    // put the strokes back first or applying it moves them a second time.
-    // (Images and texts get absolute boxes, so they need no reset.)
-    applySelectionSnapshots({ strokes: gesture.orig.strokes, images: {}, texts: {} }, 0, 0);
+    const undo = inversesAgainst(ops, pageWith(before));
     sendOps(ops, { paint: true, undo });
   }
 
   function pushSelectionStyle(partial) {
-    const strokeIds = [];
-    const textIds = [];
+    const page = getPage();
+    const ids = {};
+    for (const kind of Kinds.KINDS) ids[kind.name] = [];
     for (const key of selectedIds) {
-      const { kind, id } = Sel.parseRef(key);
-      if (kind === "stroke") strokeIds.push(id);
-      else if (kind === "text") {
-        const text = getText(id);
-        if (text && !text.locked) textIds.push(id);
-      }
+      const { kind: kindName, id } = Sel.parseRef(key);
+      // A locked object refuses a style change; the host would refuse them all.
+      const obj = getObject(kindName, id);
+      if (ids[kindName] && obj && !obj.locked) ids[kindName].push(id);
     }
     const ops = [];
-    if (partial.color != null && strokeIds.length) {
-      ops.push({
-        op: "set_stroke_style",
-        stroke_ids: strokeIds,
-        color: partial.color,
-        page_id: "p0",
-      });
-    }
-    if (partial.width != null && strokeIds.length) {
-      ops.push({
-        op: "set_stroke_style",
-        stroke_ids: strokeIds,
-        width: partial.width,
-        page_id: "p0",
-      });
-    }
-    if (partial.color != null) {
-      for (const tid of textIds) {
-        ops.push({
-          op: "set_text_style",
-          text_id: tid,
-          color: partial.color,
-          page_id: "p0",
-        });
-      }
+    for (const kind of Kinds.KINDS) {
+      ops.push(...kind.styleOps(ids[kind.name], partial, Kinds.objectsOf(page, kind), "p0"));
     }
     if (ops.length) sendOps(ops, { paint: true });
     setStatus(`updated ${selectedIds.size} selected`);
   }
 
-  function deleteSelection() {
+  /**
+   * Erasing a frame that holds objects asks what to do (spec item 10): the
+   * frame only (the default: its objects stay), or the frame and everything
+   * in it. Resolves to "frame", "all" or null (cancelled).
+   */
+  function askFrameErase(frameCount, objectCount) {
+    return new Promise((resolve) => {
+      const box = document.createElement("div");
+      box.setAttribute("role", "dialog");
+      box.setAttribute("aria-label", "Erase frame");
+      box.style.cssText =
+        "position:fixed;left:50%;top:30%;transform:translate(-50%,-50%);z-index:50;" +
+        "background:#fcfbf7;color:#1f2a26;border:1px solid rgba(47,93,80,.5);border-radius:10px;" +
+        "box-shadow:0 8px 28px rgba(0,0,0,.18);padding:14px 16px;font:14px system-ui,sans-serif;" +
+        "display:flex;flex-direction:column;gap:10px;max-width:360px";
+      const frames = frameCount === 1 ? "this frame" : `these ${frameCount} frames`;
+      const msg = document.createElement("div");
+      msg.textContent = `Erase ${frames}? It holds ${objectCount} object${objectCount === 1 ? "" : "s"}.`;
+      const row = document.createElement("div");
+      row.style.cssText = "display:flex;gap:8px;justify-content:flex-end;flex-wrap:wrap";
+      const make = (label, answer) => {
+        const btn = document.createElement("button");
+        btn.type = "button";
+        btn.textContent = label;
+        btn.style.cssText = "padding:6px 10px;border-radius:7px;border:1px solid rgba(47,93,80,.45);" +
+          "background:#fff;cursor:pointer";
+        btn.addEventListener("click", () => done(answer));
+        row.appendChild(btn);
+        return btn;
+      };
+      const onKey = (ev) => {
+        if (ev.key === "Escape") done(null);
+        else if (ev.key === "Enter") done("frame");
+        else return;
+        ev.preventDefault();
+        ev.stopPropagation();
+      };
+      const done = (answer) => {
+        document.removeEventListener("keydown", onKey, true);
+        box.remove();
+        resolve(answer);
+      };
+      const frameOnly = make("Frame only", "frame");
+      make("Frame and contents", "all");
+      make("Cancel", null);
+      frameOnly.style.fontWeight = "600";
+      box.append(msg, row);
+      document.body.appendChild(box);
+      document.addEventListener("keydown", onKey, true);
+      frameOnly.focus();
+    });
+  }
+
+  async function deleteSelection() {
     if (!selectedIds.size) return;
-    const ops = [];
-    for (const key of selectedIds) {
+    const page = getPage();
+    if (!page) return;
+    const keys = [...selectedIds];
+    // A locked object, or a child of a locked frame, refuses an erase (the
+    // host would refuse the whole batch).
+    const locked = keys.filter((key) => {
       const { kind, id } = Sel.parseRef(key);
-      if (kind === "stroke") ops.push({ op: "erase_stroke", stroke_id: id, page_id: "p0" });
-      else if (kind === "image") ops.push({ op: "erase_image", image_id: id, page_id: "p0" });
-      else if (kind === "text") ops.push({ op: "erase_text", text_id: id, page_id: "p0" });
+      return getObject(kind, id) && !Kinds.erasable(page, id);
+    });
+    const unlocked = keys.filter((key) => !locked.includes(key));
+    const holders = unlocked.filter((key) => {
+      const { kind: kindName, id } = Sel.parseRef(key);
+      const kind = Kinds.KIND_BY_NAME.get(kindName);
+      const obj = getObject(kindName, id);
+      return kind && obj && typeof kind.children === "function" && kind.children(obj).length;
+    });
+    let withContents = false;
+    let gone = new Set();
+    if (holders.length) {
+      const holderIds = holders.map((key) => Sel.parseRef(key).id);
+      const contents = Kinds.carried(page, holderIds).filter((id) => !holderIds.includes(id));
+      const answer = await askFrameErase(holders.length, contents.length);
+      if (answer === null) {
+        setStatus("erase cancelled");
+        return;
+      }
+      withContents = answer === "all";
+      if (withContents) {
+        const lockedInside = Kinds.lockedAmong(page, contents);
+        if (lockedInside.length) {
+          setStatus(`${lockedInside.length} locked object(s) in the frame: unlock them first`);
+          return;
+        }
+        gone = new Set(contents);
+      }
+    }
+    const ops = [];
+    for (const key of unlocked) {
+      const { kind: kindName, id } = Sel.parseRef(key);
+      const kind = Kinds.KIND_BY_NAME.get(kindName);
+      if (!kind || gone.has(id) || !getObject(kindName, id)) continue;
+      ops.push(kind.eraseOp(id, "p0", { children: withContents && holders.includes(key) }));
+    }
+    if (ops.length) {
+      sendOps(ops, { paint: true });
+      // What was locked stays selected (and shows its padlock).
+      setSelection(locked);
+    }
+    setStatus(locked.length ? `${locked.length} locked object(s) kept` : `erased ${ops.length}`);
+  }
+
+  // ---- arrange: lock, group, z-order, frames (spec item 10) ------------------------
+
+  /** Lock the selection, or unlock it when every selected object is locked already. */
+  function toggleSelectionLock() {
+    const page = getPage();
+    const ids = selectedObjectIds();
+    if (!page || !ids.length) {
+      setStatus("select something to lock");
+      return;
+    }
+    const next = !ids.every((id) => {
+      const obj = Kinds.objectOf(page, id);
+      return obj && obj.locked;
+    });
+    sendOp({ op: "set_lock", ids, locked: next, page_id: "p0" });
+    setStatus(`${next ? "locked" : "unlocked"} ${ids.length}`);
+    scheduleOverlay();
+  }
+
+  function groupSelection() {
+    const page = getPage();
+    const ids = selectedObjectIds();
+    if (!page || ids.length < 2) {
+      setStatus("select two or more objects to group");
+      return;
+    }
+    const groups = new Set(ids.map((id) => Kinds.objectOf(page, id).group_id).filter((g) => g != null));
+    if (groups.size) {
+      // Groups do not nest: regroup the members of the selected groups as one.
+      sendOp({ op: "ungroup", ids: [...groups], page_id: "p0" });
+    }
+    const groupId = `g-${Date.now().toString(36)}-${Math.random().toString(36).slice(2, 6)}`;
+    sendOp({ op: "group", group_id: groupId, ids, page_id: "p0" });
+    setStatus(`grouped ${ids.length}`);
+    scheduleOverlay();
+  }
+
+  function ungroupSelection() {
+    const page = getPage();
+    const ids = selectedObjectIds();
+    if (!page) return;
+    const groups = [...new Set(ids.map((id) => Kinds.objectOf(page, id).group_id).filter((g) => g != null))];
+    if (!groups.length) {
+      setStatus("nothing grouped in the selection");
+      return;
+    }
+    sendOp({ op: "ungroup", ids: groups, page_id: "p0" });
+    setStatus(`ungrouped ${groups.length}`);
+    scheduleOverlay();
+  }
+
+  function reorderSelection(to) {
+    const ids = selectedObjectIds();
+    if (!ids.length) {
+      setStatus("select something first");
+      return;
+    }
+    // forward / backward go out resolved to explicit places, so every device
+    // and the host stack the same way (structure.js reorderOps).
+    const ops = Kinds.reorderOps(getPage(), ids, to, "p0");
+    if (!ops.length) {
+      setStatus(`nothing to move ${to}`);
+      return;
+    }
+    sendOps(ops);
+    setStatus(`moved ${to}`);
+  }
+
+  /** Put the selection in a new frame (or place an empty one mid-view). */
+  function frameSelection() {
+    const page = getPage();
+    if (!page) return;
+    const selected = selectedObjectIds();
+    // Only the outermost: what a selected frame holds goes along with it.
+    const inside = new Set();
+    for (const id of selected) {
+      for (const sub of Kinds.carried(page, [id])) if (sub !== id) inside.add(sub);
+    }
+    // A locked frame keeps its children: those stay where they are (the host
+    // refuses taking them out).
+    const outermost = selected.filter((id) => !inside.has(id));
+    const children = outermost.filter((id) => !Kinds.heldByLocked(page, id));
+    const heldBack = outermost.length - children.length;
+    const TITLE = 28;
+    const PAD = 24;
+    let box;
+    const bounds = selected.length ? getSelectionBounds() : null;
+    if (bounds) {
+      box = {
+        x: bounds.x - PAD,
+        y: bounds.y - PAD - TITLE,
+        width: bounds.width + 2 * PAD,
+        height: bounds.height + 2 * PAD + TITLE,
+      };
+    } else {
+      const c = viewportCenterWorld();
+      box = { x: c.x - 200, y: c.y - 150, width: 400, height: 300 };
+    }
+    const frameId = `f-${Date.now().toString(36)}-${Math.random().toString(36).slice(2, 6)}`;
+    const ops = [{
+      op: "add_frame",
+      frame_id: frameId,
+      ...box,
+      title: "Frame",
+      collapsed: false,
+      children,
+      author,
+      layer: "frames",
+      page_id: "p0",
+    }];
+    // Objects that all sat in one frame: the new frame goes in that frame.
+    const holders = new Set(children.map((id) => Kinds.containerOf(page, id)));
+    if (children.length && holders.size === 1) {
+      const [holder] = holders;
+      const outer = holder ? Kinds.objectOf(page, holder) : null;
+      if (outer && !outer.locked) {
+        ops.push({ op: "set_frame", frame_id: holder, add: [frameId], remove: [], page_id: "p0" });
+      }
     }
     sendOps(ops, { paint: true });
-    clearSelection();
+    setSelection([Sel.refKey("frame", frameId)]);
+    const note = heldBack ? ` (${heldBack} kept by a locked frame)` : "";
+    setStatus((children.length ? `framed ${children.length}` : "frame added") + note);
+  }
+
+  function selectedFrames() {
+    const page = getPage();
+    return selectedObjectIds()
+      .map((id) => (page && page.frames ? page.frames[id] : null))
+      .filter((frame) => frame);
+  }
+
+  function toggleFrameFold() {
+    const frames = selectedFrames().filter((frame) => !frame.locked);
+    if (!frames.length) {
+      setStatus("select an unlocked frame");
+      return;
+    }
+    const collapsed = !frames.every((frame) => frame.collapsed);
+    sendOps(frames.map((frame) => ({
+      op: "set_frame", frame_id: frame.frame_id, collapsed, add: [], remove: [], page_id: "p0",
+    })), { paint: true });
+    setStatus(collapsed ? "frame collapsed" : "frame expanded");
+    scheduleOverlay();
+  }
+
+  function renameFrame() {
+    const [frame] = selectedFrames();
+    if (!frame || frame.locked) {
+      setStatus("select an unlocked frame");
+      return;
+    }
+    const title = window.prompt("Frame title", frame.title || "");
+    if (title === null || title === frame.title) return;
+    sendOp({ op: "set_frame", frame_id: frame.frame_id, title, add: [], remove: [], page_id: "p0" });
+  }
+
+  /** Send a box kind's transform from its current box; undo goes back to `orig`. */
+  function commitBoxTransform(kind, id, orig = null) {
+    const obj = getObject(kind.name, id);
+    if (!obj || obj.locked) return;
+    const op = kind.transformOp(id, obj, "p0");
+    const undo = orig
+      ? inversesAgainst([op], pageWith({ [kind.collection]: { [id]: orig } }))
+      : null;
+    sendOp(op, { undo });
+  }
+
+  function toggleBoxLock(kind, id) {
+    const obj = getObject(kind.name, id);
+    if (!obj) return;
+    // sendOp applies the op locally first, so read the new state before it.
+    const next = !obj.locked;
+    sendOp(kind.lockOp(id, next, "p0"));
+    setStatus(next ? `${kind.name} locked` : `${kind.name} unlocked`);
   }
 
   function tryBeginSelectionTransform(p) {
     const singleBox = getSingleBoxSelection();
+    if (singleBox && hitImageLockIcon(singleBox, p.x, p.y)) {
+      // The padlock unlocks too, not only locks.
+      const { kind: kindName, id } = Sel.parseRef([...selectedIds][0]);
+      toggleBoxLock(Kinds.KIND_BY_NAME.get(kindName), id);
+      return true;
+    }
     if (singleBox && !singleBox.locked) {
-      if (hitImageLockIcon(singleBox, p.x, p.y)) {
-        const key = [...selectedIds][0];
-        const { kind, id } = Sel.parseRef(key);
-        if (kind === "text") toggleTextLock(id);
-        else if (kind === "image") toggleImageLock(id);
-        return true;
-      }
       const handle = hitImageHandle(singleBox, p.x, p.y);
       if (handle) {
         selectionResizeGesture = {
@@ -3035,12 +3835,18 @@ import {
 
     const bounds = getSelectionBounds();
     if (bounds && selectedIds.size > 0 && Sel.pointInRect(p.x, p.y, bounds)) {
+      const orig = captureSelectionSnapshots();
+      if (orig.blocked) {
+        // A frame or group carries a locked object: the host refuses the move.
+        setStatus(`${orig.blocked.length} locked object(s) would move: unlock first`);
+        return true;
+      }
       selectionMoveGesture = {
         startX: p.x,
         startY: p.y,
         dx: 0,
         dy: 0,
-        orig: captureSelectionSnapshots(),
+        orig,
       };
       return true;
     }
@@ -3048,18 +3854,23 @@ import {
   }
 
   function commitSelectionResize(gesture) {
-    const { kind, id } = Sel.parseRef(gesture.key);
-    if (kind === "image") commitImageTransform(id, gesture.orig);
-    else if (kind === "text") commitTextTransform(id, gesture.orig);
+    const { kind: kindName, id } = Sel.parseRef(gesture.key);
+    const kind = Kinds.KIND_BY_NAME.get(kindName);
+    if (kind && kind.box) commitBoxTransform(kind, id, gesture.orig);
+  }
+
+  /** Put a resized box (or its start, on cancel) into the board's copy. */
+  function applySelectionBoxLocal(key, box) {
+    const { kind: kindName, id } = Sel.parseRef(key);
+    const kind = Kinds.KIND_BY_NAME.get(kindName);
+    if (kind && kind.box) setBox(getObject(kindName, id), box);
   }
 
   function applySelectionResizeLocal(gesture, p) {
     const dx = p.x - gesture.startX;
     const dy = p.y - gesture.startY;
     const box = resizeFromHandle(gesture.orig, gesture.handle, dx, dy, gesture.keepAspect);
-    const { kind, id } = Sel.parseRef(gesture.key);
-    if (kind === "image") applyImageBoxLocal(id, box);
-    else if (kind === "text") applyTextBoxLocal(id, box);
+    applySelectionBoxLocal(gesture.key, box);
   }
 
   function finishSelectDrag() {
@@ -3073,7 +3884,7 @@ import {
       keys = queryObjectsInPolygon(drag.points);
     }
     if (drag.additive) {
-      for (const k of keys) selectedIds.add(k);
+      for (const k of withGroups(keys)) selectedIds.add(k);
       syncLegacySelectionIds();
       if (selectedTextId) loadTextStyleFromObject(getText(selectedTextId));
     } else {
@@ -3110,27 +3921,6 @@ import {
     for (const id of IMAGE_HANDLES) {
       const p = points[id];
       if (Math.abs(x - p.x) <= r && Math.abs(y - p.y) <= r) return id;
-    }
-    return null;
-  }
-
-  function pointInImage(image, x, y) {
-    return (
-      x >= image.x &&
-      x <= image.x + image.width &&
-      y >= image.y &&
-      y <= image.y + image.height
-    );
-  }
-
-  function hitTopImageAt(x, y) {
-    const page = getPage();
-    if (!page) return null;
-    const iids = imageIdsOf(page);
-    for (let i = iids.length - 1; i >= 0; i--) {
-      const iid = iids[i];
-      const image = page.images && page.images[iid];
-      if (image && pointInImage(image, x, y)) return iid;
     }
     return null;
   }
@@ -3292,15 +4082,7 @@ import {
   }
 
   function toggleImageLock(imageId) {
-    const image = getImage(imageId);
-    if (!image) return;
-    sendOp({
-      op: "set_image_lock",
-      image_id: imageId,
-      locked: !image.locked,
-      page_id: "p0",
-    });
-    setStatus(image.locked ? "image unlocked" : "image locked");
+    toggleBoxLock(Kinds.KIND_BY_NAME.get("image"), imageId);
   }
 
   function beginStrokeAt(p) {
@@ -3315,6 +4097,13 @@ import {
         width: inkKind === "chalk" ? inkWidth * 1.35 : inkKind === "fountain" ? inkWidth * 1.1 : inkWidth,
         kind: inkKind,
         tip: inkTip,
+        ...styleExtras({
+          dash: inkDash,
+          head_start: inkHeadStart,
+          head_end: inkHeadEnd,
+          closed: inkClosed,
+          fill: inkFill === "none" ? null : inkFill,
+        }),
       },
     });
     openStroke = createOpenStroke(currentStrokeId);
@@ -3326,28 +4115,11 @@ import {
   }
 
   function applyImageBoxLocal(imageId, box) {
-    const image = getImage(imageId);
-    if (!image || image.locked) return;
-    image.x = box.x;
-    image.y = box.y;
-    image.width = box.width;
-    image.height = box.height;
+    setBox(getImage(imageId), box);
   }
 
   function commitImageTransform(imageId, orig = null) {
-    const image = getImage(imageId);
-    if (!image || image.locked) return;
-    const op = {
-      op: "transform_image",
-      image_id: imageId,
-      x: image.x,
-      y: image.y,
-      width: image.width,
-      height: image.height,
-      page_id: "p0",
-    };
-    const undo = orig ? inversesAgainst([op], pageWith({ images: { [imageId]: orig } })) : null;
-    sendOp(op, { undo });
+    commitBoxTransform(Kinds.KIND_BY_NAME.get("image"), imageId, orig);
   }
 
   function cursorForImageHandle(handle) {
@@ -3472,13 +4244,16 @@ import {
     const normalized = normalizeImageBlob(blob, preferredMime);
     const uploaded = await uploadAssetBlob(normalized, preferredMime);
     ensureImageAsset(uploaded.asset_id);
-    const objectUrl = URL.createObjectURL(normalized);
+    // An SVG is sized from the stored copy: the sanitiser gives it a width and
+    // height, which the file as sent may lack (then a browser reports 0 x 0).
+    const isSvg = uploaded.mime === "image/svg+xml";
+    const objectUrl = isSvg ? null : URL.createObjectURL(normalized);
     let natural;
     try {
-      const decoded = await loadImageElement(objectUrl);
+      const decoded = await loadImageElement(objectUrl || assetUrl(uploaded.asset_id));
       natural = fitImageSize(decoded.naturalWidth, decoded.naturalHeight, 720);
     } finally {
-      URL.revokeObjectURL(objectUrl);
+      if (objectUrl) URL.revokeObjectURL(objectUrl);
     }
     const center = viewportCenterWorld();
     const imageId = `img-${Date.now().toString(36)}-${Math.random().toString(36).slice(2, 6)}`;
@@ -3694,11 +4469,8 @@ import {
       width: (stroke.style && stroke.style.width) || 2,
       kind: (stroke.style && stroke.style.kind) || "pen",
       tip: (stroke.style && stroke.style.tip) || "round",
+      ...styleExtras(stroke.style),
     };
-  }
-
-  function xyOf(p) {
-    return Array.isArray(p) ? { x: p[0], y: p[1] } : { x: p.x, y: p.y };
   }
 
   function strokeLen(points) {
@@ -3979,7 +4751,62 @@ import {
     }
   }
 
+  /**
+   * A committed stroke with a dash, heads or a closed outline: one continuous
+   * path at its mean pressure (so the pattern runs on), then fill, heads. Never
+   * used for the live stroke (opts.fast), so drawing costs nothing extra.
+   */
+  function drawDecoratedStroke(points, style, target) {
+    const kind = style.kind || "pen";
+    const tip = style.tip || "round";
+    const display = synthesizeDisplayPoints(points, { kind, tip, predict: false });
+    const n = strokeLen(display);
+    if (!n) return;
+    const xy = [];
+    let sumP = 0;
+    for (let i = 0; i < n; i++) {
+      const p = strokeAt(display, i, _ptA);
+      xy.push([p.x, p.y]);
+      sumP += p.pressure;
+    }
+    const width = widthAtSample(style.width, sumP / n, 0, kind, tip);
+    const alpha = kind === "chalk" ? 0.7 : 1;
+    const closed = !!style.closed && n >= 3;
+    target.save();
+    target.globalAlpha = alpha;
+    applyTipCaps(target, tip);
+    if (style.dash === "dotted" || style.dash === "dashdot") target.lineCap = "round";
+    target.lineWidth = width;
+    target.strokeStyle = style.color;
+    target.setLineDash(dashArray(style.dash, width));
+    target.beginPath();
+    target.moveTo(xy[0][0], xy[0][1]);
+    for (let i = 1; i < n; i++) target.lineTo(xy[i][0], xy[i][1]);
+    if (closed) {
+      target.closePath();
+      if (style.fill) {
+        target.fillStyle = style.fill;
+        target.fill();
+      }
+    }
+    target.stroke();
+    target.restore();
+    if (!style.closed) {
+      target.save();
+      target.globalAlpha = alpha;
+      for (const [name, atStart] of [[style.head_start, true], [style.head_end, false]]) {
+        const end = name && name !== "none" ? endDirection(xy, atStart) : null;
+        if (end) drawHeads(target, headParts(name, end[0], end[1], end[2], end[3], width), style.color, width);
+      }
+      target.restore();
+    }
+  }
+
   function drawStrokePoints(points, style, opts) {
+    if (!(opts && opts.fast) && isDecorated(style)) {
+      drawDecoratedStroke(points, style, (opts && opts.ctx) || ctx);
+      return;
+    }
     const kind = style.kind || "pen";
     const tip = style.tip || "round";
     const display = synthesizeDisplayPoints(points, {
@@ -4083,6 +4910,9 @@ import {
   }
 
   function drawOverlay() {
+    syncShapeDock();
+    syncConnectorDock();
+    if (tableTool) tableTool.sync();
     const screenW = overlay.clientWidth;
     const screenH = overlay.clientHeight;
     octx.setTransform(dpr, 0, 0, dpr, 0, 0);
@@ -4092,7 +4922,16 @@ import {
     const hasSelectionUi =
       selectedIds.size > 0 || selectDrag || singleBox || selectedImageId || selectedTextId;
     const shownClaims = pageClaims();
-    if (!hasSelectionUi && !eraserCursor && !textCreateDrag && !rule && !shownClaims.length) {
+    if (
+      !hasSelectionUi &&
+      !eraserCursor &&
+      !textCreateDrag &&
+      !shapeCreateDrag &&
+      !rule &&
+      !shownClaims.length &&
+      !(connectorTool && connectorTool.showing()) &&
+      !(tableTool && tableTool.showing())
+    ) {
       return;
     }
     octx.save();
@@ -4116,6 +4955,28 @@ import {
       octx.strokeRect(rect.x, rect.y, rect.width, rect.height);
       octx.setLineDash([]);
     }
+
+    if (shapeCreateDrag) {
+      const rect = normalizeCreateRect(
+        shapeCreateDrag.startX,
+        shapeCreateDrag.startY,
+        shapeCreateDrag.curX,
+        shapeCreateDrag.curY
+      );
+      octx.strokeStyle = "rgba(47, 93, 80, 0.85)";
+      octx.fillStyle = "rgba(47, 93, 80, 0.08)";
+      octx.lineWidth = 1.5 / view.scale;
+      octx.setLineDash([6 / view.scale, 4 / view.scale]);
+      outlinePath(octx, { ...rect, shape: shapeDefaults.shape });
+      octx.fill();
+      octx.stroke();
+      octx.setLineDash([]);
+    }
+
+    // The connector tool's anchors and preview, and a selected connector's end handles.
+    if (connectorTool) connectorTool.draw(octx, tool === "select" ? soleSelectedConnectorId() : null);
+    // The table tool's preview, a column being resized and the selected table's focus cell.
+    if (tableTool) tableTool.draw(octx);
 
     if (selectDrag) {
       octx.lineWidth = 1.5 / view.scale;
@@ -4150,8 +5011,8 @@ import {
     for (const key of selectedIds) {
       const bb = boundsOfSelectionKey(key);
       if (!bb) continue;
-      const { kind } = Sel.parseRef(key);
-      if (kind === "stroke") {
+      const kind = Kinds.KIND_BY_NAME.get(Sel.parseRef(key).kind);
+      if (kind && !kind.box) {
         octx.fillStyle = "rgba(47, 93, 80, 0.1)";
         octx.strokeStyle = "rgba(47, 93, 80, 0.5)";
         octx.lineWidth = 1 / view.scale;
@@ -4173,10 +5034,19 @@ import {
       octx.setLineDash([]);
     }
 
-    const handleTarget =
-      singleBox ||
-      (selectedImageId ? getImage(selectedImageId) : null) ||
-      (selectedTextId ? getText(selectedTextId) : null);
+    // Handles and the clickable padlock belong to one selected box only. (With
+    // several selected this used to fall back to the legacy selectedImageId.)
+    const handleTarget = singleBox;
+    if (selectedIds.size > 1 || (selectedIds.size === 1 && !singleBox)) {
+      // Every locked object in the selection shows a padlock (any kind).
+      for (const key of selectedIds) {
+        const { kind: kindName, id } = Sel.parseRef(key);
+        const obj = getObject(kindName, id);
+        if (!obj || !obj.locked) continue;
+        const bb = boundsOfSelectionKey(key);
+        if (bb) drawLockIcon({ x: bb.minX, y: bb.minY, width: bb.maxX - bb.minX, locked: true });
+      }
+    }
     if (handleTarget) {
       const hs = Math.max(7 / view.scale, 5);
       octx.strokeStyle = handleTarget.locked
@@ -4316,26 +5186,27 @@ import {
 
   /**
    * Split the page's z_order into draw segments: runs of consecutive strokes
-   * ({kind: "ink", ids}) and single images / texts ({kind, id}). Strokes in
+   * ({kind: "ink", ids}) and single objects of every other kind
+   * ({kind: <name>, def: <kind module>, id}), which draw themselves. Strokes in
    * skipIds are painted live elsewhere and left out.
    */
   function drawSegments(page, skipIds) {
     const segs = [];
     if (!page) return segs;
     let run = null;
+    const hidden = hiddenOn(page);
     for (const id of zOrderOf(page)) {
-      if (page.strokes && page.strokes[id]) {
+      const kind = Kinds.kindOf(page, id);
+      if (!kind || hidden.has(id)) continue;
+      if (kind.ink) {
         if (skipIds && skipIds.has(id)) continue;
         if (!run) {
           run = { kind: "ink", ids: [] };
           segs.push(run);
         }
         run.ids.push(id);
-      } else if (page.images && page.images[id]) {
-        segs.push({ kind: "image", id });
-        run = null;
-      } else if (page.texts && page.texts[id]) {
-        segs.push({ kind: "text", id });
+      } else {
+        segs.push({ kind: kind.name, def: kind, id });
         run = null;
       }
     }
@@ -4344,7 +5215,7 @@ import {
 
   /** Changes whenever a stroke run starts, ends or changes length. */
   function segmentsKey(segs) {
-    return segs.map((seg) => (seg.kind === "ink" ? seg.ids.length : seg.kind[0])).join(",");
+    return segs.map((seg) => (seg.kind === "ink" ? seg.ids.length : seg.kind)).join(",");
   }
 
   let segCache = { page: null, version: -1, skip: "", segs: [] };
@@ -4536,10 +5407,9 @@ import {
     applyViewTransform();
     let inkRun = 0;
     for (const seg of segs) {
-      if (seg.kind === "image") {
-        drawImageObject(page.images[seg.id]);
-      } else if (seg.kind === "text") {
-        drawTextObject(page.texts[seg.id]);
+      if (seg.def) {
+        const obj = page[seg.def.collection][seg.id];
+        if (obj) seg.def.draw(ctx, obj, kindServices);
       } else if (inkRun < inkLayers.length) {
         ctx.setTransform(1, 0, 0, 1, 0, 0);
         ctx.drawImage(inkLayers[inkRun].canvas, idx, idy);
@@ -4619,22 +5489,6 @@ import {
     return false;
   }
 
-  function dist2(ax, ay, bx, by) {
-    const dx = ax - bx;
-    const dy = ay - by;
-    return dx * dx + dy * dy;
-  }
-
-  function distPointSeg2(px, py, ax, ay, bx, by) {
-    const abx = bx - ax;
-    const aby = by - ay;
-    const len2 = abx * abx + aby * aby;
-    if (len2 < 1e-9) return dist2(px, py, ax, ay);
-    let t = ((px - ax) * abx + (py - ay) * aby) / len2;
-    t = Math.max(0, Math.min(1, t));
-    return dist2(px, py, ax + t * abx, ay + t * aby);
-  }
-
   function bboxOfPoints(pts, pad) {
     let minX = Infinity;
     let minY = Infinity;
@@ -4659,62 +5513,62 @@ import {
     };
   }
 
-  function bboxHitsCircle(bb, cx, cy, r) {
-    const qx = Math.max(bb.minX, Math.min(cx, bb.maxX));
-    const qy = Math.max(bb.minY, Math.min(cy, bb.maxY));
-    return dist2(cx, cy, qx, qy) <= r * r;
-  }
-
-  function strokeBBox(stroke, pad) {
-    if (stroke._bbox && stroke._bboxPad === pad) return stroke._bbox;
-    const pts = stroke.points || [];
-    let minX = Infinity;
-    let minY = Infinity;
-    let maxX = -Infinity;
-    let maxY = -Infinity;
-    for (let i = 0; i < pts.length; i++) {
-      const p = pts[i];
-      const x = Array.isArray(p) ? p[0] : p.x;
-      const y = Array.isArray(p) ? p[1] : p.y;
-      if (x < minX) minX = x;
-      if (y < minY) minY = y;
-      if (x > maxX) maxX = x;
-      if (y > maxY) maxY = y;
-    }
-    const bb = Number.isFinite(minX)
-      ? { minX: minX - pad, minY: minY - pad, maxX: maxX + pad, maxY: maxY + pad }
-      : { minX: 0, minY: 0, maxX: 0, maxY: 0 };
-    stroke._bbox = bb;
-    stroke._bboxPad = pad;
-    return bb;
-  }
-
-  function strokeHitsPoint(stroke, x, y, radius) {
-    const pts = stroke.points || [];
-    if (!pts.length) return false;
-    if (!bboxHitsCircle(strokeBBox(stroke, radius), x, y, radius)) return false;
-    const r2 = radius * radius;
-    for (let i = 0; i < pts.length; i++) {
-      const a = xyOf(pts[i]);
-      if (dist2(x, y, a.x, a.y) <= r2) return true;
-      if (i > 0) {
-        const b = xyOf(pts[i - 1]);
-        if (distPointSeg2(x, y, b.x, b.y, a.x, a.y) <= r2) return true;
-      }
-    }
-    return false;
-  }
-
-  function pointAsList(p) {
-    if (Array.isArray(p)) return [p[0], p[1], p[2] ?? 0, p[3] ?? 0.5];
-    return [p.x, p.y, p.t ?? 0, p.pressure ?? 0.5];
-  }
-
   function emptyPage(pageId) {
-    return { page_id: pageId, z_order: [], strokes: {}, images: {}, texts: {} };
+    return Kinds.ensureCollections({ page_id: pageId, z_order: [] });
   }
 
-  /** The local mirror of the Document's ops (schema v1: one z_order per page). */
+  /**
+   * Kind services: what a kind module (kinds/<kind>.js) may ask of the board
+   * when it draws, loads or mirrors an op. Tool UI (the text editor, the image
+   * picker, the pen) stays in this file and is reached only through these.
+   */
+  const kindServices = {
+    pushZ,
+    insertZAbove,
+    dropZ,
+    setZOrder,
+    removeObject,
+    touchZ,
+    pageObjectOf,
+    ensureImageAsset: (assetId) => ensureImageAsset(assetId),
+    /** A math render's loaded <img>, or null (textwrap.drawLineRuns, kinds/equation.js). */
+    mathImage: (assetId) => mathImage(assetId),
+    /** An object left the page: drop it from the selection and the editor. */
+    objectErased(kindName, id) {
+      if (selectedImageId === id) setSelectedImage(null);
+      if (selectedTextId === id) setSelectedText(null);
+      removeSelectionKey(Sel.refKey(kindName, id));
+      if (editingTextId === id) {
+        editingTextId = null;
+        editingCell = null;
+        if (textEditor) textEditor.hidden = true;
+      }
+    },
+    /** A text's style changed: keep the editor and the text dock in step. */
+    textStyleChanged(textId, text) {
+      if (editingTextId === textId || selectedTextId === textId) {
+        if (document.activeElement !== textSizeInput) {
+          loadTextStyleFromObject(text);
+        }
+        applyTextStyleToEditor();
+      }
+    },
+    get editingTextId() {
+      return editingTextId;
+    },
+    /** The cell of table `editingTextId` in the editor, {rowId, colId}, or null (kinds/table.js). */
+    get editingCell() {
+      return editingKind === "table" ? editingCell : null;
+    },
+    get textFontsReady() {
+      return textFontsReady;
+    },
+  };
+
+  /**
+   * The local mirror of the Document's ops (schema v1: one z_order per page).
+   * Page ops are handled here; every other op by its kind (Kinds.OP_HANDLERS).
+   */
   function applyLocalOp(op, { paint = true } = {}) {
     if (!documentState) {
       documentState = { active_page_id: "p0", pages: { p0: emptyPage("p0") } };
@@ -4724,194 +5578,79 @@ import {
       documentState.pages[pageId] = emptyPage(pageId);
     }
     const page = ensureZOrder(documentState.pages[pageId]);
-    if (op.op === "begin_stroke") {
-      pushZ(page, op.stroke_id, "stroke", {
-        stroke_id: op.stroke_id,
-        points: [],
-        style: op.style || { color: "#111111", width: 2, kind: "pen" },
-        author: op.author || "",
-        layer: op.layer || "default",
-        open: true,
-      });
-    } else if (op.op === "append_points") {
-      const stroke = page.strokes[op.stroke_id];
-      if (stroke && !stroke.locked) {
-        stroke.points.push(...op.points);
-        stroke._bbox = null;
-      }
-    } else if (op.op === "end_stroke") {
-      const stroke = page.strokes[op.stroke_id];
-      if (stroke) stroke.open = false;
-    } else if (op.op === "erase_stroke") {
-      delete page.strokes[op.stroke_id];
-      dropZ(page, op.stroke_id);
-      removeSelectionKey(Sel.refKey("stroke", op.stroke_id));
+    const handler = Kinds.OP_HANDLERS[op.op];
+    // A connector end bound to an object this op erases is freed where it was
+    // drawn, as the host does (kinds/connector.js). Only an op that erases
+    // something bound pins anything (live ink and edits erase nothing).
+    const pins = PEN_OPS.has(op.op) ? null : Kinds.pinErased(page, op);
+    if (handler) {
+      handler(page, op, kindServices);
     } else if (op.op === "clear_page") {
-      page.strokes = {};
-      page.images = {};
-      page.texts = {};
-      page.z_order = [];
-      touchZ();
-      setSelectedImage(null);
-      setSelectedText(null);
-      clearSelection();
-      if (editingTextId) {
-        editingTextId = null;
-        if (textEditor) textEditor.hidden = true;
+      // Locked objects, and what locked frames hold, stay (as the host). Only
+      // what went leaves the selection; the editor closes only if its text went.
+      const kept = Kinds.keptByClear(page);
+      const erased = [];
+      for (const id of page.z_order) {
+        const kind = Kinds.kindOf(page, id);
+        if (kind && !kept.has(id)) erased.push([kind.name, id]);
       }
+      Kinds.clearPage(page, kindServices);
+      touchZ();
+      for (const [kindName, id] of erased) kindServices.objectErased(kindName, id);
     } else if (op.op === "set_background") {
       applyPageBackground(op.color);
-    } else if (op.op === "add_image") {
-      pushZ(page, op.image_id, "image", {
-        image_id: op.image_id,
-        asset_id: op.asset_id,
-        x: op.x,
-        y: op.y,
-        width: op.width,
-        height: op.height,
-        author: op.author || "",
-        layer: op.layer || "images",
-        locked: false,
-      });
-      ensureImageAsset(op.asset_id);
-    } else if (op.op === "erase_image") {
-      if (page.images) delete page.images[op.image_id];
-      dropZ(page, op.image_id);
-      if (selectedImageId === op.image_id) setSelectedImage(null);
-      removeSelectionKey(Sel.refKey("image", op.image_id));
-    } else if (op.op === "transform_image") {
-      if (!page.images) page.images = {};
-      const image = page.images[op.image_id];
-      if (image && !image.locked) {
-        image.x = op.x;
-        image.y = op.y;
-        image.width = op.width;
-        image.height = op.height;
-      }
-    } else if (op.op === "set_image_lock") {
-      if (!page.images) page.images = {};
-      const image = page.images[op.image_id];
-      if (image) image.locked = !!op.locked;
-    } else if (op.op === "add_text") {
-      if (!pageObjectOf(page, op.text_id)) {
-        // Plain content splits into one paragraph per line, as Document does.
-        const blocks =
-          Array.isArray(op.blocks) && op.blocks.length
-            ? op.blocks
-            : ensureTextBlocks({ content: op.content || "" });
-        pushZ(page, op.text_id, "text", {
-          text_id: op.text_id,
-          content: op.content || flattenBlocksPlain(blocks),
-          x: op.x,
-          y: op.y,
-          width: op.width,
-          height: op.height,
-          font_size: op.font_size || DEFAULT_TEXT_FONT,
-          color: op.color || "#111111",
-          bold: !!op.bold,
-          italic: !!op.italic,
-          author: op.author || "",
-          layer: op.layer || "text",
-          locked: false,
-          blocks,
-        });
-      }
-    } else if (op.op === "set_text_content") {
-      const text = page.texts && page.texts[op.text_id];
-      if (text && !text.locked) {
-        text.content = op.content || "";
-        if (Array.isArray(op.blocks) && op.blocks.length) text.blocks = op.blocks;
-        else text.blocks = ensureTextBlocks({ content: text.content });
-      }
-    } else if (op.op === "set_text_style") {
-      const text = page.texts && page.texts[op.text_id];
-      if (text && !text.locked) {
-        if (op.font_size != null) text.font_size = op.font_size;
-        if (op.color != null) text.color = op.color;
-        if (op.bold != null) text.bold = !!op.bold;
-        if (op.italic != null) text.italic = !!op.italic;
-        if (editingTextId === op.text_id || selectedTextId === op.text_id) {
-          if (document.activeElement !== textSizeInput) {
-            loadTextStyleFromObject(text);
-          }
-          applyTextStyleToEditor();
-        }
-      }
-    } else if (op.op === "transform_text") {
-      const text = page.texts && page.texts[op.text_id];
-      if (text && !text.locked) {
-        text.x = op.x;
-        text.y = op.y;
-        text.width = op.width;
-        text.height = op.height;
-        if (op.font_size) text.font_size = op.font_size;
-      }
-    } else if (op.op === "erase_text") {
-      if (page.texts) delete page.texts[op.text_id];
-      dropZ(page, op.text_id);
-      if (selectedTextId === op.text_id) setSelectedText(null);
-      removeSelectionKey(Sel.refKey("text", op.text_id));
-      if (editingTextId === op.text_id) {
-        editingTextId = null;
-        if (textEditor) textEditor.hidden = true;
-      }
-    } else if (op.op === "set_text_lock") {
-      const text = page.texts && page.texts[op.text_id];
-      if (text) text.locked = !!op.locked;
-    } else if (op.op === "add_stroke") {
-      const stroke = {
-        stroke_id: op.stroke_id,
-        points: op.points.slice(),
-        style: op.style || { color: "#111111", width: 2, kind: "pen" },
-        author: op.author || "",
-        layer: op.layer || "default",
-        open: false,
-      };
-      // "above": directly above that object instead of on top (a partial-erase
-      // split piece stays under what was over the original stroke).
-      if (op.above) insertZAbove(page, op.stroke_id, "stroke", stroke, op.above);
-      else pushZ(page, op.stroke_id, "stroke", stroke);
-    } else if (op.op === "replace_stroke_points") {
-      const target = page.strokes[op.stroke_id];
-      if (target && target.locked) {
-        // Locked strokes refuse edits (the host refuses the op too).
-      } else if (!op.points || op.points.length === 0) {
-        delete page.strokes[op.stroke_id];
-        dropZ(page, op.stroke_id);
-      } else if (target) {
-        target.points = op.points.slice();
-        target.open = false;
-        target._bbox = null;
-      }
-    } else if (op.op === "move_strokes") {
-      // The host moves all or none (refused if any is unknown or locked); keeps z.
-      const ids = op.stroke_ids || [];
-      const movable = ids.every((sid) => page.strokes[sid] && !page.strokes[sid].locked);
-      for (const sid of movable ? ids : []) {
-        const stroke = page.strokes[sid];
-        stroke.points = (stroke.points || []).map((p) => {
-          const pt = pointAsList(p);
-          return [pt[0] + op.dx, pt[1] + op.dy, pt[2], pt[3]];
-        });
-        stroke._bbox = null;
-      }
-    } else if (op.op === "set_stroke_style") {
-      // All or none, as the host does; keeps z.
-      const ids = op.stroke_ids || [];
-      const editable = ids.every((sid) => page.strokes[sid] && !page.strokes[sid].locked);
-      for (const sid of editable ? ids : []) {
-        const stroke = page.strokes[sid];
-        if (!stroke.style) stroke.style = { color: "#111111", width: 2, kind: "pen" };
-        if (op.color != null) stroke.style.color = op.color;
-        if (op.width != null) stroke.style.width = op.width;
-      }
     }
+    if (pins) Kinds.releaseBindings(page, pins);
     if (paint) scheduleRedraw();
     bumpDoc(op.op, op.stroke_id);
   }
 
+  // A refusal from the host reloads the board (resync.js): the sender never
+  // gets its own ops back, so a refused op would leave this copy ahead.
+  const resync = createResync({
+    reload: reloadFromHost,
+    applyLocal: (op) => applyLocalOp(op, { paint: false }),
+    send(ops) {
+      for (const op of ops) emitOps([op]);
+      scheduleRedraw();
+    },
+    status: setStatus,
+  });
+
+  /** Drop the connection and start again from a snapshot of the host's Document. */
+  function reloadFromHost() {
+    const old = ws;
+    ws = null;
+    if (old) {
+      old.onopen = null;
+      old.onclose = null;
+      old.onerror = null;
+      old.onmessage = null;
+      try {
+        old.close();
+      } catch (_) {
+        // already closed
+      }
+    }
+    if (pair && pair.ws) {
+      connectWs();
+      return;
+    }
+    fetch("/api/snapshot", { headers: authHeaders() })
+      .then((res) => (res.ok ? res.json() : null))
+      .then((msg) => {
+        if (!msg) throw new Error("no snapshot");
+        applySnapshotMessage(msg);
+        resync.snapshot();
+        setStatus("reloaded from the host");
+      })
+      .catch(() => resync.failed());
+  }
+
   function emitOps(ops) {
     if (!ops.length) return;
+    if (resync.hold(ops)) return;
+    resync.sent(ops.length);
     const t0 = performance.now();
     if (ws && ws.readyState === WebSocket.OPEN) {
       if (ops.length === 1) {
@@ -4925,7 +5664,18 @@ import {
           method: "POST",
           headers: authHeaders({ "Content-Type": "application/json" }),
           body: JSON.stringify(op),
-        }).catch(() => {});
+        })
+          .then(async (res) => {
+            if (res.ok) return;
+            let body = null;
+            try {
+              body = await res.json();
+            } catch (_) {
+              body = null;
+            }
+            resync.refused(body || { message: `HTTP ${res.status}` });
+          })
+          .catch(() => {});
       }
     }
     Perf.counters.emits += 1;
@@ -5021,21 +5771,23 @@ import {
     return out;
   }
 
-  /** The live page with some objects swapped for their state at a gesture's start. */
-  function pageWith({ strokes = null, images = null, texts = null } = {}) {
+  /**
+   * The live page with some objects swapped for their state at a gesture's
+   * start: `before` maps a kind's collection ("images") to {id: fields}.
+   */
+  function pageWith(before = {}) {
     const page = currentPage() || {};
-    const merge = (live, before) => {
-      if (!before) return live || {};
+    const merge = (live, changed) => {
+      if (!changed) return live || {};
       const out = { ...(live || {}) };
-      for (const [id, value] of Object.entries(before)) out[id] = { ...(out[id] || {}), ...value };
+      for (const [id, value] of Object.entries(changed)) out[id] = { ...(out[id] || {}), ...value };
       return out;
     };
-    return {
-      ...page,
-      strokes: merge(page.strokes, strokes),
-      images: merge(page.images, images),
-      texts: merge(page.texts, texts),
-    };
+    const out = { ...page };
+    for (const kind of Kinds.KINDS) {
+      out[kind.collection] = merge(page[kind.collection], before[kind.collection]);
+    }
+    return out;
   }
 
   function currentPage() {
@@ -5121,6 +5873,7 @@ import {
       setStatus(`room ${pair.room} · live`);
     };
     ws.onclose = (ev) => {
+      resync.failed();
       if (ev.code === 4401) setStatus(`room ${pair.room} · not paired: scan the QR again`);
       else if (ev.code === 4403) setStatus(`room ${pair.room} · pairing is off`);
       else setStatus(`room ${pair.room} · disconnected`);
@@ -5129,7 +5882,15 @@ import {
     ws.onmessage = (ev) => {
       const msg = JSON.parse(ev.data);
       if (msg.type === "snapshot") {
+        const wasReloading = resync.reloading;
         applySnapshotMessage(msg);
+        resync.snapshot();
+        if (wasReloading) setStatus(`room ${pair.room} · live · reloaded from the host (undo history cleared)`);
+        return;
+      }
+      // The host refused an op or batch of ours: say why and reload (resync.js).
+      if (msg.type === "error") {
+        resync.refused(msg);
         return;
       }
       if (msg.type === "claims") {
@@ -5188,29 +5949,23 @@ import {
       ? querySpatialIds(page, x, y, eraserRadiusWorld)
       : null;
     const order = zOrderOf(page);
+    const hidden = hiddenOn(page);
     for (let i = order.length - 1; i >= 0; i--) {
       const id = order[i];
-      const text = page.texts && page.texts[id];
-      if (text) {
-        if (!pointInImage(text, x, y)) continue;
-        queueSyncOp({ op: "erase_text", text_id: id, page_id: "p0" });
-        return true;
+      const kind = Kinds.kindOf(page, id);
+      if (!kind || hidden.has(id)) continue;
+      // A locked object, or a child of a locked frame, refuses an erase (spec
+      // item 10): the eraser passes over it.
+      if (!Kinds.erasable(page, id)) continue;
+      if (kind.ink) {
+        // Ink: only what the spatial index puts near the eraser, each once a drag.
+        if (candidates && !candidates.has(id)) continue;
+        if (erasedStrokeIds.has(id)) continue;
       }
-      const image = page.images && page.images[id];
-      if (image) {
-        if (!pointInImage(image, x, y)) continue;
-        queueSyncOp({ op: "erase_image", image_id: id, page_id: "p0" });
-        return true;
-      }
-      if (candidates && !candidates.has(id)) continue;
-      if (erasedStrokeIds.has(id)) continue;
-      const stroke = page.strokes[id];
-      if (!stroke) continue;
-      if (strokeHitsPoint(stroke, x, y, eraserRadiusWorld)) {
-        erasedStrokeIds.add(id);
-        queueSyncOp({ op: "erase_stroke", stroke_id: id, page_id: "p0" });
-        return true;
-      }
+      if (!kind.hit(page[kind.collection][id], x, y, eraserRadiusWorld)) continue;
+      if (kind.ink) erasedStrokeIds.add(id);
+      queueSyncOp(kind.eraseOp(id, "p0"));
+      return true;
     }
     return false;
   }
@@ -5231,6 +5986,15 @@ import {
     return true;
   }
 
+  let hiddenCache = { page: null, version: -1, ids: new Set() };
+
+  function hiddenStrokes(page) {
+    if (hiddenCache.page !== page || hiddenCache.version !== zVersion) {
+      hiddenCache = { page, version: zVersion, ids: hiddenOn(page) };
+    }
+    return hiddenCache.ids;
+  }
+
   function adoptNearby(cx, cy) {
     if (!partialSession) return false;
     const page = documentState && documentState.pages.p0;
@@ -5244,7 +6008,8 @@ import {
       if (candidates && !candidates.has(sid)) continue;
       if (partialSession.originals.has(sid)) continue;
       const stroke = page.strokes[sid];
-      if (!stroke) continue;
+      // A locked stroke, or one a locked frame holds (a partial erase may remove it), is left alone.
+      if (!stroke || stroke.locked || hiddenStrokes(page).has(sid) || Kinds.heldByLocked(page, sid)) continue;
       if (!bboxHitsCircle(strokeBBox(stroke, margin), cx, cy, margin)) continue;
       if (adoptStrokeIntoSession(sid, stroke)) added = true;
     }
@@ -5368,6 +6133,7 @@ import {
       // original, so the pieces stay in place under images and text that were
       // above the stroke (an add_stroke without "above" lands on top).
       let below = sid;
+      const pieces = [];
       for (let r = 1; r < runs.length; r++) {
         const newId = `s-${Date.now().toString(36)}-${Math.random().toString(36).slice(2, 6)}`;
         outOps.push({
@@ -5376,12 +6142,23 @@ import {
           page_id: "p0",
           author: orig.author || author,
           layer: orig.layer || "default",
-          style: orig.style,
+          // Every style field (colour, width, dash, heads, closed, fill: item 9).
+          style: { ...orig.style },
           points: runs[r],
           above: below,
         });
         below = newId;
+        pieces.push(newId);
       }
+      // The pieces stay in the stroke's group and frame (spec item 10).
+      const livePage = getPage();
+      const live = livePage && livePage.strokes ? livePage.strokes[sid] : null;
+      if (pieces.length && live && live.group_id != null) {
+        outOps.push({ op: "group", group_id: live.group_id, ids: pieces, page_id: "p0" });
+      }
+      const holder = pieces.length && livePage ? Kinds.containerOf(livePage, sid) : null;
+      // A locked frame refuses set_frame: the pieces then stay outside it.
+      if (holder && !Kinds.objectOf(livePage, holder).locked) outOps.push({ op: "set_frame", frame_id: holder, add: pieces, remove: [], page_id: "p0" });
     }
 
     const before = {};
@@ -5518,6 +6295,54 @@ import {
       return;
     }
 
+    // Connector tool: drag from an object (or empty paper) to another (or empty paper).
+    if (tool === "connector") {
+      try {
+        canvas.setPointerCapture(ev.pointerId);
+      } catch (_) {}
+      connectorTool.begin(raw, ev.pointerId);
+      ev.preventDefault();
+      return;
+    }
+
+    // Table tool: drag to set the new table's width (a click makes a default one).
+    if (tool === "table") {
+      try {
+        canvas.setPointerCapture(ev.pointerId);
+      } catch (_) {}
+      tableTool.begin(p, ev.pointerId);
+      ev.preventDefault();
+      return;
+    }
+
+    // Equation tool: a click opens the equation editor there (on an equation: edits it).
+    if (tool === "equation") {
+      const hit = pickTopObjectAt(p.x, p.y);
+      const ref = hit ? Sel.parseRef(hit) : null;
+      if (ref && ref.kind === "equation") editEquation(ref.id);
+      else placeEquationAt(p.x, p.y);
+      ev.preventDefault();
+      return;
+    }
+
+    // Shape tool: drag to size a new shape (a click makes a default one).
+    if (tool === "shape") {
+      try {
+        canvas.setPointerCapture(ev.pointerId);
+      } catch (_) {}
+      shapeCreateDrag = {
+        startX: p.x,
+        startY: p.y,
+        curX: p.x,
+        curY: p.y,
+        pointerId: ev.pointerId,
+      };
+      scheduleOverlay();
+      setStatus("drag to size shape");
+      ev.preventDefault();
+      return;
+    }
+
     try {
       canvas.setPointerCapture(ev.pointerId);
     } catch (_) {}
@@ -5538,6 +6363,63 @@ import {
 
     if (tool === "select") {
       const additive = ev.shiftKey;
+      // A double tap on a shape edits its text (the press before it is only remembered).
+      const now = performance.now();
+      const prev = lastSelectPress;
+      lastSelectPress = { t: now, x: p.x, y: p.y };
+      if (
+        prev &&
+        now - prev.t < DOUBLE_TAP_MS &&
+        Math.hypot(p.x - prev.x, p.y - prev.y) < 10 / view.scale
+      ) {
+        const top = pickTopObjectAt(p.x, p.y);
+        const topRef = top ? Sel.parseRef(top) : null;
+        if (topRef && topRef.kind === "equation") {
+          lastSelectPress = null;
+          if (selectDrag) selectDrag = null;
+          setSelection([top]);
+          editEquation(topRef.id);
+          ev.preventDefault();
+          return;
+        }
+        if (topRef && topRef.kind === "table") {
+          // A double tap on a table edits the cell under it.
+          const cell = tableCellAt(getObject("table", topRef.id), p.x, p.y);
+          if (cell) {
+            lastSelectPress = null;
+            if (selectDrag) selectDrag = null;
+            setSelection([top]);
+            pendingTextEdit = { textId: topRef.id, selectAll: true, kind: "table", cell };
+            ev.preventDefault();
+            return;
+          }
+        }
+        const hit = pickShapeToEditAt(p.x, p.y);
+        const ref = hit ? Sel.parseRef(hit) : null;
+        if (ref) {
+          lastSelectPress = null;
+          if (selectDrag) selectDrag = null;
+          setSelection([hit]);
+          pendingTextEdit = { textId: ref.id, selectAll: true, kind: ref.kind };
+          ev.preventDefault();
+          return;
+        }
+      }
+      // A selected table: drag a column border to resize the column (a press in a
+      // cell is remembered: released without a drag, it edits the cell).
+      if (!additive && ev.button === 0 && tableTool.down(p, ev.pointerId)) {
+        ev.preventDefault();
+        return;
+      }
+      // The end handles of a selected connector: drag one to bind it or free it.
+      const soleConnector = soleSelectedConnectorId();
+      if (soleConnector && connectorTool.beginEnd(raw, ev.pointerId, soleConnector)) {
+        try {
+          canvas.setPointerCapture(ev.pointerId);
+        } catch (_) {}
+        ev.preventDefault();
+        return;
+      }
       if (tryBeginSelectionTransform(p)) {
         ev.preventDefault();
         return;
@@ -5784,6 +6666,19 @@ import {
     const raw = pointerWorldRaw(ev);
     const p = constrainInkPoint(raw);
 
+    if (connectorTool && connectorTool.move(raw, ev.pointerId, tool === "connector")) {
+      ev.preventDefault();
+      return;
+    }
+
+    if (tableTool) {
+      if (tableTool.move(p, ev.pointerId)) {
+        ev.preventDefault();
+        return;
+      }
+      if (ev.buttons === 0) tableTool.hover(p);
+    }
+
     if (ruleGesture && ruleGesture.pointerId === ev.pointerId) {
       applyRuleGesture(raw);
       scheduleOverlay();
@@ -5831,6 +6726,14 @@ import {
     if (textCreateDrag && textCreateDrag.pointerId === ev.pointerId) {
       textCreateDrag.curX = p.x;
       textCreateDrag.curY = p.y;
+      scheduleOverlay();
+      ev.preventDefault();
+      return;
+    }
+
+    if (shapeCreateDrag && shapeCreateDrag.pointerId === ev.pointerId) {
+      shapeCreateDrag.curX = p.x;
+      shapeCreateDrag.curY = p.y;
       scheduleOverlay();
       ev.preventDefault();
       return;
@@ -5957,6 +6860,24 @@ import {
     pointers.delete(ev.pointerId);
     if (pointers.size < 2) pinch = null;
 
+    if (connectorTool && connectorTool.up(ev.pointerId)) {
+      try {
+        canvas.releasePointerCapture(ev.pointerId);
+      } catch (_) {}
+      ev.preventDefault();
+      return;
+    }
+
+    if (tableTool && tableTool.up(ev.pointerId)) {
+      try {
+        canvas.releasePointerCapture(ev.pointerId);
+      } catch (_) {}
+      ev.preventDefault();
+      return;
+    }
+    // A press in a cell of the selected table, released without a drag: edit that cell.
+    const tableTap = tableTool && !pendingTextEdit ? tableTool.tapped(ev.pointerId) : null;
+
     if (textCreateDrag && textCreateDrag.pointerId === ev.pointerId) {
       try {
         canvas.releasePointerCapture(ev.pointerId);
@@ -5969,6 +6890,15 @@ import {
           pendingTextEdit = null;
         });
       }
+      ev.preventDefault();
+      return;
+    }
+
+    if (shapeCreateDrag && shapeCreateDrag.pointerId === ev.pointerId) {
+      try {
+        canvas.releasePointerCapture(ev.pointerId);
+      } catch (_) {}
+      finishShapeCreateDrag();
       ev.preventDefault();
       return;
     }
@@ -5986,9 +6916,15 @@ import {
       try {
         canvas.releasePointerCapture(ev.pointerId);
       } catch (_) {}
+      const stayed = selectionMoveGesture.dx === 0 && selectionMoveGesture.dy === 0;
       commitSelectionMove(selectionMoveGesture);
       selectionMoveGesture = null;
       scheduleOverlay();
+      if (tableTap && stayed) {
+        requestAnimationFrame(() => {
+          openTextEditor(tableTap.tableId, true, "table", tableTap);
+        });
+      }
       ev.preventDefault();
       return;
     }
@@ -6011,7 +6947,7 @@ import {
         canvas.releasePointerCapture(ev.pointerId);
       } catch (_) {}
       requestAnimationFrame(() => {
-        openTextEditor(pending.textId, pending.selectAll);
+        openTextEditor(pending.textId, pending.selectAll, pending.kind || "text", pending.cell || null);
       });
       ev.preventDefault();
       return;
@@ -6139,6 +7075,23 @@ import {
         ev.preventDefault();
         return;
       }
+      if (shapeCreateDrag) {
+        shapeCreateDrag = null;
+        scheduleOverlay();
+        setStatus("shape cancelled");
+        ev.preventDefault();
+        return;
+      }
+      if (connectorTool && connectorTool.cancel()) {
+        setStatus("connector cancelled");
+        ev.preventDefault();
+        return;
+      }
+      if (tableTool && tableTool.cancel()) {
+        setStatus("table cancelled");
+        ev.preventDefault();
+        return;
+      }
       if (selectDrag) {
         selectDrag = null;
         scheduleOverlay();
@@ -6152,9 +7105,7 @@ import {
       }
       if (selectionResizeGesture) {
         const g = selectionResizeGesture;
-        const { kind, id } = Sel.parseRef(g.key);
-        if (kind === "image") applyImageBoxLocal(id, g.orig);
-        else if (kind === "text") applyTextBoxLocal(id, g.orig);
+        applySelectionBoxLocal(g.key, g.orig);
         selectionResizeGesture = null;
         scheduleRedraw();
       }
@@ -6183,6 +7134,11 @@ import {
       }
       if (selectedTextId) {
         const textId = selectedTextId;
+        if (getText(textId) && getText(textId).locked) {
+          setStatus("text locked");
+          ev.preventDefault();
+          return;
+        }
         sendOp({ op: "erase_text", text_id: textId, page_id: "p0" });
         setSelectedText(null);
         ev.preventDefault();
@@ -6190,10 +7146,27 @@ import {
       }
       if (selectedImageId) {
         const imageId = selectedImageId;
+        if (getImage(imageId) && getImage(imageId).locked) {
+          setStatus("image locked");
+          ev.preventDefault();
+          return;
+        }
         sendOp({ op: "erase_image", image_id: imageId, page_id: "p0" });
         setSelectedImage(null);
         ev.preventDefault();
       }
+    }
+    if ((ev.ctrlKey || ev.metaKey) && !ev.altKey && ev.code === "KeyG") {
+      if (ev.shiftKey) ungroupSelection();
+      else groupSelection();
+      ev.preventDefault();
+      return;
+    }
+    if ((ev.ctrlKey || ev.metaKey) && !ev.altKey && (ev.code === "BracketRight" || ev.code === "BracketLeft")) {
+      const up = ev.code === "BracketRight";
+      reorderSelection(ev.shiftKey ? (up ? "front" : "back") : up ? "forward" : "backward");
+      ev.preventDefault();
+      return;
     }
     if (key === "e") {
       setTool(tool === "erase-stroke" ? "erase-partial" : "erase-stroke");
@@ -6218,6 +7191,18 @@ import {
     }
     if (key === "t") {
       setTool("text");
+      ev.preventDefault();
+    }
+    if (key === "s") {
+      setTool("shape");
+      ev.preventDefault();
+    }
+    if (key === "c") {
+      setTool("connector");
+      ev.preventDefault();
+    }
+    if (key === "m") {
+      setTool("equation");
       ev.preventDefault();
     }
     if (key === "p") {
@@ -6352,6 +7337,7 @@ import {
   if (btnRecord) btnRecord.onclick = () => toggleRecording();
 
   if (textEditor) {
+    textEditor.addEventListener("input", growLabelEditor);
     textEditor.addEventListener("pointerdown", (ev) => {
       ev.stopPropagation();
     });
@@ -6380,6 +7366,18 @@ import {
       if (ev.key === "Escape") {
         commitTextEditor();
         ev.preventDefault();
+      }
+      if (editingKind === "table" && !ev.isComposing) {
+        // In a cell: Tab / Shift+Tab to the next / previous cell, Enter to the one
+        // below (Shift+Enter is a new line in the cell).
+        const dir =
+          ev.key === "Tab" ? (ev.shiftKey ? "prev" : "next") : ev.key === "Enter" && !ev.shiftKey ? "down" : null;
+        if (dir) {
+          ev.preventDefault();
+          ev.stopPropagation();
+          moveTableEdit(dir);
+          return;
+        }
       }
       if (ev.key === "Tab") {
         ev.preventDefault();
@@ -6489,6 +7487,10 @@ import {
   if (btnPickTap) btnPickTap.onclick = () => setPickMode("tap");
   if (btnPickRect) btnPickRect.onclick = () => setPickMode("rect");
   if (btnPickLasso) btnPickLasso.onclick = () => setPickMode("lasso");
+  for (const [btnId, action] of Object.entries(ARRANGE_BUTTONS)) {
+    const btn = document.getElementById(btnId);
+    if (btn) btn.onclick = () => action();
+  }
   if (btnText) {
     btnText.onclick = () => setTool("text");
     btnText.ondblclick = (ev) => {
@@ -6497,6 +7499,10 @@ import {
       toggleTextDock();
     };
   }
+  if (btnShape) btnShape.onclick = () => setTool("shape");
+  if (btnConnector) btnConnector.onclick = () => setTool("connector");
+  if (btnTable) btnTable.onclick = () => setTool("table");
+  if (btnEquation) btnEquation.onclick = () => setTool("equation");
   if (textSizeInput) {
     textSizeInput.oninput = () => {
       const next = Math.max(12, Math.min(96, Number(textSizeInput.value) || DEFAULT_TEXT_FONT));
@@ -6613,6 +7619,24 @@ import {
   for (const btn of document.querySelectorAll(".tip-shape")) {
     btn.onclick = () => setInkTip(btn.getAttribute("data-tip") || "round");
   }
+  for (const btn of document.querySelectorAll(".dash-btn")) {
+    btn.onclick = () => setLineStyle({ dash: btn.getAttribute("data-dash") || "solid" });
+  }
+  for (const btn of document.querySelectorAll(".head-btn")) {
+    btn.onclick = () => {
+      const head = btn.getAttribute("data-head") || "none";
+      setLineStyle(btn.getAttribute("data-end") === "start" ? { head_start: head } : { head_end: head });
+    };
+  }
+  const btnClosed = document.getElementById("btn-closed");
+  if (btnClosed) btnClosed.onclick = () => setLineStyle({ closed: !inkClosed });
+  for (const btn of document.querySelectorAll(".fill-swatch")) {
+    btn.onclick = () => {
+      const fill = btn.getAttribute("data-fill") || "none";
+      // Picking a fill closes the shape too, or it would not show.
+      setLineStyle(fill !== "none" && !inkClosed ? { fill, closed: true } : { fill });
+    };
+  }
   for (const btn of document.querySelectorAll("#color-swatches .swatch")) {
     btn.onclick = () => setInkColor(btn.getAttribute("data-color") || "#000000");
   }
@@ -6637,7 +7661,18 @@ import {
   canvas.addEventListener("pointermove", onMove);
   canvas.addEventListener("pointerup", onUp);
   canvas.addEventListener("pointercancel", onUp);
-  canvas.addEventListener("contextmenu", (ev) => ev.preventDefault());
+  canvas.addEventListener("contextmenu", (ev) => {
+    ev.preventDefault();
+    // A right click on a table: the row / column menu for the cell under it.
+    if (!tableTool || tool !== "select" || isPanning) return;
+    const p = pointerWorldRaw(ev);
+    const top = pickTopObjectAt(p.x, p.y);
+    const ref = top ? Sel.parseRef(top) : null;
+    if (!ref || ref.kind !== "table") return;
+    if (editingTextId) commitTextEditor();
+    setSelection([top]);
+    tableTool.openMenu(ref.id, p, ev.clientX, ev.clientY);
+  });
 
   resize();
   updateZoomLabel();
@@ -6649,6 +7684,7 @@ import {
   syncInkKindButtons();
   syncTipButtons();
   syncColorButtons();
+  syncLineStyleButtons();
   syncBgButtons();
   syncSizeControls();
   syncTextStyleControls();

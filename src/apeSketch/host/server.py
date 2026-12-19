@@ -17,14 +17,16 @@ attached actor's "working here" regions, display only).
 from __future__ import annotations
 
 import json
+import logging
 import os
 import threading
+from collections.abc import Callable
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from pathlib import Path
-from typing import Any
+from typing import Any, cast
 from urllib.parse import parse_qs, urlparse
 
-from apeSketch import export
+from apeSketch import export, mathrender
 from apeSketch.assets import is_asset_id
 from apeSketch.claims import ClaimError
 from apeSketch.document import Document
@@ -44,9 +46,17 @@ from apeSketch.host.perf_store import append_sample, summarize
 from apeSketch.host.qr_svg import board_qr_svg
 from apeSketch.host.session_store import SessionStore
 from apeSketch.host.ws import WsControl
-from apeSketch.session import WAIT_MAX_S, SketchSession, error_response
-from apeSketch.substrate import canonical_json, export_filename, title_from_open_request
+from apeSketch.limits import safe_dumps
+from apeSketch.session import WAIT_MAX_S, SketchSession, error_response, internal_response
+from apeSketch.substrate import (
+    canonical_json,
+    export_filename,
+    loads_strict,
+    title_from_open_request,
+)
 from apeSketch.textlayout import measure_request
+
+log = logging.getLogger("apeSketch")
 
 STATIC_DIR = Path(__file__).resolve().parent / "static"
 # Workbench may assign these before calling main(); otherwise resolve_instance.
@@ -56,7 +66,22 @@ AUTOSAVE_DELAY_S = 0.8
 PAIR_ROUTES = ("/api/pair/start", "/api/pair/stop")
 LOOPBACK_ONLY = ("/api/pair", "/api/pair/qr.svg", *PAIR_ROUTES)
 """Routes that answer loopback peers only: they hand out or open the room."""
+ASSET_CSP = "default-src 'none'; style-src 'unsafe-inline'; img-src data:; sandbox"
+"""``GET /api/asset/<id>``: an asset opened as a page runs no script and loads
+nothing from anywhere (``img-src data:`` lets an SVG's embedded rasters show)."""
 REFUSED_BODY_LIMIT = 8 * 1024 * 1024
+
+
+def board_csp(ws_ports: tuple[int, ...]) -> str:
+    """The board page's Content-Security-Policy: its own scripts only (no inline
+    script, no eval), its WebSocket ports, pictures from itself, data: and blob:.
+    Inline styles stay allowed (the page and the text editor use them)."""
+    ws = " ".join(f"ws://*:{p} wss://*:{p}" for p in dict.fromkeys(ws_ports) if p)
+    return (
+        "default-src 'self'; script-src 'self'; object-src 'none'; base-uri 'none'; "
+        "form-action 'self'; style-src 'self' 'unsafe-inline'; img-src 'self' data: blob:; "
+        f"font-src 'self'; connect-src 'self'{' ' + ws if ws else ''}"
+    )
 """A refused request's body is read (and dropped) up to this size."""
 
 
@@ -415,7 +440,31 @@ class SessionHttpHandler(BaseHTTPRequestHandler):
             self.rfile.read(length)
         self._send_json(exc.status, exc.body())
 
+    def _guarded(self, handler: Callable[[], None]) -> None:
+        """Run a request handler; an unexpected exception is a ``500``, not a dropped connection.
+
+        The traceback goes to the host's log. The client gets a JSON body with no
+        traceback and no path of this machine (``session.internal_response``).
+        """
+        try:
+            handler()
+        except (BrokenPipeError, ConnectionError, TimeoutError):
+            self.close_connection = True  # the client left: nothing to answer
+        except Exception:
+            log.exception("%s %s failed", self.command, self.path.split("?", 1)[0])
+            status, body = internal_response()
+            try:
+                self._send_json(status, body)
+            except OSError:
+                self.close_connection = True
+
     def do_GET(self) -> None:
+        self._guarded(self._do_get)
+
+    def do_POST(self) -> None:
+        self._guarded(self._do_post)
+
+    def _do_get(self) -> None:
         parsed = urlparse(self.path)
         path = parsed.path
         self.close_connection = True
@@ -426,6 +475,7 @@ class SessionHttpHandler(BaseHTTPRequestHandler):
                 STATIC_DIR / "board.html",
                 "text/html; charset=utf-8",
                 no_store=True,
+                csp=board_csp((self.server.ws_port, self.server.lan_ports()[1])),
             )
             return
         if path == "/pair":
@@ -466,6 +516,10 @@ class SessionHttpHandler(BaseHTTPRequestHandler):
             self.send_header("Content-Type", item.mime)
             self.send_header("Content-Length", str(len(item.data)))
             self.send_header("Cache-Control", "private, max-age=3600")
+            # An asset opened on its own is a document: let it run nothing and
+            # load nothing (SVGs are sanitised too; this is the second wall).
+            self.send_header("Content-Security-Policy", ASSET_CSP)
+            self.send_header("X-Content-Type-Options", "nosniff")
             self.end_headers()
             self.wfile.write(item.data)
             return
@@ -513,7 +567,7 @@ class SessionHttpHandler(BaseHTTPRequestHandler):
             return
         self._send_json(404, {"error": f"unknown path {path}"})
 
-    def do_POST(self) -> None:
+    def _do_post(self) -> None:
         parsed = urlparse(self.path)
         # /api/measure computes and stores nothing: a read. Every other POST
         # writes (the board, the library, assets, perf samples, pairing).
@@ -724,7 +778,9 @@ class SessionHttpHandler(BaseHTTPRequestHandler):
         if parsed.path == "/api/ops":
             # One atomic batch (ADR 0016 §3): 200 {rev, ids, applied}, 409 stale, 400 + index.
             try:
-                payload = self.server.auth.stamp_batch(caller, self._read_json_object())
+                payload = self.server.auth.stamp_batch(
+                    caller, self._read_json_object(), self.server.session.document.may_restore
+                )
                 self._send_json(200, self.server.session.apply_batch_payload(payload))
             except json.JSONDecodeError:
                 self._send_json(400, {"error": "invalid JSON"})
@@ -740,6 +796,21 @@ class SessionHttpHandler(BaseHTTPRequestHandler):
             except (DocumentError, ValueError) as exc:
                 self._send_json(400, {"error": str(exc)})
             return
+        if parsed.path == "/api/math/render":
+            # Typst math to metrics + an SVG asset (spec 11). A write: the SVGs
+            # go into the asset store, so it needs a token like the others.
+            try:
+                answer = mathrender.render_request(
+                    self._read_json_object(), self.server.session.assets
+                )
+                self._send_json(200, answer)
+            except json.JSONDecodeError:
+                self._send_json(400, {"error": "invalid JSON"})
+            except mathrender.MathUnavailableError as exc:
+                self._send_json(501, {"error": str(exc), "code": "UNAVAILABLE"})
+            except (DocumentError, ValueError) as exc:
+                self._send_json(400, {"error": str(exc)})
+            return
         if parsed.path != "/api/op":
             self._send_json(404, {"error": f"unknown path {parsed.path}"})
             return
@@ -751,7 +822,9 @@ class SessionHttpHandler(BaseHTTPRequestHandler):
                 result = self.server.session.apply_batch([payload], author=caller.actor)
                 self._send_json(200, {"type": "batch", **result})
                 return
-            self.server.auth.check_ops(caller, [payload])
+            self.server.auth.check_ops(
+                caller, [payload], self.server.session.document.may_restore
+            )
             message = self.server.session.apply_dict(payload)
             self._send_json(200, message)
         except AuthError as exc:
@@ -821,27 +894,37 @@ class SessionHttpHandler(BaseHTTPRequestHandler):
             return
         self._send_json(200, body)
 
+    def _read_body(self) -> bytes:
+        try:
+            length = int(self.headers.get("Content-Length", "0"))
+        except ValueError as exc:
+            raise DocumentError("invalid Content-Length") from exc
+        return self.rfile.read(length) if length > 0 else b""
+
+    @staticmethod
+    def _parse_json(raw: bytes) -> object:
+        """The body as JSON; anything else (bad UTF-8, not JSON, NaN) is a 400 on every route."""
+        try:
+            return loads_strict(raw.decode("utf-8") or "null")
+        except (UnicodeDecodeError, ValueError) as exc:
+            raise DocumentError("invalid JSON") from exc
+
     def _read_json_object_optional(self) -> dict[str, Any]:
-        length = int(self.headers.get("Content-Length", "0"))
-        if length <= 0:
-            return {}
-        raw = self.rfile.read(length)
+        raw = self._read_body()
         if not raw.strip():
             return {}
-        parsed: object = json.loads(raw.decode("utf-8") or "null")
+        parsed = self._parse_json(raw)
         if parsed is None:
             return {}
         if not isinstance(parsed, dict):
             raise DocumentError("JSON body must be an object")
-        return {str(k): v for k, v in parsed.items()}
+        return {str(k): v for k, v in cast("dict[object, Any]", parsed).items()}
 
     def _read_json_object(self) -> dict[str, Any]:
-        length = int(self.headers.get("Content-Length", "0"))
-        raw = self.rfile.read(length)
-        parsed: object = json.loads(raw.decode("utf-8") or "null")
+        parsed = self._parse_json(self._read_body())
         if not isinstance(parsed, dict):
             raise DocumentError("JSON body must be an object")
-        return {str(k): v for k, v in parsed.items()}
+        return {str(k): v for k, v in cast("dict[object, Any]", parsed).items()}
 
     _STATIC_MIME = {
         ".ico": "image/x-icon",
@@ -884,7 +967,13 @@ class SessionHttpHandler(BaseHTTPRequestHandler):
         return True
 
     def _send_file(
-        self, path: Path, content_type: str, *, no_store: bool = False, cors: bool = False
+        self,
+        path: Path,
+        content_type: str,
+        *,
+        no_store: bool = False,
+        cors: bool = False,
+        csp: str | None = None,
     ) -> None:
         if not path.is_file():
             self._send_json(404, {"error": f"missing {path.name}"})
@@ -902,6 +991,8 @@ class SessionHttpHandler(BaseHTTPRequestHandler):
         if no_store:
             self.send_header("Cache-Control", "no-store, max-age=0")
             self.send_header("Pragma", "no-cache")
+        if csp:
+            self.send_header("Content-Security-Policy", csp)
         self.end_headers()
         self.wfile.write(data)
         self.wfile.flush()
@@ -960,7 +1051,7 @@ class SessionHttpHandler(BaseHTTPRequestHandler):
         self.wfile.write(body)
 
     def _send_json(self, status: int, payload: dict[str, Any]) -> None:
-        raw = json.dumps(payload).encode("utf-8")
+        raw = safe_dumps(payload).encode("utf-8")
         self.send_response(status)
         self.send_header("Content-Type", "application/json; charset=utf-8")
         self.send_header("Content-Length", str(len(raw)))

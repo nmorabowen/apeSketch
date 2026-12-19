@@ -2,7 +2,7 @@
   "$schema": "https://json-schema.org/draft/2020-12/schema",
   "$id": "https://nmorabowen.github.io/apeSketch/schema/ops.v1.json",
   "title": "apeSketch op, schema v1",
-  "description": "One Op as JSON (ops.op_to_dict / ops.op_from_dict). Optional fields take the defaults op_from_dict uses; page_id defaults to \"p0\". Every op definition carries examples; tests validate each one and round-trip it through op_from_dict and op_to_dict.",
+  "description": "One Op as JSON (ops.op_to_dict / ops.op_from_dict). Optional fields take the defaults op_from_dict uses; page_id defaults to \"p0\". Every op definition carries examples; tests validate each one and round-trip it through op_from_dict and op_to_dict. Numbers are bounded beyond what the properties below say (apeSketch.limits): a coordinate or move (x, y, dx, dy, an ink point's x and y) is at most 1e7 in size, a size or line width (width, height, label_width, stroke_width) at most 1e6, a font size (font_size, label_size) at most 1000, any other number at most 1e15; NaN, Infinity and integers past a float's range are refused.",
   "type": "object",
   "required": ["op"],
   "properties": {
@@ -20,6 +20,7 @@
         "erase_image",
         "transform_image",
         "set_image_lock",
+        "replace_image_source",
         "add_text",
         "set_text_content",
         "set_text_style",
@@ -27,7 +28,35 @@
         "erase_text",
         "set_text_lock",
         "move_strokes",
-        "set_stroke_style"
+        "set_stroke_style",
+        "add_shape",
+        "set_shape_style",
+        "set_shape_text",
+        "transform_shape",
+        "erase_shape",
+        "add_frame",
+        "set_frame",
+        "erase_frame",
+        "move",
+        "erase",
+        "reorder",
+        "set_lock",
+        "group",
+        "ungroup",
+        "add_equation",
+        "set_equation_source",
+        "add_connector",
+        "set_connector_ends",
+        "set_connector_style",
+        "erase_connector",
+        "add_table",
+        "set_cell",
+        "insert_row",
+        "delete_row",
+        "insert_column",
+        "delete_column",
+        "set_column",
+        "set_table_style"
       ]
     }
   },
@@ -44,6 +73,7 @@
     { "$ref": "#/$defs/erase_image" },
     { "$ref": "#/$defs/transform_image" },
     { "$ref": "#/$defs/set_image_lock" },
+    { "$ref": "#/$defs/replace_image_source" },
     { "$ref": "#/$defs/add_text" },
     { "$ref": "#/$defs/set_text_content" },
     { "$ref": "#/$defs/set_text_style" },
@@ -51,7 +81,35 @@
     { "$ref": "#/$defs/erase_text" },
     { "$ref": "#/$defs/set_text_lock" },
     { "$ref": "#/$defs/move_strokes" },
-    { "$ref": "#/$defs/set_stroke_style" }
+    { "$ref": "#/$defs/set_stroke_style" },
+    { "$ref": "#/$defs/add_shape" },
+    { "$ref": "#/$defs/set_shape_style" },
+    { "$ref": "#/$defs/set_shape_text" },
+    { "$ref": "#/$defs/transform_shape" },
+    { "$ref": "#/$defs/erase_shape" },
+    { "$ref": "#/$defs/add_equation" },
+    { "$ref": "#/$defs/set_equation_source" },
+    { "$ref": "#/$defs/add_frame" },
+    { "$ref": "#/$defs/set_frame" },
+    { "$ref": "#/$defs/erase_frame" },
+    { "$ref": "#/$defs/move" },
+    { "$ref": "#/$defs/erase" },
+    { "$ref": "#/$defs/reorder" },
+    { "$ref": "#/$defs/set_lock" },
+    { "$ref": "#/$defs/group" },
+    { "$ref": "#/$defs/ungroup" },
+    { "$ref": "#/$defs/add_connector" },
+    { "$ref": "#/$defs/set_connector_ends" },
+    { "$ref": "#/$defs/set_connector_style" },
+    { "$ref": "#/$defs/erase_connector" },
+    { "$ref": "#/$defs/add_table" },
+    { "$ref": "#/$defs/set_cell" },
+    { "$ref": "#/$defs/insert_row" },
+    { "$ref": "#/$defs/delete_row" },
+    { "$ref": "#/$defs/insert_column" },
+    { "$ref": "#/$defs/delete_column" },
+    { "$ref": "#/$defs/set_column" },
+    { "$ref": "#/$defs/set_table_style" }
   ],
   "$defs": {
     "object_id": {
@@ -72,6 +130,17 @@
       "maxItems": 4
     },
     "points": { "type": "array", "items": { "$ref": "#/$defs/point" } },
+    "ids": {
+      "description": "Object ids of any kind; a group id stands for every member of the group.",
+      "type": "array",
+      "items": { "$ref": "#/$defs/object_id" },
+      "minItems": 1
+    },
+    "id_list": {
+      "type": "array",
+      "items": { "$ref": "#/$defs/object_id" },
+      "default": []
+    },
     "stroke_ids": {
       "description": "Strokes the op acts on; every one must exist (and be unlocked) or nothing changes.",
       "type": "array",
@@ -84,7 +153,12 @@
         "color": { "type": "string" },
         "width": { "type": "number" },
         "kind": { "enum": ["pen", "fountain", "chalk"] },
-        "tip": { "enum": ["round", "square", "chisel"] }
+        "tip": { "enum": ["round", "square", "chisel"] },
+        "dash": { "enum": ["solid", "dashed", "dotted", "dashdot"], "description": "Pattern lengths scale with the stroke width. Default solid." },
+        "head_start": { "enum": ["none", "arrow", "triangle", "dot", "bar"], "description": "Head at the first point (open strokes only). Default none." },
+        "head_end": { "enum": ["none", "arrow", "triangle", "dot", "bar"], "description": "Head at the last point (open strokes only). Default none." },
+        "closed": { "type": "boolean", "description": "Join the last point back to the first. Default false." },
+        "fill": { "type": ["string", "null"], "description": "Fill colour, drawn only when closed. Default none (null or absent)." }
       },
       "additionalProperties": false
     },
@@ -96,8 +170,18 @@
         "font_size": { "$ref": "#/$defs/positive" },
         "bold": { "type": "boolean" },
         "italic": { "type": "boolean" },
-        "color": { "$ref": "#/$defs/color" }
+        "color": { "$ref": "#/$defs/color" },
+        "math": {
+          "type": "boolean",
+          "description": "Inline math (spec 11): text is a Typst math source (what goes between the dollars of $...$), laid out as one unbreakable part the size of its render. Refused as UNAVAILABLE without the [math] extra; a source that is not math only (#, a bare $, comments, a name that is not a Typst math function, operator or symbol) or does not compile is refused with the reason."
+        }
       }
+    },
+    "math_source": {
+      "description": "Typst math, without the dollars: no code (#), no bare $ (write \\$), no comments or backticks; every name of two or more letters is a Typst math function, operator or symbol (words go in quotes); at most 2000 characters. Escape with a backslash; strings (\"...\") are text.",
+      "type": "string",
+      "minLength": 1,
+      "maxLength": 2000
     },
     "text_block": {
       "description": "Paragraph or list item. Ops keep blocks as sent, so unknown keys are tolerated here (the stored text object is strict).",
@@ -109,6 +193,16 @@
       }
     },
     "blocks": { "type": "array", "items": { "$ref": "#/$defs/text_block" } },
+    "shape_name": { "enum": ["rect", "round_rect", "ellipse", "diamond", "pill"] },
+    "dash": { "enum": ["solid", "dashed", "dotted", "dashdot"], "default": "solid" },
+    "paint": {
+      "description": "A colour, or null for none.",
+      "type": ["string", "null"],
+      "pattern": "\\S"
+    },
+    "opacity": { "type": "number", "minimum": 0, "maximum": 1 },
+    "align": { "enum": ["left", "center", "right"] },
+    "valign": { "enum": ["top", "middle", "bottom"] },
 
     "begin_stroke": {
       "description": "Open a new stroke on top of the page's z-order.",
@@ -131,6 +225,38 @@
           "layer": "default",
           "page_id": "p0",
           "style": { "color": "#111111", "width": 2.5, "kind": "pen", "tip": "round" }
+        }
+      ]
+    },
+    "side": {
+      "description": "Where a bound connector end sits on its object's box: top / bottom (anchor from the left end), left / right (anchor from the top end), auto (the side facing the other end, at anchor) or center (a straight route aims at the centre and stops at the box edge; an elbow route takes auto's side at its middle).",
+      "enum": ["top", "right", "bottom", "left", "center", "auto"],
+      "default": "auto"
+    },
+    "head": { "enum": ["none", "arrow", "triangle", "dot", "bar"] },
+    "route": {
+      "description": "straight: the two ends. elbow: axis-aligned, one or two bends; each end leaves along its side's axis (a free end along the dominant axis towards the other end). No obstacle avoidance.",
+      "enum": ["straight", "elbow"],
+      "default": "straight"
+    },
+    "connector_end": {
+      "description": "A connector end. Bound: {object_id, side, anchor}, following the object's box as it moves (object_id may be \"$<k>\" in a batch; the object must be on the page, have a box, and be neither a connector nor the connector itself; binding to another actor's object needs no allow_foreign). Free: {x, y}. Erasing a bound object frees the end where it was.",
+      "oneOf": [
+        {
+          "type": "object",
+          "properties": {
+            "object_id": { "$ref": "#/$defs/object_id" },
+            "side": { "$ref": "#/$defs/side" },
+            "anchor": { "type": "number", "minimum": 0, "maximum": 1, "default": 0.5 }
+          },
+          "required": ["object_id"],
+          "additionalProperties": false
+        },
+        {
+          "type": "object",
+          "properties": { "x": { "type": "number" }, "y": { "type": "number" } },
+          "required": ["x", "y"],
+          "additionalProperties": false
         }
       ]
     },
@@ -338,6 +464,21 @@
       "additionalProperties": false,
       "examples": [{ "op": "set_image_lock", "image_id": "i-plan", "locked": true, "page_id": "p0" }]
     },
+    "replace_image_source": {
+      "description": "Show another asset (raster or sanitised SVG) in the image; its id, box, z, lock and author stay. Refused on a locked image.",
+      "type": "object",
+      "properties": {
+        "op": { "const": "replace_image_source" },
+        "image_id": { "$ref": "#/$defs/object_id" },
+        "asset_id": { "type": "string", "pattern": "\\S" },
+        "page_id": { "$ref": "#/$defs/page_id" }
+      },
+      "required": ["op", "image_id", "asset_id"],
+      "additionalProperties": false,
+      "examples": [
+        { "op": "replace_image_source", "image_id": "i-plan", "asset_id": "a-fedcba9876543210", "page_id": "p0" }
+      ]
+    },
     "add_text": {
       "description": "Place a text box on top of the z-order. blocks (rich runs, lists) win over content when both are given.",
       "type": "object",
@@ -507,21 +648,848 @@
       ]
     },
     "set_stroke_style": {
-      "description": "Recolour and/or rewidth strokes; kind and tip are kept, and so is z. Needs color or width. Refused, changing none, when any stroke is unknown or locked.",
+      "description": "Restyle strokes. Every field but stroke_ids is optional and a field left out stays as it is (kind, tip and z always do), but at least one is needed. fill is a colour, or \"none\" (or null) to take the fill away; it shows only while closed. Refused, changing none, when any stroke is unknown or locked.",
       "type": "object",
       "properties": {
         "op": { "const": "set_stroke_style" },
         "stroke_ids": { "$ref": "#/$defs/stroke_ids" },
         "color": { "$ref": "#/$defs/color" },
         "width": { "$ref": "#/$defs/positive" },
+        "dash": { "enum": ["solid", "dashed", "dotted", "dashdot"] },
+        "head_start": { "enum": ["none", "arrow", "triangle", "dot", "bar"] },
+        "head_end": { "enum": ["none", "arrow", "triangle", "dot", "bar"] },
+        "closed": { "type": "boolean" },
+        "fill": { "anyOf": [{ "$ref": "#/$defs/color" }, { "const": "none" }, { "type": "null" }] },
         "page_id": { "$ref": "#/$defs/page_id" }
       },
       "required": ["op", "stroke_ids"],
-      "anyOf": [{ "required": ["color"] }, { "required": ["width"] }],
+      "anyOf": [
+        { "required": ["color"] }, { "required": ["width"] }, { "required": ["dash"] },
+        { "required": ["head_start"] }, { "required": ["head_end"] }, { "required": ["closed"] },
+        { "required": ["fill"] }
+      ],
       "additionalProperties": false,
       "examples": [
         { "op": "set_stroke_style", "stroke_ids": ["s-2"], "page_id": "p0", "color": "#225588", "width": 4 },
-        { "op": "set_stroke_style", "stroke_ids": ["s-1"], "page_id": "p0", "color": "#b03a2e" }
+        { "op": "set_stroke_style", "stroke_ids": ["s-1"], "page_id": "p0", "color": "#b03a2e" },
+        { "op": "set_stroke_style", "stroke_ids": ["s-1"], "page_id": "p0", "dash": "dashed", "head_end": "arrow" },
+        { "op": "set_stroke_style", "stroke_ids": ["s-2"], "page_id": "p0", "closed": true, "fill": "#cfe8ff" }
+      ]
+    },
+    "add_shape": {
+      "description": "Place a shape on top of the z-order: a rect, round_rect, ellipse, diamond or pill with a text body. blocks (rich runs, lists) win over content. The text wraps in the inner rectangle: the box less 6 px, or for an ellipse (0.707 of each side) and a diamond (0.5) the inscribed rectangle less 6 px. With auto_grow (the default) the height is raised to fit the text, never lowered. fill and stroke take a colour or null (none).",
+      "type": "object",
+      "properties": {
+        "op": { "const": "add_shape" },
+        "shape_id": { "$ref": "#/$defs/object_id" },
+        "shape": { "$ref": "#/$defs/shape_name", "default": "rect" },
+        "x": { "type": "number", "default": 0 },
+        "y": { "type": "number", "default": 0 },
+        "width": { "$ref": "#/$defs/positive" },
+        "height": { "$ref": "#/$defs/positive" },
+        "fill": { "$ref": "#/$defs/paint", "default": null },
+        "stroke": { "$ref": "#/$defs/paint", "default": "#111111" },
+        "stroke_width": { "$ref": "#/$defs/positive", "default": 2 },
+        "dash": { "$ref": "#/$defs/dash" },
+        "opacity": { "$ref": "#/$defs/opacity", "default": 1 },
+        "content": { "type": "string", "default": "" },
+        "blocks": { "$ref": "#/$defs/blocks" },
+        "font_size": { "$ref": "#/$defs/positive", "default": 20 },
+        "text_color": { "$ref": "#/$defs/color", "default": "#111111" },
+        "bold": { "type": "boolean", "default": false },
+        "italic": { "type": "boolean", "default": false },
+        "align": { "$ref": "#/$defs/align", "default": "center" },
+        "valign": { "$ref": "#/$defs/valign", "default": "middle" },
+        "auto_grow": { "type": "boolean", "default": true },
+        "author": { "$ref": "#/$defs/author" },
+        "layer": { "$ref": "#/$defs/layer", "default": "shapes" },
+        "page_id": { "$ref": "#/$defs/page_id" }
+      },
+      "required": ["op", "shape_id", "width", "height"],
+      "additionalProperties": false,
+      "examples": [
+        {
+          "op": "add_shape",
+          "shape_id": "sh-card",
+          "shape": "round_rect",
+          "x": 100,
+          "y": 80,
+          "width": 220,
+          "height": 90,
+          "fill": "#fff4d6",
+          "stroke": "#b07d00",
+          "stroke_width": 2,
+          "dash": "dashed",
+          "opacity": 1,
+          "content": "Check the wall shear",
+          "font_size": 20,
+          "text_color": "#111111",
+          "bold": false,
+          "italic": false,
+          "align": "center",
+          "valign": "middle",
+          "auto_grow": true,
+          "author": "agent:claude",
+          "layer": "shapes",
+          "page_id": "p0"
+        },
+        {
+          "op": "add_shape",
+          "shape_id": "sh-decision",
+          "shape": "diamond",
+          "x": 400,
+          "y": 80,
+          "width": 160,
+          "height": 120,
+          "fill": null,
+          "stroke": "#2f5d50",
+          "stroke_width": 3,
+          "dash": "solid",
+          "opacity": 0.8,
+          "content": "",
+          "font_size": 18,
+          "text_color": "#2f5d50",
+          "bold": true,
+          "italic": false,
+          "align": "left",
+          "valign": "top",
+          "auto_grow": false,
+          "author": "",
+          "layer": "shapes",
+          "page_id": "p0",
+          "blocks": [{ "kind": "p", "indent": 0, "runs": [{ "text": "Vu > phi Vc?" }] }]
+        }
+      ]
+    },
+    "set_shape_style": {
+      "description": "Change the paint and/or which shape it is; absent fields stay, null clears fill or stroke. Needs at least one field. Refused on a locked shape. A new shape changes the inner rectangle, so auto_grow may raise the height.",
+      "type": "object",
+      "properties": {
+        "op": { "const": "set_shape_style" },
+        "shape_id": { "$ref": "#/$defs/object_id" },
+        "shape": { "$ref": "#/$defs/shape_name" },
+        "fill": { "$ref": "#/$defs/paint" },
+        "stroke": { "$ref": "#/$defs/paint" },
+        "stroke_width": { "$ref": "#/$defs/positive" },
+        "dash": { "enum": ["solid", "dashed", "dotted", "dashdot"] },
+        "opacity": { "$ref": "#/$defs/opacity" },
+        "page_id": { "$ref": "#/$defs/page_id" }
+      },
+      "required": ["op", "shape_id"],
+      "anyOf": [
+        { "required": ["shape"] },
+        { "required": ["fill"] },
+        { "required": ["stroke"] },
+        { "required": ["stroke_width"] },
+        { "required": ["dash"] },
+        { "required": ["opacity"] }
+      ],
+      "additionalProperties": false,
+      "examples": [
+        { "op": "set_shape_style", "shape_id": "sh-card", "page_id": "p0", "fill": "#d6ecff", "dash": "dotted" },
+        { "op": "set_shape_style", "shape_id": "sh-card", "page_id": "p0", "fill": null, "stroke_width": 4, "opacity": 0.5 }
+      ]
+    },
+    "set_shape_text": {
+      "description": "Change the text body and its defaults; absent fields stay. content (split into paragraphs on newlines) or blocks replace the text, blocks winning. Needs at least one field. Refused on a locked shape. auto_grow raises the height to fit the text.",
+      "type": "object",
+      "properties": {
+        "op": { "const": "set_shape_text" },
+        "shape_id": { "$ref": "#/$defs/object_id" },
+        "content": { "type": "string" },
+        "blocks": { "$ref": "#/$defs/blocks" },
+        "font_size": { "$ref": "#/$defs/positive" },
+        "text_color": { "$ref": "#/$defs/color" },
+        "bold": { "type": "boolean" },
+        "italic": { "type": "boolean" },
+        "align": { "$ref": "#/$defs/align" },
+        "valign": { "$ref": "#/$defs/valign" },
+        "auto_grow": { "type": "boolean" },
+        "page_id": { "$ref": "#/$defs/page_id" }
+      },
+      "required": ["op", "shape_id"],
+      "anyOf": [
+        { "required": ["content"] },
+        { "required": ["blocks"] },
+        { "required": ["font_size"] },
+        { "required": ["text_color"] },
+        { "required": ["bold"] },
+        { "required": ["italic"] },
+        { "required": ["align"] },
+        { "required": ["valign"] },
+        { "required": ["auto_grow"] }
+      ],
+      "additionalProperties": false,
+      "examples": [
+        { "op": "set_shape_text", "shape_id": "sh-card", "page_id": "p0", "content": "Shear is fine", "align": "left" },
+        {
+          "op": "set_shape_text",
+          "shape_id": "sh-card",
+          "page_id": "p0",
+          "blocks": [{ "kind": "ul", "indent": 0, "runs": [{ "text": "Vu = 85 t", "bold": true }] }],
+          "font_size": 16,
+          "auto_grow": false
+        }
+      ]
+    },
+    "transform_shape": {
+      "description": "Move or resize the box; keeps z. Refused on a locked shape. With auto_grow the height may come out taller than asked (the text needs it).",
+      "type": "object",
+      "properties": {
+        "op": { "const": "transform_shape" },
+        "shape_id": { "$ref": "#/$defs/object_id" },
+        "x": { "type": "number" },
+        "y": { "type": "number" },
+        "width": { "$ref": "#/$defs/positive" },
+        "height": { "$ref": "#/$defs/positive" },
+        "page_id": { "$ref": "#/$defs/page_id" }
+      },
+      "required": ["op", "shape_id", "x", "y", "width", "height"],
+      "additionalProperties": false,
+      "examples": [
+        { "op": "transform_shape", "shape_id": "sh-card", "x": 120, "y": 90, "width": 260, "height": 100, "page_id": "p0" }
+      ]
+    },
+    "erase_shape": {
+      "type": "object",
+      "properties": {
+        "op": { "const": "erase_shape" },
+        "shape_id": { "$ref": "#/$defs/object_id" },
+        "page_id": { "$ref": "#/$defs/page_id" }
+      },
+      "required": ["op", "shape_id"],
+      "additionalProperties": false,
+      "examples": [{ "op": "erase_shape", "shape_id": "sh-card", "page_id": "p0" }]
+    },
+    "add_frame": {
+      "description": "Place a frame: a titled rectangle that holds other objects (children, ids on the page; each leaves any frame it was in). With children it goes directly below the lowest of them, else on top. Moving it with move carries the children; a collapsed frame draws only its title bar and hides them.",
+      "type": "object",
+      "properties": {
+        "op": { "const": "add_frame" },
+        "frame_id": { "$ref": "#/$defs/object_id" },
+        "x": { "type": "number", "default": 0 },
+        "y": { "type": "number", "default": 0 },
+        "width": { "$ref": "#/$defs/positive" },
+        "height": { "$ref": "#/$defs/positive" },
+        "title": { "type": "string", "default": "" },
+        "collapsed": { "type": "boolean", "default": false },
+        "children": { "$ref": "#/$defs/id_list" },
+        "author": { "$ref": "#/$defs/author" },
+        "layer": { "$ref": "#/$defs/layer" },
+        "page_id": { "$ref": "#/$defs/page_id" }
+      },
+      "required": ["op", "frame_id", "width", "height"],
+      "additionalProperties": false,
+      "examples": [
+        { "op": "add_frame", "frame_id": "f-loads", "x": 40, "y": 40, "width": 640, "height": 420, "title": "Loads", "page_id": "p0" }
+      ]
+    },
+    "set_frame": {
+      "description": "Change a frame; fields left out stay. A new box (x, y, width, height) reshapes the frame and leaves its children in place: move a frame with its children with move. add takes each object out of any other frame; remove names children only. A locked frame refuses it.",
+      "type": "object",
+      "properties": {
+        "op": { "const": "set_frame" },
+        "frame_id": { "$ref": "#/$defs/object_id" },
+        "title": { "type": "string" },
+        "collapsed": { "type": "boolean" },
+        "x": { "type": "number" },
+        "y": { "type": "number" },
+        "width": { "$ref": "#/$defs/positive" },
+        "height": { "$ref": "#/$defs/positive" },
+        "add": { "$ref": "#/$defs/id_list" },
+        "remove": { "$ref": "#/$defs/id_list" },
+        "page_id": { "$ref": "#/$defs/page_id" }
+      },
+      "required": ["op", "frame_id"],
+      "additionalProperties": false,
+      "examples": [
+        { "op": "set_frame", "frame_id": "f-loads", "title": "Loads (ASCE 7-22)", "collapsed": true, "page_id": "p0" },
+        { "op": "set_frame", "frame_id": "f-loads", "width": 700, "add": ["t-q1"], "remove": ["s-old"], "page_id": "p0" }
+      ]
+    },
+    "erase_frame": {
+      "description": "Erase a frame. Its children stay on the page unless children is true, which erases everything the frame carries too. Refused when anything it would erase is locked.",
+      "type": "object",
+      "properties": {
+        "op": { "const": "erase_frame" },
+        "frame_id": { "$ref": "#/$defs/object_id" },
+        "children": { "type": "boolean", "default": false },
+        "page_id": { "$ref": "#/$defs/page_id" }
+      },
+      "required": ["op", "frame_id"],
+      "additionalProperties": false,
+      "examples": [
+        { "op": "erase_frame", "frame_id": "f-loads", "page_id": "p0" },
+        { "op": "erase_frame", "frame_id": "f-loads", "children": true, "page_id": "p0" }
+      ]
+    },
+    "move": {
+      "description": "Translate objects of any kind by (dx, dy), with what they carry: a frame its children, an object its whole group (a group id: its members). All or none: an unknown id, or a locked object among what moves, refuses it. z is kept.",
+      "type": "object",
+      "properties": {
+        "op": { "const": "move" },
+        "ids": { "$ref": "#/$defs/ids" },
+        "dx": { "type": "number" },
+        "dy": { "type": "number" },
+        "page_id": { "$ref": "#/$defs/page_id" }
+      },
+      "required": ["op", "ids", "dx", "dy"],
+      "additionalProperties": false,
+      "examples": [{ "op": "move", "ids": ["f-loads"], "dx": 120, "dy": 0, "page_id": "p0" }]
+    },
+    "erase": {
+      "description": "Erase objects of any kind. A group id erases every member; a frame id erases the frame alone (its children stay). Refused when any is locked.",
+      "type": "object",
+      "properties": {
+        "op": { "const": "erase" },
+        "ids": { "$ref": "#/$defs/ids" },
+        "page_id": { "$ref": "#/$defs/page_id" }
+      },
+      "required": ["op", "ids"],
+      "additionalProperties": false,
+      "examples": [{ "op": "erase", "ids": ["g-legend", "s-1"], "page_id": "p0" }]
+    },
+    "reorder": {
+      "description": "Restack objects on the page's one z_order. to: front, back, forward or backward (one step past the nearest other object above or below that overlaps it, else the nearest one), or an int (the index the lowest of them gets). Or above: directly above that object. Exactly one of to and above. The objects keep their order among themselves.",
+      "type": "object",
+      "properties": {
+        "op": { "const": "reorder" },
+        "ids": { "$ref": "#/$defs/ids" },
+        "to": {
+          "oneOf": [
+            { "enum": ["front", "back", "forward", "backward"] },
+            { "type": "integer", "minimum": 0 }
+          ]
+        },
+        "above": { "$ref": "#/$defs/object_id" },
+        "page_id": { "$ref": "#/$defs/page_id" }
+      },
+      "required": ["op", "ids"],
+      "oneOf": [{ "required": ["to"] }, { "required": ["above"] }],
+      "additionalProperties": false,
+      "examples": [
+        { "op": "reorder", "ids": ["i-plan"], "to": "back", "page_id": "p0" },
+        { "op": "reorder", "ids": ["t-q1", "t-q2"], "to": 3, "page_id": "p0" },
+        { "op": "reorder", "ids": ["s-1"], "above": "i-plan", "page_id": "p0" }
+      ]
+    },
+    "set_lock": {
+      "description": "Lock or unlock objects of any kind (a group id: every member). A locked object refuses every op that moves, resizes, restyles, edits or erases it, from any author, until unlocked (a batch may unlock it first). set_image_lock and set_text_lock are aliases.",
+      "type": "object",
+      "properties": {
+        "op": { "const": "set_lock" },
+        "ids": { "$ref": "#/$defs/ids" },
+        "locked": { "type": "boolean" },
+        "page_id": { "$ref": "#/$defs/page_id" }
+      },
+      "required": ["op", "ids", "locked"],
+      "additionalProperties": false,
+      "examples": [{ "op": "set_lock", "ids": ["i-plan", "s-1"], "locked": true, "page_id": "p0" }]
+    },
+    "group": {
+      "description": "Put objects in group group_id: a new group, or an existing one they join (\"\" in a batch: host-assigned). Groups do not nest: an object in another group, or a group id among ids, refuses it. A group is selected, moved, locked and erased as one; it is not an object, its members carry group_id.",
+      "type": "object",
+      "properties": {
+        "op": { "const": "group" },
+        "group_id": { "$ref": "#/$defs/object_id" },
+        "ids": { "$ref": "#/$defs/ids" },
+        "page_id": { "$ref": "#/$defs/page_id" }
+      },
+      "required": ["op", "group_id", "ids"],
+      "additionalProperties": false,
+      "examples": [{ "op": "group", "group_id": "g-legend", "ids": ["t-q1", "s-1"], "page_id": "p0" }]
+    },
+    "ungroup": {
+      "description": "Take objects out of their group: a group id dissolves the group, an object id leaves its group. An object in no group is left as it is.",
+      "type": "object",
+      "properties": {
+        "op": { "const": "ungroup" },
+        "ids": { "$ref": "#/$defs/ids" },
+        "page_id": { "$ref": "#/$defs/page_id" }
+      },
+      "required": ["op", "ids"],
+      "additionalProperties": false,
+      "examples": [{ "op": "ungroup", "ids": ["g-legend"], "page_id": "p0" }]
+    },
+    "add_equation": {
+      "description": "Place a display equation (Typst math rendered by the host) on top of the z-order. width and height (together) default to the render's size at font_size. Refused as UNAVAILABLE without the [math] extra; a source Typst cannot compile is refused with the compiler's message.",
+      "type": "object",
+      "properties": {
+        "op": { "const": "add_equation" },
+        "equation_id": { "$ref": "#/$defs/object_id" },
+        "source": { "$ref": "#/$defs/math_source" },
+        "x": { "type": "number", "default": 0 },
+        "y": { "type": "number", "default": 0 },
+        "font_size": { "type": "number", "minimum": 1, "maximum": 400, "default": 28 },
+        "color": { "$ref": "#/$defs/color" },
+        "width": { "$ref": "#/$defs/positive" },
+        "height": { "$ref": "#/$defs/positive" },
+        "author": { "$ref": "#/$defs/author" },
+        "layer": { "$ref": "#/$defs/layer" },
+        "page_id": { "$ref": "#/$defs/page_id" }
+      },
+      "required": ["op", "equation_id", "source"],
+      "dependentRequired": { "width": ["height"], "height": ["width"] },
+      "additionalProperties": false,
+      "examples": [
+        { "op": "add_equation", "equation_id": "eq-flex", "source": "M_u <= phi M_n", "x": 120, "y": 80, "font_size": 28, "page_id": "p0" },
+        { "op": "add_equation", "equation_id": "eq-k", "source": "K = mat(k, -k; -k, k)", "x": 40, "y": 300, "font_size": 24, "color": "#1a4f8a", "width": 180, "height": 70, "author": "agent:mcp#1", "layer": "equations", "page_id": "p0" }
+      ]
+    },
+    "set_equation_source": {
+      "description": "Change an equation's source, font size, colour, place or box; absent fields stay. A new source or font_size without width/height sets the box to the new render's size; width and height (together) scale it. Refused on a locked equation, and as UNAVAILABLE without the [math] extra.",
+      "type": "object",
+      "properties": {
+        "op": { "const": "set_equation_source" },
+        "equation_id": { "$ref": "#/$defs/object_id" },
+        "source": { "$ref": "#/$defs/math_source" },
+        "font_size": { "type": "number", "minimum": 1, "maximum": 400 },
+        "color": { "$ref": "#/$defs/color" },
+        "x": { "type": "number" },
+        "y": { "type": "number" },
+        "width": { "$ref": "#/$defs/positive" },
+        "height": { "$ref": "#/$defs/positive" },
+        "page_id": { "$ref": "#/$defs/page_id" }
+      },
+      "required": ["op", "equation_id"],
+      "dependentRequired": { "width": ["height"], "height": ["width"] },
+      "additionalProperties": false,
+      "examples": [
+        { "op": "set_equation_source", "equation_id": "eq-flex", "source": "V_u <= phi V_n", "page_id": "p0" },
+        { "op": "set_equation_source", "equation_id": "eq-flex", "x": 100, "y": 60, "width": 280, "height": 52, "page_id": "p0" }
+      ]
+    },
+    "add_connector": {
+      "description": "Place a connector on top of the z-order: a line between start and end, each bound to an object (it follows the object's box) or free. route straight or elbow; heads none, arrow, triangle, dot or bar; dash as strokes. An optional label (label, or rich label_blocks that win over it) wraps at label_width and sits centred on the route's midpoint on a knock-out of the page background. The routed points and the label box are in the snapshot layout, never stored.",
+      "type": "object",
+      "properties": {
+        "op": { "const": "add_connector" },
+        "connector_id": { "$ref": "#/$defs/object_id" },
+        "start": { "$ref": "#/$defs/connector_end" },
+        "end": { "$ref": "#/$defs/connector_end" },
+        "route": { "$ref": "#/$defs/route" },
+        "color": { "$ref": "#/$defs/color", "default": "#111111" },
+        "width": { "$ref": "#/$defs/positive", "default": 2 },
+        "dash": { "$ref": "#/$defs/dash" },
+        "head_start": { "$ref": "#/$defs/head", "default": "none" },
+        "head_end": { "$ref": "#/$defs/head", "default": "arrow" },
+        "opacity": { "$ref": "#/$defs/opacity", "default": 1 },
+        "label": { "type": "string", "default": "" },
+        "label_blocks": { "$ref": "#/$defs/blocks" },
+        "label_size": { "$ref": "#/$defs/positive", "default": 16 },
+        "label_color": { "$ref": "#/$defs/color", "default": "#111111" },
+        "label_width": { "$ref": "#/$defs/positive", "default": 200 },
+        "author": { "$ref": "#/$defs/author" },
+        "layer": { "$ref": "#/$defs/layer", "default": "connectors" },
+        "page_id": { "$ref": "#/$defs/page_id" }
+      },
+      "required": ["op", "connector_id", "start", "end"],
+      "additionalProperties": false,
+      "examples": [
+        {
+          "op": "add_connector",
+          "connector_id": "c-load",
+          "start": { "x": 60, "y": 40 },
+          "end": { "object_id": "sh-card", "side": "top", "anchor": 0.5 },
+          "route": "straight",
+          "color": "#b00020",
+          "width": 2,
+          "dash": "solid",
+          "head_start": "none",
+          "head_end": "arrow",
+          "opacity": 1,
+          "label": "P = 120 kN",
+          "label_size": 16,
+          "label_color": "#111111",
+          "label_width": 200,
+          "author": "agent:claude",
+          "layer": "connectors",
+          "page_id": "p0"
+        },
+        {
+          "op": "add_connector",
+          "connector_id": "c-flow",
+          "start": { "object_id": "sh-card", "side": "auto", "anchor": 0.5 },
+          "end": { "object_id": "sh-decision", "side": "left", "anchor": 0.25 },
+          "route": "elbow",
+          "color": "#2f5d50",
+          "width": 3,
+          "dash": "dashed",
+          "head_start": "dot",
+          "head_end": "triangle",
+          "opacity": 0.8,
+          "label": "",
+          "label_size": 14,
+          "label_color": "#2f5d50",
+          "label_width": 120,
+          "author": "",
+          "layer": "connectors",
+          "page_id": "p0",
+          "label_blocks": [
+            { "kind": "p", "indent": 0, "runs": [{ "text": "if " }, { "text": "Vu > phi Vc", "bold": true }] }
+          ]
+        }
+      ]
+    },
+    "set_connector_ends": {
+      "description": "Bind, move or free one end or both (an absent end stays): {object_id, side, anchor} binds, {x, y} frees. Refused on a locked connector.",
+      "type": "object",
+      "properties": {
+        "op": { "const": "set_connector_ends" },
+        "connector_id": { "$ref": "#/$defs/object_id" },
+        "start": { "$ref": "#/$defs/connector_end" },
+        "end": { "$ref": "#/$defs/connector_end" },
+        "page_id": { "$ref": "#/$defs/page_id" }
+      },
+      "required": ["op", "connector_id"],
+      "anyOf": [{ "required": ["start"] }, { "required": ["end"] }],
+      "additionalProperties": false,
+      "examples": [
+        {
+          "op": "set_connector_ends",
+          "connector_id": "c-load",
+          "end": { "object_id": "t-q1", "side": "auto", "anchor": 0.5 },
+          "page_id": "p0"
+        },
+        { "op": "set_connector_ends", "connector_id": "c-load", "start": { "x": 20, "y": 30 }, "page_id": "p0" }
+      ]
+    },
+    "set_connector_style": {
+      "description": "Change the route, the line style or the label; absent fields stay. label (or label_blocks, which win) replaces the whole label; \"\" removes it. Needs at least one field. Refused on a locked connector.",
+      "type": "object",
+      "properties": {
+        "op": { "const": "set_connector_style" },
+        "connector_id": { "$ref": "#/$defs/object_id" },
+        "route": { "$ref": "#/$defs/route" },
+        "color": { "$ref": "#/$defs/color" },
+        "width": { "$ref": "#/$defs/positive" },
+        "dash": { "enum": ["solid", "dashed", "dotted", "dashdot"] },
+        "head_start": { "$ref": "#/$defs/head" },
+        "head_end": { "$ref": "#/$defs/head" },
+        "opacity": { "$ref": "#/$defs/opacity" },
+        "label": { "type": "string" },
+        "label_blocks": { "$ref": "#/$defs/blocks" },
+        "label_size": { "$ref": "#/$defs/positive" },
+        "label_color": { "$ref": "#/$defs/color" },
+        "label_width": { "$ref": "#/$defs/positive" },
+        "page_id": { "$ref": "#/$defs/page_id" }
+      },
+      "required": ["op", "connector_id"],
+      "anyOf": [
+        { "required": ["route"] },
+        { "required": ["color"] },
+        { "required": ["width"] },
+        { "required": ["dash"] },
+        { "required": ["head_start"] },
+        { "required": ["head_end"] },
+        { "required": ["opacity"] },
+        { "required": ["label"] },
+        { "required": ["label_blocks"] },
+        { "required": ["label_size"] },
+        { "required": ["label_color"] },
+        { "required": ["label_width"] }
+      ],
+      "additionalProperties": false,
+      "examples": [
+        {
+          "op": "set_connector_style",
+          "connector_id": "c-load",
+          "route": "elbow",
+          "dash": "dotted",
+          "head_start": "bar",
+          "page_id": "p0"
+        },
+        { "op": "set_connector_style", "connector_id": "c-flow", "label": "V > Vc", "label_size": 18, "page_id": "p0" }
+      ]
+    },
+    "erase_connector": {
+      "type": "object",
+      "properties": {
+        "op": { "const": "erase_connector" },
+        "connector_id": { "$ref": "#/$defs/object_id" },
+        "page_id": { "$ref": "#/$defs/page_id" }
+      },
+      "required": ["op", "connector_id"],
+      "additionalProperties": false,
+      "examples": [{ "op": "erase_connector", "connector_id": "c-load", "page_id": "p0" }]
+    },
+    "table_part_id": {
+      "description": "A row or column id: unique in its table across rows and columns, chosen by whoever makes it. A cell is addressed by (row_id, col_id), never by index.",
+      "type": "string",
+      "pattern": "^[A-Za-z0-9][A-Za-z0-9_.:\\-]{0,63}$"
+    },
+    "table_part_ref": {
+      "description": "The id of an existing row or column. In a batch it may be \"$<k>\": the row or column op k of the same batch inserted.",
+      "type": "string",
+      "pattern": "^(\\$[0-9]+|[A-Za-z0-9][A-Za-z0-9_.:\\-]{0,63})$"
+    },
+    "table_cell": {
+      "description": "A cell: plain text, or its blocks (rich runs, inline math, lists; they win over content) and an optional fill. The ops the host broadcasts carry the object form with blocks.",
+      "anyOf": [
+        { "type": "string" },
+        {
+          "type": "object",
+          "properties": {
+            "content": { "type": "string" },
+            "blocks": { "$ref": "#/$defs/blocks" },
+            "fill": { "$ref": "#/$defs/paint" }
+          },
+          "additionalProperties": false
+        }
+      ]
+    },
+    "table_column": {
+      "type": "object",
+      "properties": {
+        "id": { "$ref": "#/$defs/table_part_id" },
+        "width": { "type": "number", "minimum": 16, "default": 120 },
+        "align": { "$ref": "#/$defs/align", "default": "left" }
+      },
+      "additionalProperties": false
+    },
+    "table_cells_by_id": {
+      "type": "object",
+      "propertyNames": { "$ref": "#/$defs/table_part_id" },
+      "additionalProperties": { "$ref": "#/$defs/table_cell" }
+    },
+    "table_row": {
+      "anyOf": [
+        {
+          "type": "object",
+          "properties": {
+            "id": { "$ref": "#/$defs/table_part_id" },
+            "cells": {
+              "anyOf": [
+                { "$ref": "#/$defs/table_cells_by_id" },
+                { "type": "array", "items": { "anyOf": [{ "$ref": "#/$defs/table_cell" }, { "type": "null" }] } }
+              ]
+            }
+          },
+          "additionalProperties": false
+        },
+        { "type": "array", "items": { "anyOf": [{ "$ref": "#/$defs/table_cell" }, { "type": "null" }] } }
+      ]
+    },
+    "add_table": {
+      "description": "Place a table on top of the z-order. columns: a count, or a list of {id?, width?, align?} (or bare widths). rows: a count, or a list of {id?, cells?} (or bare lists of cells in column order); cells is {column id: cell} or a list in column order. Rows and columns with no id are numbered r1, c1, ... (the ids are in the broadcast op and in page_get). A row is as tall as its tallest cell: the text wrapped in the column width less 2 x cell_padding, plus 2 x cell_padding. The first header_rows rows are drawn bold on header_fill. Move, erase, lock, group and frame a table with the generic ops.",
+      "type": "object",
+      "properties": {
+        "op": { "const": "add_table" },
+        "table_id": { "allOf": [{ "$ref": "#/$defs/object_id" }, { "pattern": "^[^/]*$" }] },
+        "x": { "type": "number", "default": 0 },
+        "y": { "type": "number", "default": 0 },
+        "columns": {
+          "anyOf": [
+            { "type": "integer", "minimum": 1, "maximum": 200 },
+            {
+              "type": "array",
+              "items": { "anyOf": [{ "$ref": "#/$defs/table_column" }, { "type": "number", "minimum": 16 }] },
+              "minItems": 1,
+              "maxItems": 200
+            }
+          ]
+        },
+        "rows": {
+          "anyOf": [
+            { "type": "integer", "minimum": 1, "maximum": 1000 },
+            { "type": "array", "items": { "$ref": "#/$defs/table_row" }, "minItems": 1, "maxItems": 1000 }
+          ]
+        },
+        "header_rows": { "type": "integer", "minimum": 0, "default": 0 },
+        "border_color": { "$ref": "#/$defs/color", "default": "#111111" },
+        "border_width": { "type": "number", "minimum": 0, "maximum": 64, "default": 1 },
+        "cell_padding": { "type": "number", "minimum": 0, "maximum": 200, "default": 4 },
+        "font_size": { "type": "number", "exclusiveMinimum": 0, "maximum": 1000, "default": 16 },
+        "text_color": { "$ref": "#/$defs/color", "default": "#111111" },
+        "header_fill": { "$ref": "#/$defs/paint", "default": "#e3ebe7" },
+        "author": { "$ref": "#/$defs/author" },
+        "layer": { "$ref": "#/$defs/layer", "default": "tables" },
+        "page_id": { "$ref": "#/$defs/page_id" }
+      },
+      "required": ["op", "table_id", "columns", "rows"],
+      "additionalProperties": false,
+      "examples": [
+        {
+          "op": "add_table",
+          "table_id": "tb-loads",
+          "x": 80,
+          "y": 120,
+          "columns": [
+            { "id": "c1", "width": 160, "align": "left" },
+            { "id": "c2", "width": 90, "align": "right" }
+          ],
+          "rows": [
+            {
+              "id": "r1",
+              "cells": {
+                "c1": { "blocks": [{ "kind": "p", "indent": 0, "runs": [{ "text": "Load" }] }] },
+                "c2": { "blocks": [{ "kind": "p", "indent": 0, "runs": [{ "text": "kN" }] }] }
+              }
+            },
+            {
+              "id": "r2",
+              "cells": {
+                "c1": { "blocks": [{ "kind": "p", "indent": 0, "runs": [{ "text": "Dead" }] }] },
+                "c2": { "blocks": [{ "kind": "p", "indent": 0, "runs": [{ "text": "12.5" }] }], "fill": "#fff4d6" }
+              }
+            }
+          ],
+          "header_rows": 1,
+          "border_color": "#111111",
+          "border_width": 1,
+          "cell_padding": 4,
+          "font_size": 16,
+          "text_color": "#111111",
+          "header_fill": "#e3ebe7",
+          "author": "agent:mcp#1",
+          "layer": "tables",
+          "page_id": "p0"
+        }
+      ]
+    },
+    "set_cell": {
+      "description": "Write one cell, addressed by (row_id, col_id): its text (blocks, or plain content) and/or its fill; absent fields stay, fill null clears the fill. Two writers on different cells of one table both commit; a cell whose row or column was deleted since the base revision is STALE. Refused on a locked table.",
+      "type": "object",
+      "properties": {
+        "op": { "const": "set_cell" },
+        "table_id": { "$ref": "#/$defs/object_id" },
+        "row_id": { "$ref": "#/$defs/table_part_ref" },
+        "col_id": { "$ref": "#/$defs/table_part_ref" },
+        "content": { "type": "string" },
+        "blocks": { "$ref": "#/$defs/blocks" },
+        "fill": { "$ref": "#/$defs/paint" },
+        "page_id": { "$ref": "#/$defs/page_id" }
+      },
+      "required": ["op", "table_id", "row_id", "col_id"],
+      "anyOf": [{ "required": ["content"] }, { "required": ["blocks"] }, { "required": ["fill"] }],
+      "additionalProperties": false,
+      "examples": [
+        {
+          "op": "set_cell",
+          "table_id": "tb-loads",
+          "row_id": "r2",
+          "col_id": "c2",
+          "blocks": [{ "kind": "p", "indent": 0, "runs": [{ "text": "w = " }, { "text": "q L^2 / 8", "math": true }] }],
+          "page_id": "p0"
+        },
+        { "op": "set_cell", "table_id": "tb-loads", "row_id": "r2", "col_id": "c1", "fill": null, "page_id": "p0" }
+      ]
+    },
+    "insert_row": {
+      "description": "Add a row in front of row `before` (at the end without it), with optional cells {column id: cell}. row_id is yours to choose (unique among the table's rows and columns); in a batch \"\" has the host assign one (returned in ids, and \"$<index>\" names it in later ops). Inside the header, the header grows by the new row. An insert never conflicts with a cell edit or another insert; it is STALE when `before`, or a column it fills, was deleted since the base revision.",
+      "type": "object",
+      "properties": {
+        "op": { "const": "insert_row" },
+        "table_id": { "$ref": "#/$defs/object_id" },
+        "row_id": { "$ref": "#/$defs/table_part_id" },
+        "before": { "anyOf": [{ "$ref": "#/$defs/table_part_ref" }, { "type": "null" }], "default": null },
+        "cells": { "$ref": "#/$defs/table_cells_by_id" },
+        "page_id": { "$ref": "#/$defs/page_id" }
+      },
+      "required": ["op", "table_id", "row_id"],
+      "additionalProperties": false,
+      "examples": [
+        {
+          "op": "insert_row",
+          "table_id": "tb-loads",
+          "row_id": "r-live",
+          "before": "r2",
+          "cells": { "c1": { "blocks": [{ "kind": "p", "indent": 0, "runs": [{ "text": "Live" }] }] } },
+          "page_id": "p0"
+        },
+        { "op": "insert_row", "table_id": "tb-loads", "row_id": "r-total", "cells": {}, "page_id": "p0" }
+      ]
+    },
+    "delete_row": {
+      "description": "Remove a row and its cells. A table keeps at least one row (erase the table instead). STALE when a cell of the row changed since the base revision.",
+      "type": "object",
+      "properties": {
+        "op": { "const": "delete_row" },
+        "table_id": { "$ref": "#/$defs/object_id" },
+        "row_id": { "$ref": "#/$defs/table_part_ref" },
+        "page_id": { "$ref": "#/$defs/page_id" }
+      },
+      "required": ["op", "table_id", "row_id"],
+      "additionalProperties": false,
+      "examples": [{ "op": "delete_row", "table_id": "tb-loads", "row_id": "r2", "page_id": "p0" }]
+    },
+    "insert_column": {
+      "description": "Add a column in front of column `before` (at the end without it), with optional cells {row id: cell}. col_id is yours to choose; in a batch \"\" has the host assign one.",
+      "type": "object",
+      "properties": {
+        "op": { "const": "insert_column" },
+        "table_id": { "$ref": "#/$defs/object_id" },
+        "col_id": { "$ref": "#/$defs/table_part_id" },
+        "before": { "anyOf": [{ "$ref": "#/$defs/table_part_ref" }, { "type": "null" }], "default": null },
+        "width": { "type": "number", "minimum": 16, "default": 120 },
+        "align": { "$ref": "#/$defs/align", "default": "left" },
+        "cells": { "$ref": "#/$defs/table_cells_by_id" },
+        "page_id": { "$ref": "#/$defs/page_id" }
+      },
+      "required": ["op", "table_id", "col_id"],
+      "additionalProperties": false,
+      "examples": [
+        {
+          "op": "insert_column",
+          "table_id": "tb-loads",
+          "col_id": "c-note",
+          "width": 140,
+          "align": "left",
+          "cells": { "r1": { "blocks": [{ "kind": "p", "indent": 0, "runs": [{ "text": "Note" }] }] } },
+          "page_id": "p0"
+        }
+      ]
+    },
+    "delete_column": {
+      "description": "Remove a column and its cells; the columns after it shift left. A table keeps at least one column. STALE when a cell of the column changed since the base revision.",
+      "type": "object",
+      "properties": {
+        "op": { "const": "delete_column" },
+        "table_id": { "$ref": "#/$defs/object_id" },
+        "col_id": { "$ref": "#/$defs/table_part_ref" },
+        "page_id": { "$ref": "#/$defs/page_id" }
+      },
+      "required": ["op", "table_id", "col_id"],
+      "additionalProperties": false,
+      "examples": [{ "op": "delete_column", "table_id": "tb-loads", "col_id": "c2", "page_id": "p0" }]
+    },
+    "set_column": {
+      "description": "Change a column's width and/or align; absent fields stay. Rows are laid out again in the new width.",
+      "type": "object",
+      "properties": {
+        "op": { "const": "set_column" },
+        "table_id": { "$ref": "#/$defs/object_id" },
+        "col_id": { "$ref": "#/$defs/table_part_ref" },
+        "width": { "type": "number", "minimum": 16 },
+        "align": { "$ref": "#/$defs/align" },
+        "page_id": { "$ref": "#/$defs/page_id" }
+      },
+      "required": ["op", "table_id", "col_id"],
+      "anyOf": [{ "required": ["width"] }, { "required": ["align"] }],
+      "additionalProperties": false,
+      "examples": [{ "op": "set_column", "table_id": "tb-loads", "col_id": "c2", "width": 110, "align": "center", "page_id": "p0" }]
+    },
+    "set_table_style": {
+      "description": "Change the table's style; absent fields stay. header_fill null draws the header with no fill; header_rows above the number of rows means every row.",
+      "type": "object",
+      "properties": {
+        "op": { "const": "set_table_style" },
+        "table_id": { "$ref": "#/$defs/object_id" },
+        "border_color": { "$ref": "#/$defs/color" },
+        "border_width": { "type": "number", "minimum": 0, "maximum": 64 },
+        "cell_padding": { "type": "number", "minimum": 0, "maximum": 200 },
+        "font_size": { "type": "number", "exclusiveMinimum": 0, "maximum": 1000 },
+        "text_color": { "$ref": "#/$defs/color" },
+        "header_fill": { "$ref": "#/$defs/paint" },
+        "header_rows": { "type": "integer", "minimum": 0 },
+        "page_id": { "$ref": "#/$defs/page_id" }
+      },
+      "required": ["op", "table_id"],
+      "minProperties": 3,
+      "additionalProperties": false,
+      "examples": [
+        { "op": "set_table_style", "table_id": "tb-loads", "page_id": "p0", "border_color": "#2f5d50", "border_width": 1.5, "cell_padding": 6, "font_size": 18, "header_rows": 1 },
+        { "op": "set_table_style", "table_id": "tb-loads", "page_id": "p0", "header_fill": null }
       ]
     }
   }

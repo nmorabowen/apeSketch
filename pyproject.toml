@@ -45,6 +45,8 @@ dev = [
     "reportlab>=4.0",
     # The MCP server's tests (tests/agent/test_server.py skips without it).
     "mcp>=2.0,<3",
+    # Math rendering and tests/test_math.py (see [math]; those tests skip without it).
+    "typst>=0.15,<0.16",
 ]
 # The MCP door, `python -m apeSketch.agent` (ADR 0016 §5, spec 0.7). MIT. Only
 # `apeSketch.agent.server` imports it. 2.x: its low-level server API (handlers passed
@@ -58,6 +60,15 @@ mcp = [
 render = [
     "resvg-py>=0.2",
     "reportlab>=4.0",
+]
+# Math (spec 1 item 11, ADR 0016 A1): Typst math rendered on the host to SVG by
+# typst-py (Apache-2.0, checked 2026-12 on its repo's LICENSE and Cargo.toml; it
+# bundles Typst 0.15, Apache-2.0, and its fonts: Libertinus, New Computer Modern,
+# DejaVu Sans Mono, all OFL/free). Windows wheels, no system libraries. Pinned to
+# a minor: the bundled fonts and layout set equation sizes, which boards store.
+# Without it math ops are refused UNAVAILABLE and math draws as its source.
+math = [
+    "typst>=0.15,<0.16",
 ]
 # Kept as an alias: host extras are now the default install.
 host = [
@@ -83,7 +94,7 @@ where = ["src"]
 "apeSketch" = ["py.typed"]
 "apeSketch.schema" = ["*.json"]
 "apeSketch.agent" = ["SKILL.md"]
-"apeSketch.host" = ["static/*", "static/fonts/*"]
+"apeSketch.host" = ["static/*", "static/fonts/*", "static/kinds/*"]
 
 [tool.pytest.ini_options]
 minversion = "8.0"

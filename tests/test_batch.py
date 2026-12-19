@@ -10,10 +10,14 @@ from typing import Any
 
 import pytest
 
+from apeSketch import mathrender
 from apeSketch import session as session_mod
 from apeSketch.document import BatchResult, Document
 from apeSketch.errors import BatchError, DocumentError, IdempotencyConflict, StaleError
 from apeSketch.history import History, make_revision
+from apeSketch.kinds.equation import EquationObject
+from apeSketch.kinds.frame import FrameObject
+from apeSketch.kinds.table import TableObject
 from apeSketch.ops import (
     AddImage,
     AddStroke,
@@ -29,7 +33,7 @@ from apeSketch.ops import (
 from apeSketch.ops._base import REGISTRY, Footprint, OpIds, actor_tag, is_agent, op_ids, register
 from apeSketch.schema import BATCH_SCHEMA, DOCUMENT_SCHEMA, all_schemas, load_schema
 from apeSketch.session import SketchSession, error_response
-from apeSketch.types import InkPoint
+from apeSketch.types import ConnectorEnd, ConnectorObject, InkPoint, ShapeObject
 from livehost import LiveHost
 
 PTS = (InkPoint(1.0, 2.0, 0.0, 0.5), InkPoint(30.0, 40.0, 16.0, 0.5))
@@ -40,7 +44,11 @@ BAD: dict[str, Any] = {"op": "erase_text", "text_id": "no-such-text"}
 
 
 def _board() -> Document:
-    """A page with every kind, by two authors, one stroke still open. Revision 6."""
+    """A page with every kind, by two authors, one stroke still open. Revision 6.
+
+    Agent A's empty frame ``f-a`` is put on the page directly, with no
+    revision, so the revision numbers the tests below count stay as they were.
+    """
     doc = Document()
     doc.apply(
         AddText(text_id="t-a", content="alpha", x=10, y=10, width=200, height=40, author="human")
@@ -52,8 +60,43 @@ def _board() -> Document:
     doc.apply(AddStroke(stroke_id="s-a", points=PTS, author="human"))
     doc.apply(AddStroke(stroke_id="s-b", points=PTS, author=A))
     doc.apply(BeginStroke(stroke_id="s-open", author="human"))
+    doc.page().add(FrameObject(frame_id="f-a", x=300, y=0, width=200, height=150, author=A))
     assert doc.revision == 6
+    # A shape too, put on the page directly so the revision stays 6 (the tests count on it).
+    doc.page().add(
+        ShapeObject(shape_id="sh-a", x=10, y=120, width=120, height=50, content="gamma",
+                    author="human")
+    )
+    # And a connector from the shape to a free point, the same way.
+    doc.page().add(
+        ConnectorObject(connector_id="c-a", start=ConnectorEnd(object_id="sh-a"),
+                        end=ConnectorEnd.free(400, 300), author="human")
+    )
+    # And an equation (spec 11), the same way.
+    doc.page().add(
+        EquationObject(equation_id="eq-a", source="x^2", x=400, y=300, width=40, height=30,
+                       author="human")
+    )
+    # And a table (spec 13): two columns, a header row and a body row.
+    doc.page().add(
+        TableObject.from_dict({
+            "id": "tb-a", "kind": "table", "table_id": "tb-a", "x": 500, "y": 400,
+            "columns": [{"id": "c1", "width": 100}, {"id": "c2", "width": 60}],
+            "rows": [{"id": "r1", "cells": {"c1": "Load", "c2": "kN"}},
+                     {"id": "r2", "cells": {"c1": "Dead", "c2": "12"}}],
+            "header_rows": 1, "author": "human",
+        })
+    )
     return doc
+
+
+MATH_OPS = frozenset({"add_equation", "set_equation_source"})
+"""Ops that render with Typst: their cases skip without the [math] extra."""
+
+
+def _needs_math(op: dict[str, Any]) -> None:
+    if op["op"] in MATH_OPS and not mathrender.available():
+        pytest.skip("the [math] extra (typst) is not installed")
 
 
 # One valid op of every registered kind against ``_board()``.
@@ -70,6 +113,7 @@ EVERY_OP: list[dict[str, Any]] = [
     {"op": "erase_image", "image_id": "i-a"},
     {"op": "transform_image", "image_id": "i-a", "x": 9, "y": 9, "width": 8, "height": 7},
     {"op": "set_image_lock", "image_id": "i-a", "locked": True},
+    {"op": "replace_image_source", "image_id": "i-a", "asset_id": "a2"},
     {"op": "add_text", "text_id": "n-t", "content": "new", "width": 100, "height": 30},
     {"op": "set_text_content", "text_id": "t-a", "content": "changed"},
     {"op": "set_text_style", "text_id": "t-a", "bold": True},
@@ -77,7 +121,48 @@ EVERY_OP: list[dict[str, Any]] = [
     {"op": "erase_text", "text_id": "t-a"},
     {"op": "set_text_lock", "text_id": "t-a", "locked": True},
     {"op": "move_strokes", "stroke_ids": ["s-a", "s-b"], "dx": 4, "dy": -2},
-    {"op": "set_stroke_style", "stroke_ids": ["s-a"], "color": "#ff0000"},
+    {
+        "op": "set_stroke_style",
+        "stroke_ids": ["s-a"],
+        "color": "#ff0000",
+        "dash": "dashed",
+        "head_end": "arrow",
+        "closed": True,
+        "fill": "#cfe8ff",
+    },
+    {"op": "add_frame", "frame_id": "n-f", "width": 300, "height": 200, "children": ["t-a"]},
+    {"op": "set_frame", "frame_id": "f-a", "title": "Loads", "add": ["s-a"]},
+    {"op": "erase_frame", "frame_id": "f-a"},
+    {"op": "move", "ids": ["t-a", "s-b"], "dx": 3, "dy": 4},
+    {"op": "erase", "ids": ["i-a", "s-b"]},
+    {"op": "reorder", "ids": ["s-a"], "to": "back"},
+    {"op": "set_lock", "ids": ["s-a", "i-a"], "locked": True},
+    {"op": "group", "group_id": "n-g", "ids": ["t-a", "s-a"]},
+    {"op": "ungroup", "ids": ["t-a"]},
+    {"op": "add_shape", "shape_id": "n-sh", "shape": "pill", "width": 100, "height": 30,
+     "content": "box"},
+    {"op": "set_shape_style", "shape_id": "sh-a", "fill": "#ffeecc", "dash": "dotted"},
+    {"op": "set_shape_text", "shape_id": "sh-a", "content": "changed"},
+    {"op": "transform_shape", "shape_id": "sh-a", "x": 3, "y": 4, "width": 90, "height": 40},
+    {"op": "erase_shape", "shape_id": "sh-a"},
+    {"op": "add_equation", "equation_id": "n-eq", "source": "M_u <= phi M_n", "x": 5, "y": 6},
+    {"op": "set_equation_source", "equation_id": "eq-a", "source": "x^3", "font_size": 30},
+    {"op": "add_connector", "connector_id": "n-c", "start": {"object_id": "t-a"},
+     "end": {"x": 5, "y": 6}, "label": "to t-a"},
+    {"op": "set_connector_ends", "connector_id": "c-a", "end": {"object_id": "i-a",
+                                                                "side": "left"}},
+    {"op": "set_connector_style", "connector_id": "c-a", "route": "elbow", "head_start": "dot"},
+    {"op": "erase_connector", "connector_id": "c-a"},
+    {"op": "add_table", "table_id": "n-tb", "columns": 2, "rows": [["a", "b"], ["c"]]},
+    {"op": "set_cell", "table_id": "tb-a", "row_id": "r2", "col_id": "c1", "content": "changed"},
+    {"op": "insert_row", "table_id": "tb-a", "row_id": "n-r", "before": "r2",
+     "cells": {"c2": "new"}},
+    {"op": "delete_row", "table_id": "tb-a", "row_id": "r2"},
+    {"op": "insert_column", "table_id": "tb-a", "col_id": "n-col", "before": "c2", "width": 70,
+     "cells": {"r1": "note"}},
+    {"op": "delete_column", "table_id": "tb-a", "col_id": "c1"},
+    {"op": "set_column", "table_id": "tb-a", "col_id": "c2", "width": 90, "align": "right"},
+    {"op": "set_table_style", "table_id": "tb-a", "border_width": 2, "header_rows": 0},
 ]
 
 
@@ -115,6 +200,17 @@ def test_every_op_declares_what_it_touches() -> None:
         "add_stroke": "stroke_id",
         "add_image": "image_id",
         "add_text": "text_id",
+        "add_frame": "frame_id",
+        "group": "group_id",
+        "add_shape": "shape_id",
+        "add_equation": "equation_id",
+        "add_connector": "connector_id",
+        "add_table": "table_id",
+    }
+    # A new row or column gets its id the same way but is no page object (Footprint.assigns).
+    assert {kind: fp.assigns for kind, fp in by_kind.items() if fp.assigns} == {
+        "insert_row": "row_id",
+        "insert_column": "col_id",
     }
     assert {kind for kind, fp in by_kind.items() if fp.pen} == {
         "begin_stroke",
@@ -128,8 +224,8 @@ def test_every_op_declares_what_it_touches() -> None:
     assert {kind for kind, fp in by_kind.items() if fp.every_object} == {"clear_page"}
     # Every other op names the existing objects it works on.
     for kind, fp in by_kind.items():
-        assert fp.creates or fp.targets or fp.whole_page, kind
-        for name in (fp.creates, *fp.targets):
+        assert fp.creates or fp.targets or fp.whole_page or fp.within, kind
+        for name in (fp.creates, fp.assigns, *fp.targets, *fp.within):
             assert name is None or name in op_to_dict(op_from_dict(_case(kind))), (kind, name)
 
 
@@ -172,6 +268,7 @@ def test_actor_tags() -> None:
 
 @pytest.mark.parametrize("op", EVERY_OP, ids=lambda op: op["op"])
 def test_a_batch_of_one_op_does_what_apply_does(op: dict[str, Any]) -> None:
+    _needs_math(op)
     single = _board()
     single.apply_dict(copy.deepcopy(op))
     batched = _board()
@@ -184,6 +281,7 @@ def test_a_batch_of_one_op_does_what_apply_does(op: dict[str, Any]) -> None:
 
 @pytest.mark.parametrize("op", EVERY_OP, ids=lambda op: op["op"])
 def test_any_op_followed_by_a_failing_op_changes_nothing(op: dict[str, Any]) -> None:
+    _needs_math(op)
     doc = _board()
     before = _state(doc)
     with pytest.raises(BatchError) as err:
@@ -339,11 +437,16 @@ def test_page_copy_is_independent_for_every_kind() -> None:
     twin.images["i-a"].x = 999.0
     twin.texts["t-a"].blocks[0].runs[0].text = "edited"
     twin.texts["t-a"].blocks.append(twin.texts["t-a"].blocks[0].copy())
+    twin.tables["tb-a"].columns[0].width = 999.0
+    twin.tables["tb-a"].rows[1].cells["c1"].blocks[0].runs[0].text = "edited"
+    del twin.tables["tb-a"].rows[0]
     twin.remove("t-b")
     twin.restack(list(reversed(twin.z_order)))
     twin.background = "#000000"
     assert json.dumps(page.to_dict()) == before
-    assert {obj.kind for obj in page.objects()} == {"stroke", "image", "text"}
+    assert {obj.kind for obj in page.objects()} == {
+        "stroke", "image", "text", "shape", "frame", "equation", "connector", "table"
+    }
 
 
 # ---------------------------------------------------------------- stale and rebase
@@ -731,9 +834,10 @@ def test_an_agent_clearing_the_page_must_name_everything_it_did_not_make() -> No
     doc = _board()
     with pytest.raises(BatchError) as err:
         doc.apply_batch([{"op": "clear_page"}], author=A)
-    assert err.value.foreign == ("t-a", "i-a", "s-a", "s-open")
+    assert err.value.foreign == ("t-a", "i-a", "s-a", "s-open", "sh-a", "c-a", "eq-a", "tb-a")
     doc.apply_batch(
-        [{"op": "clear_page"}], author=A, allow_foreign=["t-a", "i-a", "s-a", "s-open", "x"]
+        [{"op": "clear_page"}], author=A,
+        allow_foreign=["t-a", "i-a", "s-a", "s-open", "sh-a", "c-a", "eq-a", "tb-a", "x"],
     )
     assert doc.page().z_order == []
 
@@ -1337,8 +1441,9 @@ def test_batch_schema_names_every_creating_op_and_its_id_field() -> None:
         op = branch["properties"]["op"]
         for kind in op.get("enum", [op.get("const")]):
             in_schema[kind] = id_field
-    in_code = {kind: cls.footprint.creates for kind, cls in REGISTRY.items()
-               if cls.footprint.creates}
+    in_code = {kind: cls.footprint.creates or cls.footprint.assigns
+               for kind, cls in REGISTRY.items()
+               if cls.footprint.creates or cls.footprint.assigns}
     assert in_schema == in_code
 
 

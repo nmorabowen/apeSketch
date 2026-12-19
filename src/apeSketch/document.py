@@ -8,12 +8,19 @@ JSON is replayed (or its pages read) and restacked into one z-order.
 
 Each op kind ``<kind>`` is handled by a ``_<kind>`` method on Document;
 ``_dispatch`` finds it by that naming convention. Adding an op means
-one op class (in ``apeSketch.ops``) plus one handler method here.
+one op class (in ``apeSketch.ops``) plus one handler method here, or an
+``apply(page)`` method on the op class itself, which ``_dispatch`` calls when
+Document has no ``_<kind>`` (the way for a new object kind's ops, so its lane
+does not edit this file; ``AProjects/guides/adding-an-object-kind.md``).
 
 ``apply`` commits one op as one revision. ``apply_batch`` commits several
 ops as one revision, all or none (ADR 0016 §3, §9). A handler reaches its
 page only through ``_ensure_page``: inside a batch that is a private copy
 of the page, swapped in when every op has succeeded.
+
+Math is never compiled under the lock: both render the math their ops carry
+first (``prepare_math``, ``mathrender.prepare``) and take the lock after, so
+a slow equation holds up its own writer only.
 """
 
 from __future__ import annotations
@@ -21,11 +28,12 @@ from __future__ import annotations
 import json
 import os
 import threading
-from collections.abc import Collection, Mapping, Sequence
-from dataclasses import dataclass
+from collections.abc import Collection, Iterable, Mapping, Sequence
+from dataclasses import dataclass, replace
 from pathlib import Path
 from typing import Any, cast
 
+from apeSketch import limits, mathrender, structure
 from apeSketch.errors import BatchError, DocumentError, StaleError
 from apeSketch.history import Changes, History, Revision, make_revision
 from apeSketch.ops import (
@@ -56,7 +64,21 @@ from apeSketch.ops import (
     op_from_dict,
     op_to_dict,
 )
-from apeSketch.ops._base import OpIds, actor_tag, is_agent, op_ids, resolve_batch
+from apeSketch.ops._base import (
+    REGISTRY,
+    Footprint,
+    OpIds,
+    actor_tag,
+    batch_strings,
+    bound_to,
+    edited_ids,
+    erased_ids,
+    is_agent,
+    op_ids,
+    part_id,
+    part_tag,
+    resolve_batch,
+)
 from apeSketch.substrate import canonical_json, write_text_atomic
 from apeSketch.types import (
     ImageObject,
@@ -85,6 +107,24 @@ def _history_records(raw: object) -> list[Revision]:
         except (KeyError, TypeError, ValueError) as exc:
             raise DocumentError(f"invalid history entry: {exc}") from exc
     return records
+
+
+def _page_of(op: object) -> str:
+    page_id = getattr(op, "page_id", None)
+    return page_id if isinstance(page_id, str) else ""
+
+
+def _merged(first: OpIds, second: OpIds) -> OpIds:
+    """``first`` with the targets and dependents of ``second`` it lacks (another page state)."""
+    extra = tuple(oid for oid in second.targets if oid not in first.targets)
+    more = tuple(oid for oid in second.dependents if oid not in first.dependents)
+    if not extra and not more:
+        return first
+    return replace(
+        first,
+        targets=(*first.targets, *extra),
+        dependents=(*first.dependents, *more),
+    )
 
 
 def _str_keyed(value: object) -> dict[str, Any] | None:
@@ -211,10 +251,31 @@ class Document:
         page = self.page(page_id)
         return [page.strokes[sid] for sid in page.stroke_order if sid in page.strokes]
 
+    def prepare_math(self, ops: Iterable[object]) -> mathrender.Pins:
+        """Render the math ``ops`` (ops or wire dicts) carry, now: call before taking the lock.
+
+        The answers stay pinned to this thread until the returned
+        ``mathrender.Pins`` is released (``with``), so applying the ops under
+        the lock reads them back without compiling. Refuses
+        (``mathrender.MathSourceError``) an op or batch carrying more math
+        than ``mathrender.MAX_OP_MATH_SOURCES`` / ``MAX_OP_MATH_CHARS``.
+        """
+        requests = [
+            request
+            for op in ops
+            for request in mathrender.op_requests(op, self._peek_equation, REGISTRY)
+        ]
+        return mathrender.prepare(requests)
+
+    def _peek_equation(self, page_id: str, equation_id: str) -> object:
+        """The object ``equation_id`` on ``page_id``, read without the lock (a render guess)."""
+        page = self._pages.get(page_id)
+        return None if page is None else page.get(equation_id)
+
     def apply(self, op: Op) -> None:
         """Apply one op as one revision. Never refused as stale."""
-        with self._lock:
-            ids = op_ids(op)
+        with self.prepare_math((op,)), self._lock, mathrender.locked():
+            ids = op_ids(op, self._peek_page(getattr(op, "page_id", None)))
             self._dispatch(op)
             self._revision += 1
             author: object = getattr(op, "author", None)
@@ -233,6 +294,50 @@ class Document:
 
     def apply_dict(self, data: dict[str, Any]) -> None:
         self.apply(op_from_dict(data))
+
+    def may_restore(self, data: Mapping[str, Any]) -> bool:
+        """Whether ``data`` only brings back an object this document erased, as it was authored.
+
+        A person's undo re-creates what they erased with its original author,
+        which may be an agent; the host refuses a person who names an agent
+        author except here: a creating op whose id is not on its page now and
+        that, applied to a scratch copy of the page, makes exactly the object
+        that page erased (same kind, content, geometry and author; ``z`` aside).
+        So the exception restores an agent's work; it never puts new words
+        under an agent's name. The record goes once the id is back.
+        """
+        name: object = data.get("op")
+        cls = REGISTRY.get(name) if isinstance(name, str) else None
+        field_name = cls.footprint.creates if cls is not None else None
+        if field_name is None:
+            return False
+        obj_id: object = data.get(field_name)
+        author: object = data.get("author")
+        page_id: object = data.get("page_id")
+        if not isinstance(obj_id, str) or not obj_id or not isinstance(author, str):
+            return False
+        with self._lock:
+            pid = page_id if isinstance(page_id, str) and page_id else "p0"
+            page = self._pages.get(pid)
+            if page is None or page.get(obj_id) is not None:
+                return False
+            before = page.erased.get(obj_id)
+            if before is None or before.get("author") != author:
+                return False
+            scratch = Document()
+            scratch._pages = {pid: page.copy()}
+            scratch._active_page_id = pid
+        try:
+            scratch.apply_dict(dict(data))
+        except Exception:  # noqa: BLE001 - any refusal means "not a restore"
+            return False
+        made = scratch._pages[pid].get(obj_id)
+        if made is None:
+            return False
+        after = made.to_dict()
+        return {k: v for k, v in after.items() if k != "z"} == {
+            k: v for k, v in before.items() if k != "z"
+        }
 
     def apply_batch(
         self,
@@ -268,8 +373,15 @@ class Document:
         page never sees half a batch, a failed batch has nothing to undo, and a
         new op needs no inverse. The cost is one page copy per batch
         (``Page.copy``: every object once, the points themselves shared).
+
+        The batch's math is rendered before the lock is taken
+        (``prepare_math``); too much of it is a :class:`BatchError` too.
         """
-        with self._lock:
+        try:
+            pins = self.prepare_math(ops)
+        except mathrender.MathSourceError as exc:
+            raise BatchError(str(exc)) from exc
+        with pins, self._lock, mathrender.locked():
             if self._staged is not None:
                 raise DocumentError("a batch is already being applied")
             if isinstance(base_revision, bool) or (
@@ -283,15 +395,33 @@ class Document:
                 raise BatchError("a batch needs at least one op")
 
             resolved, assigned, counters = self._resolve_batch(ops, author)
-            footprints = [op_ids(op) for op in resolved]
+            # What each op touches on the pages as they are now, carried
+            # objects included (a moved frame's children): staleness and
+            # allow_foreign are judged on these, before anything runs...
+            footprints = [op_ids(op, self._pages.get(_page_of(op))) for op in resolved]
             if base_revision is not None:
                 self._refuse_stale(base_revision, footprints)
             self._refuse_foreign(footprints, author, allow_foreign)
 
             staged: dict[str, Page] = {}
             self._staged = staged
+            recorded: list[OpIds] = []
+            made: set[tuple[str, str]] = set()
             try:
                 for index, op in enumerate(resolved):
+                    # ...and again on the page as the batch left it for this op:
+                    # an earlier op may have changed what it carries (joined a
+                    # group, filled a frame), and that must not slip past either.
+                    now = op_ids(op, self._peek_page(_page_of(op)))
+                    if base_revision is not None:
+                        self._refuse_stale(base_revision, [now], made=made)
+                    self._refuse_foreign(
+                        [now], author, allow_foreign, made=made, offset=index
+                    )
+                    # The journal names both.
+                    recorded.append(_merged(footprints[index], now))
+                    if now.created is not None:
+                        made.add((now.page_id, now.created))
                     try:
                         self._dispatch(op)
                     except BatchError:
@@ -306,7 +436,7 @@ class Document:
             rebased = base_revision is not None and base_revision < self._revision
             self._revision += 1
             revision = make_revision(
-                self._revision, "batch", footprints, author=author, note=note
+                self._revision, "batch", recorded, author=author, note=note
             )
             self._history.record(revision)
             return BatchResult(
@@ -323,12 +453,65 @@ class Document:
         with self._lock:
             return self._history.since(rev, current=self._revision)
 
+    def _peek_page(self, page_id: object) -> Page | None:
+        """The page ``page_id`` as the current op sees it (the batch's copy), never made."""
+        if not isinstance(page_id, str):
+            return None
+        if self._staged is not None and page_id in self._staged:
+            return self._staged[page_id]
+        return self._pages.get(page_id)
+
+    def _refuse_locked(self, op: Op) -> None:
+        """A locked object refuses every op that changes it, whoever sends it (spec item 10).
+
+        Which ids an op changes is its footprint (``Footprint.edits``, plus
+        what it carries). A batch may unlock an object and then change it: the
+        check reads the batch's copy of the page as earlier ops left it.
+        """
+        page = self._peek_page(getattr(op, "page_id", None))
+        if page is None:
+            return
+        for obj_id in edited_ids(op, page):
+            obj = page.get(obj_id)
+            if obj is not None and obj.locked:
+                raise DocumentError(f"{obj.kind} {obj_id!r} is locked")
+
     def _dispatch(self, op: Op) -> None:
+        self._refuse_locked(op)
+        mathrender.require_op(op)  # inline math must render here (spec item 11)
+        page_id: object = getattr(op, "page_id", None)
+        # A connector end bound to an object the op erases is freed where it was
+        # (kinds/connector.py): note those ends first. Only those: pinning routes
+        # a connector, and an op that erases nothing (live ink, an edit) pins none.
+        footprint = getattr(type(op), "footprint", None)
+        page = self._peek_page(page_id)
+        pins: dict[str, object] = {}
+        if page is not None and not (isinstance(footprint, Footprint) and footprint.pen):
+            try:
+                erased = erased_ids(op, page)
+            except DocumentError:
+                erased = ()  # the op refuses when it runs
+            if erased:
+                pins = structure.pin_bindings(page, only=bound_to(page, erased))
+        self._run(op, page_id)
+        if pins:
+            after = self._peek_page(page_id)
+            if after is not None:
+                structure.release_bindings(after, pins)
+
+    def _run(self, op: Op, page_id: object) -> None:
         kind = getattr(op, "kind", None)
         handler = getattr(self, f"_{kind}", None) if isinstance(kind, str) else None
-        if handler is None or not callable(handler):
-            raise DocumentError(f"unknown op type {type(op)!r}")
-        handler(op)
+        if handler is not None and callable(handler):
+            handler(op)
+            return
+        # An op class may carry its own handler instead: ``apply(page)`` changes
+        # the page it names (the copy, inside a batch) or raises DocumentError.
+        apply: object = getattr(op, "apply", None)
+        if callable(apply) and isinstance(page_id, str):
+            apply(self._ensure_page(page_id))
+            return
+        raise DocumentError(f"unknown op type {type(op)!r}")
 
     def _resolve_batch(
         self, ops: Sequence[Op | Mapping[str, Any]], author: str
@@ -358,7 +541,34 @@ class Document:
                     continue
                 return candidate
 
-        wire, assigned = resolve_batch(items, author=author, assign=assign)
+        ptag = part_tag(author)
+        counters.setdefault(ptag, self._id_counters.get(ptag, 0))
+        mentioned: set[str] | None = None
+
+        def assign_part(taken: Collection[str], owner: str | None, page_id: str) -> str:
+            # A row or column id must be free in its own table: not one it has
+            # (they are not page objects, and a reloaded Document's counters
+            # start again at 0), not one the batch names, not one the journal
+            # saw in that table (a deleted row's old writers stay STALE).
+            nonlocal mentioned
+            if mentioned is None:
+                mentioned = batch_strings(items)
+            page = self._pages.get(page_id)
+            obj = page.get(owner) if page is not None and owner is not None else None
+            parts_of: object = getattr(obj, "part_ids", None)
+            existing = cast("Collection[str]", parts_of()) if callable(parts_of) else ()
+            while True:
+                counters[ptag] += 1
+                candidate = f"{ptag}-{counters[ptag]}"
+                if candidate in taken or candidate in existing or candidate in mentioned:
+                    continue
+                if owner is not None and self._history.knows(part_id(owner, candidate)):
+                    continue
+                return candidate
+
+        wire, assigned = resolve_batch(
+            items, author=author, assign=assign, assign_part=assign_part
+        )
         resolved: list[Op] = []
         for index, item in enumerate(wire):
             try:
@@ -367,7 +577,13 @@ class Document:
                 raise BatchError(str(exc), index=index) from exc
         return resolved, assigned, counters
 
-    def _refuse_stale(self, base_revision: int, footprints: Sequence[OpIds]) -> None:
+    def _refuse_stale(
+        self,
+        base_revision: int,
+        footprints: Sequence[OpIds],
+        *,
+        made: Collection[tuple[str, str]] = (),
+    ) -> None:
         if base_revision > self._revision:
             raise StaleError(
                 f"base_revision {base_revision} is ahead of revision {self._revision}; "
@@ -376,7 +592,7 @@ class Document:
             )
         if base_revision == self._revision:
             return
-        changed, pages = self._history.changed_since(base_revision, footprints)
+        changed, pages = self._history.changed_since(base_revision, footprints, made=made)
         if changed or pages:
             what = ", ".join([*changed, *(f"page {page_id}" for page_id in pages)])
             raise StaleError(
@@ -387,20 +603,32 @@ class Document:
             )
 
     def _refuse_foreign(
-        self, footprints: Sequence[OpIds], author: str, allow_foreign: Collection[str]
+        self,
+        footprints: Sequence[OpIds],
+        author: str,
+        allow_foreign: Collection[str],
+        *,
+        made: Collection[tuple[str, str]] = (),
+        offset: int = 0,
     ) -> None:
-        """An agent may change another actor's object only when the batch lists its id."""
+        """An agent may change another actor's object only when the batch lists its id.
+
+        Objects are looked up on the page each op sees (the batch's copy once
+        it has one). ``made`` holds what earlier ops of the batch created, and
+        ``offset`` is the batch index of ``footprints[0]``.
+        """
         if not is_agent(author):
             return
         allowed = frozenset(allow_foreign)
         foreign: dict[str, None] = {}
         first: int | None = None
-        made: set[tuple[str, str]] = set()
-        for index, ids in enumerate(footprints):
-            page = self._pages.get(ids.page_id)
+        made = set(made)
+        for index, ids in enumerate(footprints, start=offset):
+            page = self._peek_page(ids.page_id)
             if page is not None:
-                names = page.z_order if ids.every_object else ids.targets
-                for obj_id in names:
+                # clear_page's targets are what it erases (ClearPage.expand).
+                # ...and an object changed in part (a table's cell) is changed.
+                for obj_id in (*ids.targets, *ids.within):
                     if (ids.page_id, obj_id) in made or obj_id in allowed:
                         continue
                     obj = page.get(obj_id)
@@ -468,7 +696,7 @@ class Document:
         stroke.open = False
 
     def _erase_stroke(self, op: EraseStroke) -> None:
-        # Like images and text, a lock stops edits and moves, not a whole erase.
+        # A locked stroke is refused before this runs (_refuse_locked).
         page = self._ensure_page(op.page_id)
         self._stroke(page, op.stroke_id)
         page.remove(op.stroke_id)
@@ -499,8 +727,9 @@ class Document:
         stroke.open = False
 
     def _clear_page(self, op: ClearPage) -> None:
+        # Locked objects stay, and what a locked frame holds (ClearPage).
         page = self._ensure_page(op.page_id)
-        page.clear()
+        page.retain(structure.kept_by_clear(page))
 
     def _set_background(self, op: SetBackground) -> None:
         page = self._ensure_page(op.page_id)
@@ -648,13 +877,14 @@ class Document:
         page = self._ensure_page(op.page_id)
         strokes = [self._stroke(page, sid, edit=True) for sid in op.stroke_ids]
         for stroke in strokes:
-            old = stroke.style
-            stroke.style = StrokeStyle(
-                color=op.color if op.color is not None else old.color,
-                width=op.width if op.width is not None else old.width,
-                kind=old.kind,
-                tip=old.tip,
-            )
+            changes: dict[str, Any] = {
+                name: getattr(op, name)
+                for name in ("color", "width", "dash", "head_start", "head_end", "closed")
+                if getattr(op, name) is not None
+            }
+            if op.fill is not None:
+                changes["fill"] = None if op.fill == "none" else op.fill
+            stroke.style = replace(stroke.style, **changes)
 
     def snapshot(self) -> DocumentSnapshot:
         """A consistent copy of the state, taken under the lock and cheap to take.
@@ -715,7 +945,8 @@ class Document:
             fields = _str_keyed(item)
             if fields is None:
                 raise DocumentError("ops entries must be objects")
-            ops_items.append(fields)
+            # A file from before the numeric bounds (apeSketch.limits) still opens.
+            ops_items.append(limits.repair_numbers(fields))
         pages_raw: object = data.get("pages")
 
         if ops_items and not (is_v1 and pages_raw is not None):
@@ -737,11 +968,13 @@ class Document:
             fields = _str_keyed(page_data)
             if not isinstance(pid, str) or fields is None:
                 raise DocumentError("invalid page entry")
+            # A number out of range (apeSketch.limits) is pulled to its bound: an old board opens.
+            fields = limits.repair_numbers(fields)
             try:
                 page = Page.from_dict(fields) if is_v1 else Page.from_v0_dict(fields)
             except DocumentError:
                 raise
-            except ValueError as exc:
+            except (ValueError, OverflowError) as exc:
                 raise DocumentError(f"page {pid!r}: {exc}") from exc
             if page.page_id != pid:
                 raise DocumentError(f"page keyed {pid!r} has page_id {page.page_id!r}")
@@ -774,9 +1007,14 @@ class Document:
         """Write the document atomically and deterministically.
 
         A reader never sees half a file, and saving an unchanged document
-        twice gives identical bytes (see ``substrate.canonical_json``).
+        twice gives identical bytes (see ``substrate.canonical_json``). A
+        document holding a non-finite number is refused, never written.
         """
-        write_text_atomic(path, canonical_json(self.to_dict()))
+        try:
+            text = canonical_json(self.to_dict())
+        except ValueError as exc:
+            raise DocumentError(f"not saved: {exc}") from exc
+        write_text_atomic(path, text)
 
     @classmethod
     def load(cls, path: str | Path) -> Document:

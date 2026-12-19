@@ -17,12 +17,12 @@ Not thread-safe: ``SketchSession`` guards the store with its write lock.
 
 from __future__ import annotations
 
-import math
 import time
 from collections.abc import Callable, Collection, Mapping, Sequence
 from dataclasses import dataclass
 from typing import Any, cast
 
+from apeSketch import limits
 from apeSketch.errors import DocumentError
 
 CLAIM_TTL_MAX = 600.0
@@ -73,13 +73,13 @@ class Claim:
         }
 
 
-def _number(value: object, what: str) -> float:
+def _number(value: object, what: str, limit: float = limits.WIRE_NUMBER_MAX) -> float:
     if isinstance(value, bool) or not isinstance(value, (int, float)):
         raise ClaimError(f"{what} must be a number")
-    number = float(value)
-    if not math.isfinite(number):
-        raise ClaimError(f"{what} must be a finite number")
-    return number
+    try:
+        return limits.finite(what, value, limit)  # never OverflowError (a huge integer)
+    except DocumentError as exc:
+        raise ClaimError(str(exc)) from exc
 
 
 def parse_region(raw: object) -> tuple[float, float, float, float]:
@@ -94,7 +94,8 @@ def parse_region(raw: object) -> tuple[float, float, float, float]:
         raise ClaimError("region must be {x, y, width, height}")
     if len(values) != 4:
         raise ClaimError("region must be {x, y, width, height}")
-    x, y, w, h = (_number(v, "region") for v in values)
+    x, y = (_number(v, "region", limits.COORD_MAX) for v in values[:2])
+    w, h = (_number(v, "region", limits.SIZE_MAX) for v in values[2:])
     if w <= 0 or h <= 0:
         raise ClaimError("region width and height must be greater than 0")
     return x, y, w, h

@@ -12,6 +12,7 @@ from urllib.request import ProxyHandler, Request, build_opener
 
 import pytest
 
+from apeSketch import textlayout
 from apeSketch.document import Document
 from apeSketch.geometry import BBox, bbox
 from apeSketch.host.instance import resolve_instance
@@ -46,15 +47,32 @@ def _text(width: float, content: str = "", **kw: Any) -> TextObject:
 # ----------------------------------------------------------------- fixture parity
 
 
-def test_fixture_has_thirty_cases() -> None:
-    assert len(CASES) == 30
-    assert len({c["id"] for c in CASES}) == 30
+def test_fixture_has_thirty_five_cases() -> None:
+    # 30 of text alone, 5 with inline math (spec item 11).
+    assert len(CASES) == 35
+    assert len({c["id"] for c in CASES}) == 35
+    assert sum(1 for c in CASES if _has_math(c)) == 5
+
+
+def _has_math(case: dict[str, Any]) -> bool:
+    return any(r.get("math") for b in case["text"]["blocks"] for r in b["runs"])
 
 
 @pytest.mark.parametrize("case", CASES, ids=[c["id"] for c in CASES])
-def test_wrap_matches_the_board(case: dict[str, Any]) -> None:
+def test_wrap_matches_the_board(case: dict[str, Any], monkeypatch: pytest.MonkeyPatch) -> None:
     spec = case["text"]
     expected = case["expected"]
+    # Inline math: the case's renders, as the harness files them for textwrap.js;
+    # a math run not listed has no render (laid out as its source).
+    renders = {
+        (m["source"], float(m["font_size"]), m["color"]): (m["width"], m["height"], m["baseline"])
+        for m in case.get("math", [])
+    }
+    monkeypatch.setattr(
+        textlayout,
+        "_math_metrics",
+        lambda source, font_size, color: renders.get((source, float(font_size), color)),
+    )
     layout = layout_blocks(
         parse_blocks(spec["blocks"]),
         width=spec["width"],

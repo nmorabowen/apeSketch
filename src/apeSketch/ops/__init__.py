@@ -10,10 +10,26 @@ from __future__ import annotations
 
 from typing import Any
 
+from apeSketch import limits
 from apeSketch.errors import DocumentError
 from apeSketch.ops._base import REGISTRY
-from apeSketch.ops.image import AddImage, EraseImage, SetImageLock, TransformImage
+from apeSketch.ops.connector import (
+    AddConnector,
+    EraseConnector,
+    SetConnectorEnds,
+    SetConnectorStyle,
+)
+from apeSketch.ops.equation import AddEquation, SetEquationSource
+from apeSketch.ops.frame import AddFrame, EraseFrame, SetFrame
+from apeSketch.ops.image import (
+    AddImage,
+    EraseImage,
+    ReplaceImageSource,
+    SetImageLock,
+    TransformImage,
+)
 from apeSketch.ops.page import ClearPage, SetBackground
+from apeSketch.ops.shape import AddShape, EraseShape, SetShapeStyle, SetShapeText, TransformShape
 from apeSketch.ops.stroke import (
     AddStroke,
     AppendPoints,
@@ -23,6 +39,17 @@ from apeSketch.ops.stroke import (
     MoveStrokes,
     ReplaceStrokePoints,
     SetStrokeStyle,
+)
+from apeSketch.ops.structure import Erase, Group, Move, Reorder, SetLock, Ungroup
+from apeSketch.ops.table import (
+    AddTable,
+    DeleteColumn,
+    DeleteRow,
+    InsertColumn,
+    InsertRow,
+    SetCell,
+    SetColumn,
+    SetTableStyle,
 )
 from apeSketch.ops.text import (
     AddText,
@@ -63,34 +90,92 @@ Op = (
     | SetTextLock
     | MoveStrokes
     | SetStrokeStyle
+    | AddFrame
+    | SetFrame
+    | EraseFrame
+    | Move
+    | Erase
+    | Reorder
+    | SetLock
+    | Group
+    | Ungroup
+    | ReplaceImageSource
+    | AddShape
+    | SetShapeStyle
+    | SetShapeText
+    | TransformShape
+    | EraseShape
+    | AddEquation
+    | SetEquationSource
+    | AddConnector
+    | SetConnectorEnds
+    | SetConnectorStyle
+    | EraseConnector
+    | AddTable
+    | SetCell
+    | InsertRow
+    | DeleteRow
+    | InsertColumn
+    | DeleteColumn
+    | SetColumn
+    | SetTableStyle
 )
 
 __all__ = [
+    "AddEquation",
+    "SetEquationSource",
     "OP_NAMES",
     "SCHEMA_ID",
     "SCHEMA_V0",
     "UNITS",
+    "AddConnector",
+    "AddFrame",
     "AddImage",
+    "AddShape",
     "AddStroke",
     "AddText",
     "AppendPoints",
     "BeginStroke",
     "ClearPage",
     "EndStroke",
+    "Erase",
+    "EraseConnector",
+    "EraseFrame",
     "EraseImage",
+    "EraseShape",
     "EraseStroke",
     "EraseText",
+    "Group",
+    "Move",
     "MoveStrokes",
     "Op",
+    "Reorder",
+    "ReplaceImageSource",
     "ReplaceStrokePoints",
     "SetBackground",
+    "SetConnectorEnds",
+    "SetConnectorStyle",
+    "SetFrame",
     "SetImageLock",
+    "SetLock",
+    "SetShapeStyle",
+    "SetShapeText",
     "SetStrokeStyle",
     "SetTextContent",
     "SetTextLock",
     "SetTextStyle",
     "TransformImage",
+    "TransformShape",
     "TransformText",
+    "Ungroup",
+    "AddTable",
+    "DeleteColumn",
+    "DeleteRow",
+    "InsertColumn",
+    "InsertRow",
+    "SetCell",
+    "SetColumn",
+    "SetTableStyle",
     "op_from_dict",
     "op_to_dict",
 ]
@@ -113,5 +198,8 @@ def op_from_dict(data: dict[str, Any]) -> Op:
     cls = REGISTRY.get(kind)
     if cls is None:
         raise DocumentError(f"unknown op {kind!r}")
+    # Every op from a client passes here: its numbers are finite and bounded
+    # before any class reads them (and ``float()`` of a huge integer raises).
+    limits.check_wire_numbers(data)
     op: Op = cls.from_payload(data, page_id)
     return op

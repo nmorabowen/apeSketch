@@ -1,7 +1,7 @@
 # Spec — shared engineering whiteboard, Phases 0–2
 
-**Status:** Planned (2026-12-18; [ADR 0016](../adrs/0016-shared-engineering-whiteboard.md)
-accepted by the owner). Next: Phase 0.  
+**Status:** Phases 0 and 1 built (2026-12-19; [ADR 0016](../adrs/0016-shared-engineering-whiteboard.md)
+accepted by the owner). Next: Phase 2.  
 **ADRs:** 0003, 0005, 0006, 0007, 0008, 0011, 0012, 0013, 0014, 0016 (amends 0002, 0004 §3, 0013 §5)  
 **Layout:** ADR 0011. An op is a registered class in `ops/<domain>.py` plus a
 `Document._<kind>` handler ([guides/adding-an-op.md](../guides/adding-an-op.md));
@@ -23,6 +23,24 @@ below follow it).
   z-order (item 0.2).
 - `pytest` green with `C:/Users/nmora/venv/opensees_venv/Scripts/python.exe -m pytest -q`.
 - New dependencies pass the ADR 0005 license check before they land.
+- **Every number is bounded** (`limits.py`, one table; the bounds are the
+  schema's too). A finite `1e308` is not safe: two of them add to `Infinity` in a
+  layout, which is not JSON, and every board that connects afterwards gets no
+  state. A coordinate or move (`x`, `y`, `dx`, `dy`, an ink point's x and y) is at
+  most `COORD_MAX` = 1e7 in size; a size or line width (`width`, `height`,
+  `label_width`, `stroke_width`, a column's `width`, a stroke style's `width`) at
+  most `SIZE_MAX` = 1e6; a font size (`font_size`, `label_size`) at most
+  `FONT_SIZE_MAX` = 1000 (inline math 400); any other number (a point's time, an
+  opacity) at most `WIRE_NUMBER_MAX` = 1e15. A number past its bound, `NaN`,
+  `Infinity` or a JSON integer too big for a float is refused with a 400 (a
+  `DocumentError`, never `OverflowError`), by `op_from_dict` for every op and again
+  by the op class. A saved file written before the bounds is clamped on load
+  (`limits.repair_numbers`; `NaN` becomes 0, or 1 for a size), so an old board opens.
+  Snapshots and broadcasts are written with `limits.safe_dumps` (`allow_nan=False`;
+  a non-finite number that got past all that is sent as 0 and logged). An
+  unexpected exception on HTTP is a `500 {"code": "INTERNAL"}` and on the
+  WebSocket an `error` message with `status: 500`; both are logged on the host,
+  neither carries a traceback or a path, and the connection stays up.
 
 ---
 
@@ -217,17 +235,45 @@ live stroke p95 0.2 ms (gate 4), input to glass p95 4.1 ms (gate 25).
 
 | # | Item | New ops | Files | Tests |
 |---|---|---|---|---|
-| 7 | **Shapes** rect, round-rect, ellipse, diamond, pill; fill, stroke, width, dash, opacity; wrapped text body, align, auto-grow | `add_shape`, `set_shape_style`, `set_shape_text`, `transform_shape`, `erase_shape` | `types.py` (`ShapeObject`), `ops/<domain>.py`, `document.py`, `textlayout.py`, `export.py`, `board.js` | `tests/test_shapes.py`: auto-grow height equals measured text height |
-| 8 | **Connectors** bound to object + side/anchor or free end; straight/elbow; heads; dash; label | `add_connector`, `set_connector_ends`, `set_connector_style`, `erase_connector` | `types.py`, `ops/<domain>.py`, `document.py`, new `routing.py`, `export.py`, `board.js` | `tests/test_connectors.py`: moving a bound shape moves the endpoint; erasing a target frees the end |
+| 1.0 | **One module per kind** (pure refactor, before items 7–13): a Python kind registry (`kinds/<kind>.py`, `KindSpec`) and a board one (`static/kinds/<kind>.js`, `kinds/index.js`); `history.js` builds each kind's undo through it. A lane adds its kind's files plus one registration line per side: `guides/adding-an-object-kind.md` | none | `kinds/`, `types.py`, `geometry.py`, `export.py`, `document.py` (an op may carry `apply(page)`), `textlayout.py`, `agent/bodies.py`, `static/kinds/`, `board.js`, `history.js` | `tests/test_kinds.py`: every kind round-trips; a kind registered later is stored, saved, drawn, summarised; unknown kinds refused |
+| 7 | **Shapes** (built: `kinds/shape.py`, `ops/shape.py`, `static/kinds/shape.js`, `static/shapedock.js`) rect, round-rect, ellipse, diamond, pill; fill, stroke, width, dash, opacity; wrapped text body, align, valign, auto-grow (grow-only: every write raises the stored height to fit, never lowers it) | `add_shape`, `set_shape_style`, `set_shape_text`, `transform_shape`, `erase_shape` | `types.py` (`ShapeObject`), `ops/<domain>.py`, `document.py`, `textlayout.py`, `export.py`, `board.js` | `tests/test_shapes.py`: auto-grow height equals measured text height |
+| 8 | **Connectors** (built: `kinds/connector.py`, `ops/connector.py`, `routing.py`, `static/kinds/connector.js`, `static/kinds/routing.js`, `static/connectortool.js`, `static/connectordock.js`) bound to object + side/anchor or free end; straight/elbow; heads; dash; label. The route is derived, never stored. Bindable: any object with a box (shape, text, image, frame, stroke, equation), not a connector or itself; binding needs no `allow_foreign`. Labels take inline math like text boxes (`tests/fixtures/connector_label_cases.json` holds the board's label layout to Python's). Erasing a bound object frees the end where it was drawn, also on a locked or foreign connector (the erase journals the connector, so it is STALE against a concurrent edit of it); board undo binds it again | `add_connector`, `set_connector_ends`, `set_connector_style`, `erase_connector`; `move` shifts free ends | `kinds/connector.py`, `ops/connector.py`, `routing.py`, `structure.py` (pin/release bindings), `ops/_base.py` (`Footprint.erases`, `OpIds.dependents`), `history.py`, `document.py`, `static/kinds/structure.js` (`bindingOps` in undo), `board.js` | `tests/test_connectors.py`: moving a bound shape moves the endpoint (layout + export); erasing a target frees the end and board undo rebinds (`tests/js/connector_board.mjs`); auto side; Python and board routing agree on `tests/fixtures/connector_cases.json`; concurrency |
 | 9 | **Stroke styles** dash, arrowheads on polylines, closed + fill | extends `StrokeStyle` (`dash`, `head_start`, `head_end`, `closed`, `fill`); extends the existing `set_stroke_style` (master already has it for color and width) | `types.py`, `ops/<domain>.py`, `export.py`, `board.js` | `tests/test_ops.py` samples, `tests/test_stroke_style.py`; old strokes default to solid |
-| 10 | **Frames, groups, z-order, lock** | `add_frame`, `set_frame` (title, collapsed), `group`, `ungroup`, `reorder` (`front|back|forward|backward|to:z`), `set_lock` (any kind; replaces `set_image_lock`/`set_text_lock`, which stay as aliases) | `types.py`, `ops/<domain>.py`, `document.py`, `board.js` | `tests/test_structure.py`: moving a frame moves children; erase group erases members; locked object refuses transform |
-| 11 | **Math** inline in runs, display equations; LaTeX source stored; KaTeX vendored offline; vector in SVG/PDF | `TextRun.math` field; `add_equation`, `set_equation_source` | `types.py`, `ops/<domain>.py`, `host/static/vendor/katex/`, `export.py` (server-side: KaTeX via the same vendored JS is not available in Python — see open question Q2) | `tests/test_math.py`: source round-trip; bad LaTeX is a refusal with the parser message |
+| 10 | **Frames, groups, z-order, lock** (done: frame children explicit on the frame; groups do not nest; lock checked for every kind in `Document._dispatch` via `Footprint.edits`; moving a frame or group puts its members in the footprint) | `add_frame`, `set_frame` (title, collapsed, geometry, `add`/`remove` children), `erase_frame`, `group`, `ungroup`, `reorder` (`front|back|forward|backward|to:z`, or `above`), `set_lock` (any kind; replaces `set_image_lock`/`set_text_lock`, which stay as aliases), and on any kind `move`, `erase` | `kinds/frame.py`, `structure.py`, `ops/frame.py`, `ops/structure.py`, `document.py`, `static/kinds/frame.js`, `static/kinds/structure.js`, `history.js`, `board.js` | `tests/test_structure.py`: moving a frame moves children; erase group erases members; locked object refuses transform; `tests/test_concurrency.py` (frame move vs member edit is STALE); `tests/test_structure_board.py` (node: undo restores z place, group and frame) |
+| 11 | **Math** inline in runs, display equations; Typst math source stored; rendered by the host with Typst (bundled fonts only) to a cached SVG asset that the board draws and export embeds; vector in SVG/PDF (ADR 0016 A1) | `TextRun.math` field; `add_equation`, `set_equation_source` | `types.py`, `ops/<domain>.py`, new `mathrender.py` (allowlist source check, source-hash cache, size for layout, never renders under the Document lock) and `mathworker.py` (the compile in a killable, memory-capped child; ADR 0016 A1 consequences of 2026-12-19), `textlayout.py` (inline math width), `assets.py`, `export.py`, `board.js`; `[math]` extra `typst` | `tests/test_math.py`: source round-trip; bad Typst is a refusal with the compiler message; same source gives the same asset; inline math wraps as one unbreakable part; without the extra, math ops are `UNAVAILABLE`; `tests/test_math_sandbox.py`: every known way out of math is refused by the source check, a runaway compile is killed and frees the renderer, memory is capped, no package download, no host path in messages, no compile under the Document lock, math per op capped |
 | 12 | **SVG images** sanitised (no script, no external refs, no event attributes) | `replace_image_source` (keeps id, x, y, size) | `assets.py` (`image/svg+xml`, sanitiser), `ops/image.py`, `document.py` | `tests/test_images.py`: script and `xlink:href="http…"` stripped; replace keeps id/geometry |
-| 13 | **Tables** cells with rich runs and math; column widths; cell fill; column align; header row; person edits cells | `add_table`, `set_cell`, `insert_row`, `delete_row`, `insert_column`, `delete_column`, `set_column`, `set_table_style` | `types.py` (`TableObject`), `ops/<domain>.py`, `document.py`, `textlayout.py`, `export.py`, `board.js` | `tests/test_tables.py`: row height from tallest cell; delete column shifts cells |
+| 13 | **Tables** (built: `kinds/table.py`, `ops/table.py`, `tablelayout.py`, `static/kinds/table.js`, `static/tabletool.js`) cells with rich runs and math; column widths; cell fill; column align; header rows (bold, filled); table style (border, padding, font size, colours); person edits cells (table tool, click a cell, Tab / Shift+Tab / Enter, dock and right-click menu, column borders drag). Rows and columns have stable ids and a cell is `(row_id, col_id)`, never an index. Several writers work inside one table: footprints name parts (`T/row/col`, `T/row`, `T/col`, `T/col/@`, `T/@`; `Footprint.within` / `assigns`, `reads`), which nest for staleness, while the lock and `allow_foreign` stay on the whole table (`guides/adding-an-object-kind.md`, "Parts of an object"). Row height is the tallest cell's laid-out text plus padding, never stored (`tests/fixtures/table_cases.json` holds the board's layout to Python's), and cached until the table changes (`tablelayout.cached_layout`); at most 10 000 cells a table (`MAX_CELLS`, rows x columns); connectors bind to a table's box, and only an op that erases a bound object pins (routes) a connector | `add_table`, `set_cell`, `insert_row`, `delete_row`, `insert_column`, `delete_column`, `set_column`, `set_table_style`; generic `move` / `erase` / `set_lock` / `group` / `reorder` and frames | `kinds/table.py` (`TableObject`), `ops/table.py`, `tablelayout.py`, `ops/_base.py` (part ids), `history.py` (nested staleness), `document.py` (foreign check on `within`), schemas, `static/kinds/table.js`, `static/tabletool.js`, `board.js`, `board.html`, `agent/bodies.py` (`page_get` of a part id) | `tests/test_tables.py`: row height from tallest cell; delete column shifts cells; cell addressing survives a concurrent insert; the whole conflict matrix (cells, rows, columns, style, whole-table ops, over HTTP too); inline math in a cell; export contains cell text; layout equals board via fixture; board ops, undo and redo replay on the host (`tests/js/table_board.mjs`); connectors bound to a table. `tests/agent/test_table_agents.py`: two agents fill one table from one read |
 
 Phase 1 acceptance: the project board's card, arrow, table and equation
 workarounds rebuilt with native objects in one batch, exported to SVG and
 PDF with vector math and text that wraps as on the board.
+
+### Phase 1 acceptance
+
+Checked 2026-12-19 on `feature/whiteboard-phase1` (b188444 + this note), on
+a loopback host with a fresh root, by an attached agent over HTTP:
+
+- [x] The card, the arrow, the table and the equation rebuilt natively in
+      one batch: a rounded card with inline math in its body, a 4 x 3 table
+      with a header row, right-aligned columns and math cells, an elbow
+      connector from card to table with a label, a display equation, and a
+      second connector with a math label. (5 ops, one revision, 0.19 s.)
+- [x] Exported to SVG and PDF with vector math: the SVG carries every math
+      render as an embedded vector SVG (5 math runs, no raster); the PDF has
+      no image objects (glyphs as paths).
+- [x] Text wraps as on the board: the open board and the PNG export break
+      every line of the card, the table cells and the labels at the same
+      words. Board console clean under its CSP.
+- [x] Ink stays smooth next to the new kinds: a 600-point pen stroke drawn
+      beside them had no frame over 50 ms (in-app browser, pane hidden, so
+      frames were capped near 30 fps; the Playwright benches,
+      `scripts/bench_*.mjs`, were not run).
+- [x] The private copy of the project board loads, saves and exports
+      unchanged (`APESKETCH_REAL_BOARD`: 2062 passed, 1 xfailed).
+
+Found while checking: `$...$` in an agent's plain `content` stays literal
+text (only the board's editor turns it into math); `agent/SKILL.md` said
+otherwise and now says to use `blocks`.
 
 ---
 
@@ -254,7 +300,7 @@ the UI without losing their own ink.
 | # | Question | Default if not answered |
 |---|---|---|
 | Q1 | PNG rasteriser: `resvg-py` (Rust wheel) or Pillow? | `resvg-py` as `[render]` extra after license check; Pillow fallback for ink only |
-| Q2 | Math rendered server-side for export: KaTeX needs JS. Typst (already the office tool) can render to SVG from Python via `typst` CLI. Which is the stored source? | LaTeX source, KaTeX in the board, export via the client-rendered SVG cached as an asset with the source; Typst as an alternative source kind later |
+| Q2 | Math rendered server-side for export: KaTeX needs JS. Typst (already the office tool) can render to SVG from Python via `typst` CLI. Which is the stored source? | **Answered 2026-12-18:** Typst math source, rendered by the host with Typst; no KaTeX (ADR 0016 A1) |
 | Q3 | Saved-session format: drop the full op log (smaller, deterministic) and keep only state + revision log? | Yes; full op logs kept only in a rotating debug file |
 | Q4 | Pairing switch: CLI flag only, or also a button in the board (loopback only)? | Both |
 

@@ -34,18 +34,20 @@ raise to the caller.
 from __future__ import annotations
 
 import base64
-import math
 import struct
 import uuid
 from collections.abc import Callable, Mapping, Sequence
 from dataclasses import dataclass, field
 from typing import Any, Final, Protocol, cast
 
-from apeSketch import export
+from apeSketch import export, limits
+from apeSketch.errors import DocumentError
 from apeSketch.geometry import BBox, bbox
+from apeSketch.kinds import kind_names, spec_of
 from apeSketch.ops import REGISTRY as OP_REGISTRY
+from apeSketch.ops._base import part_ancestors
 from apeSketch.session import WAIT_MAX_S
-from apeSketch.types import ImageObject, Page, PageObject, Stroke, TextObject
+from apeSketch.types import Page, PageObject
 
 CODES: Final = (
     "INVALID_ARGUMENT",
@@ -226,10 +228,10 @@ class _Args:
             return default
         if isinstance(value, bool) or not isinstance(value, (int, float)):
             raise self._bad(name, "a number")
-        number = float(value)
-        if not math.isfinite(number):
-            raise self._bad(name, "a finite number")
-        return number
+        try:
+            return limits.finite(name, value)
+        except DocumentError:
+            raise self._bad(name, "a finite number") from None
 
     def region(self, name: str) -> dict[str, float] | None:
         value = self.values.get(name)
@@ -243,9 +245,10 @@ class _Args:
             item = fields.get(key)
             if isinstance(item, bool) or not isinstance(item, (int, float)):
                 raise self._bad(name, "{x, y, width, height} of numbers")
-            if not math.isfinite(float(item)):
-                raise self._bad(name, "{x, y, width, height} of finite numbers")
-            out[key] = float(item)
+            try:
+                out[key] = limits.finite(key, item, limits.limit_for(key))
+            except DocumentError:
+                raise self._bad(name, "{x, y, width, height} of finite numbers") from None
         if out["width"] <= 0 or out["height"] <= 0:
             raise self._bad(name, "a region with width and height greater than 0")
         return out
@@ -283,13 +286,12 @@ def _box(box: BBox | None) -> dict[str, float] | None:
 
 
 def object_box(obj: PageObject, layout: Mapping[str, Mapping[str, Any]]) -> BBox | None:
-    """The object's box as the board shows it: text by its measured layout box."""
-    if isinstance(obj, TextObject):
-        entry = layout.get(obj.text_id)
-        raw: object = entry.get("bbox") if entry is not None else None
-        if isinstance(raw, Mapping):
-            box = cast("Mapping[str, float]", raw)
-            return BBox.from_rect(box["x"], box["y"], box["width"], box["height"])
+    """The object's box as the board shows it: by its measured layout box when it has one."""
+    entry = layout.get(obj.id)
+    raw: object = entry.get("bbox") if entry is not None else None
+    if isinstance(raw, Mapping):
+        box = cast("Mapping[str, float]", raw)
+        return BBox.from_rect(box["x"], box["y"], box["width"], box["height"])
     return bbox(obj)
 
 
@@ -306,22 +308,11 @@ def object_summary(
         "locked": obj.locked,
         "bbox": _box(object_box(obj, layout)),
     }
-    if isinstance(obj, TextObject):
-        entry = layout.get(obj.text_id, {})
-        out.update(
-            content=obj.content,
-            box={"x": obj.x, "y": obj.y, "width": obj.width, "height": obj.height},
-            font_size=obj.font_size,
-            lines=entry.get("lines"),
-            content_height=entry.get("content_height"),
-            overflow=entry.get("overflow"),
-        )
-        if "missing" in entry:
-            out["missing"] = entry["missing"]
-    elif isinstance(obj, Stroke):
-        out.update(points=len(obj.points), color=obj.style.color, width=obj.style.width)
-    elif isinstance(obj, ImageObject):  # pyright: ignore[reportUnnecessaryIsInstance]
-        out.update(asset_id=obj.asset_id)
+    if obj.group_id is not None:
+        out["group_id"] = obj.group_id
+    summary = spec_of(obj).summary
+    if summary is not None:
+        out.update(summary(obj, layout.get(obj.id, {})))
     if full:
         out["object"] = obj.to_dict()
     return out
@@ -428,7 +419,8 @@ def _page_get(backend: Backend, args: _Args) -> Envelope:
     full = args.flag("full")
     view = backend.read_page(args.str_or_none("page"))
     objects: list[dict[str, Any]] = []
-    wanted = set(ids) if ids is not None else None
+    # STALE may name a part of an object ("<table>/<row>/<column>"): read its object.
+    wanted = {_owner(view.page, obj_id) for obj_id in ids} if ids is not None else None
     for obj in view.page.objects():
         if wanted is not None and obj.id not in wanted:
             continue
@@ -447,6 +439,20 @@ def _page_get(backend: Backend, args: _Args) -> Envelope:
     return _ok(result)
 
 
+def _owner(page: Page, obj_id: str) -> str:
+    """``obj_id``, or the object it is a part of when it names one on the page."""
+    if page.get(obj_id) is not None:
+        return obj_id
+    holders = part_ancestors(obj_id)
+    return holders[0] if holders and page.get(holders[0]) is not None else obj_id
+
+
+def _kind_choices() -> str:
+    """``"stroke, image or text"``: the registered kinds, for a message."""
+    names = kind_names()
+    return names[0] if len(names) == 1 else f"{', '.join(names[:-1])} or {names[-1]}"
+
+
 def _intersects(box: BBox | None, region: dict[str, float]) -> bool:
     if box is None:
         return False
@@ -460,8 +466,8 @@ def _find(backend: Backend, args: _Args) -> Envelope:
     author = args.str_or_none("author")
     region = args.region("region")
     limit = args.int_("limit") or FIND_LIMIT
-    if kind is not None and kind not in ("stroke", "image", "text"):
-        raise ToolError("INVALID_ARGUMENT", "find: kind must be stroke, image or text")
+    if kind is not None and kind not in kind_names():
+        raise ToolError("INVALID_ARGUMENT", f"find: kind must be {_kind_choices()}")
     view = backend.read_page(args.str_or_none("page"))
     needle = text.casefold() if text is not None else None
     found: list[dict[str, Any]] = []
@@ -471,10 +477,11 @@ def _find(backend: Backend, args: _Args) -> Envelope:
             continue
         if author is not None and obj.author != author:
             continue
-        if needle is not None and (
-            not isinstance(obj, TextObject) or needle not in obj.content.casefold()
-        ):
-            continue
+        if needle is not None:
+            search = spec_of(obj).search_text
+            haystack = search(obj) if search is not None else None
+            if haystack is None or needle not in haystack.casefold():
+                continue
         if region is not None and not _intersects(object_box(obj, view.layout), region):
             continue
         total += 1
@@ -766,7 +773,7 @@ TOOLS: Final[tuple[ToolSpec, ...]] = (
             {
                 "page": _PAGE,
                 "text": {"type": "string"},
-                "kind": {"type": "string", "enum": ["stroke", "image", "text"]},
+                "kind": {"type": "string", "enum": list(kind_names())},
                 "author": {"type": "string"},
                 "region": _REGION,
                 "limit": {"type": "integer", "minimum": 1, "maximum": FIND_LIMIT},

@@ -20,6 +20,13 @@
   (and the "capture" box) is wrap_cases.json as the board computes it. To add
   a case, add it to CASES below, open the page, and save CAPTURE over the
   fixture once the existing cases still pass.
+
+  Inline math (spec item 11): a case's `math` lists the renders its math runs
+  get ({source, font_size, color, width, height, baseline}, taken once from
+  mathrender at the time of writing). The page files them in textwrap.js's math
+  table, and test_textlayout.py hands the same numbers to textlayout.py, so the
+  comparison is of the wrap rule alone, with or without typst installed. A math
+  run whose render is not listed is laid out as its source text (no render).
 -->
 <style>
   body { font: 13px/1.4 system-ui, sans-serif; margin: 16px; }
@@ -41,7 +48,9 @@ const P = (t) => ({ kind: "p", indent: 0, runs: [{ text: t }] });
 const LOREM = "Muro de corte M1 en eje 4: espesor 30 cm, f'c 280 kg/cm2, refuerzo vertical 2 capas de 16 mm a 20 cm.";
 const CASES = [];
 let n = 0;
-const add = (name, text) => CASES.push({ id: `w${String(++n).padStart(2, "0")}`, name, text });
+const add = (name, text, math) =>
+  CASES.push({ id: `w${String(++n).padStart(2, "0")}`, name, text, ...(math ? { math } : {}) });
+const M = (source, font_size, color, width, height, baseline) => ({ source, font_size, color, width, height, baseline });
 for (const w of [120, 200, 320, 480, 800]) add(`para width ${w}`, { width: w, font_size: 28, bold: false, italic: false, blocks: [P(LOREM)] });
 for (const fs of [12, 16, 20, 36, 48]) add(`para fs ${fs}`, { width: 300, font_size: fs, bold: false, italic: false, blocks: [P(LOREM)] });
 add("bold box", { width: 300, font_size: 22, bold: true, italic: false, blocks: [P(LOREM)] });
@@ -64,6 +73,16 @@ add("fractional width", { width: 233.7, font_size: 21.5, bold: false, italic: fa
 add("default font size", { width: 400, bold: false, italic: false, blocks: [P(LOREM)] });
 add("exact fit edge", { width: 8 + 0, font_size: 20, bold: false, italic: false, blocks: [P("x")] });
 add("question prompt", { width: 520, font_size: 24, bold: true, italic: false, blocks: [P("Q3: ¿El muro M4 trabaja como muro estructural especial o como muro ordinario?")] });
+// Inline math: one unbreakable part sized by its render; a tall one lowers its line.
+add("math mid sentence", { width: 300, font_size: 22, bold: false, italic: false, blocks: [{ kind: "p", indent: 0, runs: [{ text: "Se verifica " }, { text: "M_u <= phi M_n", math: true }, { text: " en la seccion critica del muro." }] }] },
+  [M("M_u <= phi M_n", 22, "#111111", 110.1376, 20.614, 15.026)]);
+add("math fraction raises line", { width: 260, font_size: 20, bold: false, italic: false, blocks: [{ kind: "p", indent: 0, runs: [{ text: "Carga " }, { text: "w = frac(P, L)", math: true }, { text: " por metro lineal de viga, repartida en el vano." }] }] },
+  [M("w = frac(P, L)", 20, "#111111", 57.1191, 24.342, 17.442)]);
+add("math wider than room breaks whole", { width: 120, font_size: 24, bold: false, italic: false, blocks: [{ kind: "p", indent: 0, runs: [{ text: "a b " }, { text: "K = mat(k, -k; -k, k)", math: true }, { text: " c" }] }] },
+  [M("K = mat(k, -k; -k, k)", 24, "#111111", 141.2053, 43.008, 27.504)]);
+add("math styled run in list", { width: 240, font_size: 18, bold: true, italic: false, blocks: [{ kind: "ul", indent: 1, runs: [{ text: "Resistencia " }, { text: "sqrt(f_c^prime)", math: true, font_size: 30, color: "#1a4f8a" }, { text: " y cortante " }, { text: "phi V_n >= V_u", math: true }] }] },
+  [M("sqrt(f_c^prime)", 30, "#1a4f8a", 57.627, 37.44, 27.675), M("phi V_n >= V_u", 18, "#111111", 72.5806, 16.866, 12.294)]);
+add("math without render is source text", { width: 200, font_size: 20, bold: false, italic: false, blocks: [{ kind: "p", indent: 0, runs: [{ text: "sin render " }, { text: "x_(i+1) = x_i - f(x_i)", math: true }, { text: " fin" }] }] });
 
 const FACES = [
   ["ArchivoNarrow-Regular", "DejaVuSans", "normal", "400"],
@@ -126,13 +145,18 @@ async function main() {
   const byId = new Map(fixture.cases.map((c) => [c.id, c]));
   const results = [];
   for (const c of CASES) {
+    for (const m of c.math || []) {
+      tw.setMathInfo(tw.mathKey(m.source, m.font_size, m.color), { asset_id: "a-fixture", width: m.width, height: m.height, baseline: m.baseline });
+    }
+  }
+  for (const c of CASES) {
     const ref = byId.get(c.id);
     const got = tw.layoutText(c.text, ctx);
     if (!ref) {
       results.push({ id: c.id, name: c.name, ok: false, problems: ["not in wrap_cases.json"] });
       continue;
     }
-    if (canonical(ref.text) !== canonical(c.text)) {
+    if (canonical(ref.text) !== canonical(c.text) || canonical(ref.math || []) !== canonical(c.math || [])) {
       results.push({ id: c.id, name: c.name, ok: false, problems: ["input differs from wrap_cases.json"] });
       continue;
     }

@@ -224,16 +224,18 @@ def test_svg_text_has_the_layouts_lines(case: dict[str, Any]) -> None:
     layout = layout_text(text)
     svg = page_to_svg(_page_with(text), fit="content")
     drawn = _words_by_line(svg, "t1")
-    lines = [line for line in layout.lines]
-    blank = [i for i, line in enumerate(lines) if not line.text.strip()]
+    # What is written as <text>: every part but rendered inline math (an <image>).
+    written = ["".join(r.text for r in line.runs if not r.math) for line in layout.lines]
+    blank = [i for i, text in enumerate(written) if not text.strip()]
     # Lines with no visible text (an empty paragraph) draw nothing.
-    assert sorted(drawn) == [i for i in range(len(lines)) if i not in blank]
-    for index, line in enumerate(lines):
+    assert sorted(drawn) == [i for i in range(len(written)) if i not in blank]
+    for index, text in enumerate(written):
         if index in blank:
             continue
-        # A word with a DejaVu glyph is several elements; the characters still match.
+        # A word with a DejaVu glyph is several elements; the characters still match
+        # (math without a render is one element, spaces and all).
         drawn_text = "".join(el.text or "" for el in drawn[index])
-        assert drawn_text == "".join(line.text.split()), f"line {index}"
+        assert "".join(drawn_text.split()) == "".join(text.split()), f"line {index}"
 
 
 def test_svg_words_sit_at_the_layouts_x_offsets() -> None:

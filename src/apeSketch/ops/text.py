@@ -5,6 +5,7 @@ from __future__ import annotations
 from dataclasses import dataclass
 from typing import Any, ClassVar
 
+from apeSketch import limits
 from apeSketch.errors import DocumentError
 from apeSketch.ops._base import Footprint, blocks_tuple, register, require_id, require_str
 
@@ -25,7 +26,7 @@ def _optional_font_size(data: dict[str, Any]) -> float | None:
     if font_size is None:
         return None
     if isinstance(font_size, (int, float)):
-        return float(font_size)
+        return limits.font_size("font_size", font_size)
     raise DocumentError("font_size must be a number")
 
 
@@ -56,6 +57,8 @@ class AddText:
         object.__setattr__(self, "layer", self.layer.strip() or "text")
         if not isinstance(self.content, str):
             raise DocumentError("content must be a string")
+        for name in ("x", "y", "width", "height", "font_size"):
+            limits.field(name, getattr(self, name))
         if self.width <= 0 or self.height <= 0 or self.font_size <= 0:
             raise DocumentError("text width/height/font_size must be positive")
         color = self.color.strip()
@@ -118,11 +121,11 @@ class AddText:
         return cls(
             text_id=text_id,
             content=content,
-            x=float(x),
-            y=float(y),
-            width=float(width),
-            height=float(height),
-            font_size=float(font_size),
+            x=limits.field("x", x),
+            y=limits.field("y", y),
+            width=limits.field("width", width),
+            height=limits.field("height", height),
+            font_size=limits.field("font_size", font_size),
             color=color,
             bold=bold,
             italic=italic,
@@ -266,9 +269,11 @@ class TransformText:
     def __post_init__(self) -> None:
         object.__setattr__(self, "text_id", require_id("text_id", self.text_id))
         object.__setattr__(self, "page_id", require_id("page_id", self.page_id))
+        for name in ("x", "y", "width", "height"):
+            limits.field(name, getattr(self, name))
         if self.width <= 0 or self.height <= 0:
             raise DocumentError("text width/height must be positive")
-        if self.font_size is not None and self.font_size <= 0:
+        if self.font_size is not None and limits.field("font_size", self.font_size) <= 0:
             raise DocumentError("font_size must be positive")
 
     def to_dict(self) -> dict[str, Any]:
@@ -301,10 +306,10 @@ class TransformText:
             raise DocumentError("transform_text needs numeric x/y/width/height")
         return cls(
             text_id=text_id,
-            x=float(x),
-            y=float(y),
-            width=float(width),
-            height=float(height),
+            x=limits.field("x", x),
+            y=limits.field("y", y),
+            width=limits.field("width", width),
+            height=limits.field("height", height),
             font_size=_optional_font_size(data),
             page_id=page_id,
         )
@@ -314,7 +319,7 @@ class TransformText:
 @dataclass(frozen=True, slots=True)
 class EraseText:
     kind: ClassVar[str] = "erase_text"
-    footprint: ClassVar[Footprint] = Footprint(targets=("text_id",))
+    footprint: ClassVar[Footprint] = Footprint(targets=("text_id",), erases=True)
 
     text_id: str
     page_id: str = "p0"
@@ -334,8 +339,10 @@ class EraseText:
 @register
 @dataclass(frozen=True, slots=True)
 class SetTextLock:
+    """Lock or unlock one text; an alias of ``set_lock`` kept for old clients."""
+
     kind: ClassVar[str] = "set_text_lock"
-    footprint: ClassVar[Footprint] = Footprint(targets=("text_id",))
+    footprint: ClassVar[Footprint] = Footprint(targets=("text_id",), edits=())
 
     text_id: str
     locked: bool
