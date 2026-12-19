@@ -7,6 +7,7 @@
  */
 
 import { boxBounds, boxMove, pointInBox } from "./box.js";
+import { erasable } from "./structure.js";
 
 function imagesOf(page) {
   return (page && page.images) || {};
@@ -106,7 +107,9 @@ export default {
       b.ensureImageAsset(op.asset_id);
     },
     erase_image(page, op, b) {
-      if (page.images) delete page.images[op.image_id];
+      // A locked picture, or one a locked frame holds, refuses the erase (as the host).
+      if (!imagesOf(page)[op.image_id] || !erasable(page, op.image_id)) return;
+      delete page.images[op.image_id];
       b.dropZ(page, op.image_id);
       b.objectErased("image", op.image_id);
     },
@@ -168,7 +171,7 @@ export default {
     },
     applicable: {
       add_image: (op, page) => (imagesOf(page)[op.image_id] ? null : op),
-      erase_image: (op, page) => (imagesOf(page)[op.image_id] ? op : null),
+      erase_image: (op, page) => (imagesOf(page)[op.image_id] && erasable(page, op.image_id) ? op : null),
       set_image_lock: (op, page) => (imagesOf(page)[op.image_id] ? op : null),
       transform_image(op, page) {
         const im = imagesOf(page)[op.image_id];

@@ -24,6 +24,7 @@ import {
   wrapBlockRuns,
 } from "../textwrap.js";
 import { boxBounds, boxMove } from "./box.js";
+import { erasable } from "./structure.js";
 import { flattenBlocksPlain } from "./text.js";
 
 export const SHAPES = Object.freeze(["rect", "round_rect", "ellipse", "diamond", "pill"]);
@@ -520,9 +521,8 @@ export default {
       grow(s, b);
     },
     erase_shape(page, op, b) {
-      // A locked shape refuses an erase, as every kind does (spec item 10).
-      const s = shapesOf(page)[op.shape_id];
-      if (!s || s.locked) return;
+      // A locked shape, or one a locked frame holds, refuses an erase (spec item 10).
+      if (!shapesOf(page)[op.shape_id] || !erasable(page, op.shape_id)) return;
       delete page.shapes[op.shape_id];
       b.dropZ(page, op.shape_id);
       b.objectErased("shape", op.shape_id);
@@ -563,7 +563,7 @@ export default {
     },
     applicable: {
       add_shape: (op, page) => (shapesOf(page)[op.shape_id] ? null : op),
-      erase_shape: editable,
+      erase_shape: (op, page) => (shapesOf(page)[op.shape_id] && erasable(page, op.shape_id) ? op : null),
       set_shape_style: editable,
       set_shape_text: editable,
       transform_shape: editable,

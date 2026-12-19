@@ -147,6 +147,77 @@ export function lockedAmong(page, ids) {
   });
 }
 
+/** True when the frame that carries `id` is locked: a locked frame keeps its children. */
+export function heldByLocked(page, id) {
+  const holder = containerOf(page, id);
+  return !!holder && !!objectOf(page, holder).locked;
+}
+
+/**
+ * True when an erase may remove `id`: it exists, is not locked and is not a
+ * child of a locked frame (the host's rule, `Footprint.edits` plus the frame
+ * check). Every erase handler and every undo `applicable` goes through here.
+ */
+export function erasable(page, id) {
+  const obj = objectOf(page, id);
+  return !!obj && !obj.locked && !heldByLocked(page, id);
+}
+
+/** True when an erase may remove every one of `ids` (all or none, as the host). */
+export function allErasable(page, ids) {
+  return ids.every((id) => erasable(page, id));
+}
+
+/**
+ * True when `frameId` may adopt `id`: taking a child away from a locked frame
+ * is refused (set_frame / add_frame `add`, as the host).
+ */
+export function adoptable(page, id, frameId) {
+  const holder = containerOf(page, id);
+  return !holder || holder === frameId || !objectOf(page, holder).locked;
+}
+
+/**
+ * The ids clear_page keeps: what an erase may not remove (locked objects and
+ * the children of locked frames). One place, so the local clear and its undo
+ * agree with each other and with the host.
+ */
+export function keptByClear(page) {
+  // One pass over the frames instead of containerOf per object: a clear may
+  // meet thousands of strokes.
+  const holders = new Map();
+  for (const [id] of objectsInZ(page)) for (const child of childrenOf(page, id)) holders.set(child, id);
+  const kept = new Set();
+  for (const [id, obj] of objectsInZ(page)) {
+    const holder = holders.get(id);
+    if (obj.locked || (holder && objectOf(page, holder).locked)) kept.add(id);
+  }
+  return kept;
+}
+
+/**
+ * clear_page on the board's copy: every object an erase may remove goes,
+ * locked objects (and what locked frames hold) stay, in their order. A kept
+ * frame forgets the children that went (Page.remove's forget).
+ */
+export function clearPage(page, b) {
+  const kept = keptByClear(page);
+  for (const kind of registry.KINDS) {
+    const objs = page[kind.collection] || {};
+    const next = {};
+    for (const [id, obj] of Object.entries(objs)) if (kept.has(id)) next[id] = obj;
+    page[kind.collection] = next;
+  }
+  b.setZOrder(page, zOrder(page).filter((id) => kept.has(id)));
+  for (const id of kept) {
+    const kind = kindOf(page, id);
+    if (!kind || typeof kind.forget !== "function") continue;
+    const obj = page[kind.collection][id];
+    for (const child of childrenOf(page, id).slice()) if (!kept.has(child)) kind.forget(obj, child);
+  }
+  return kept;
+}
+
 // ---------------------------------------------------------------- moving
 
 /** Translate one object through its kind's move behaviour (any kind). */
@@ -167,9 +238,16 @@ export function translate(page, id, dx, dy) {
 
 // ---------------------------------------------------------------- stacking
 
+/**
+ * The box forward / backward test overlaps with: geometry.bbox on the host
+ * (a kind's `orderBounds` when its selection outline differs, as a stroke's
+ * does), so a relative reorder an agent sends lands the same here as there.
+ */
 function boundsOf(page, id) {
   const kind = kindOf(page, id);
-  return kind ? kind.bounds(page[kind.collection][id]) : null;
+  if (!kind) return null;
+  const obj = page[kind.collection][id];
+  return typeof kind.orderBounds === "function" ? kind.orderBounds(obj) : kind.bounds(obj);
 }
 
 function overlaps(a, b) {
@@ -222,6 +300,29 @@ export function reorderedZ(page, ids, to, above) {
   if (to === "forward") return step(page, order, chosen, true);
   if (to === "backward") return step(page, order, chosen, false);
   return null;
+}
+
+/**
+ * What this board sends for a restack: forward and backward depend on boxes,
+ * so they go out resolved, as one single-id `reorder` per moved object (each
+ * directly above the object below it in the result, or to the back). Every
+ * device and the host then apply the same order, whatever their geometry.
+ * front, back and an index are the same everywhere and go out as they are.
+ */
+export function reorderOps(page, ids, to, pageId) {
+  if (to !== "forward" && to !== "backward") return [{ op: "reorder", ids, to, page_id: pageId }];
+  const moved = resolveIds(page, ids);
+  const after = reorderedZ(page, moved, to);
+  const before = zOrder(page);
+  if (!after || after.every((id, i) => id === before[i])) return [];
+  const chosen = new Set(moved);
+  const ops = [];
+  for (let i = 0; i < after.length; i++) {
+    if (!chosen.has(after[i])) continue;
+    if (i > 0) ops.push({ op: "reorder", ids: [after[i]], above: after[i - 1], page_id: pageId });
+    else ops.push({ op: "reorder", ids: [after[i]], to: "back", page_id: pageId });
+  }
+  return ops;
 }
 
 // ---------------------------------------------------------------- undo helpers
@@ -301,8 +402,9 @@ export default {
       for (const id of ids) translate(page, id, op.dx, op.dy);
     },
     erase(page, op, b) {
+      // All or none, as the host: a locked object, or a child of a locked frame, refuses it.
       const ids = resolveIds(page, op.ids);
-      if (!ids.length || lockedAmong(page, ids).length) return;
+      if (!ids.length || !allErasable(page, ids)) return;
       for (const id of ids) b.removeObject(page, id);
     },
     reorder(page, op, b) {
@@ -385,7 +487,7 @@ export default {
       },
       erase(op, page) {
         const ids = (op.ids || []).filter((id) => objectOf(page, id) || isGroup(page, id));
-        if (!ids.length || lockedAmong(page, resolveIds(page, ids)).length) return null;
+        if (!ids.length || !allErasable(page, resolveIds(page, ids))) return null;
         return { ...op, ids };
       },
       reorder(op, page) {

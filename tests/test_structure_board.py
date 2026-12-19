@@ -97,10 +97,20 @@ def test_group_and_ungroup_on_the_board_undo(board: dict[str, Any]) -> None:
     assert case == {"grouped": ["a", "b"], "ungrouped": [], "regrouped": ["a", "b"], "undone": []}
 
 
-def test_undo_of_clear_page_brings_back_groups_frames_and_locks(board: dict[str, Any]) -> None:
+def test_clear_page_keeps_a_locked_frame_and_undo_brings_back_the_rest(
+    board: dict[str, Any],
+) -> None:
     case = board["clear_page"]
+    # The locked frame f and the child it holds stay; b goes and comes back in place.
+    assert case["cleared"] == ["f", "a"]
     assert case["z"] == case["before"]
     assert case["group"] == ["a", "b"] and case["frame"] == ["a"] and case["locked"] is True
+
+
+def test_clear_page_with_nothing_locked_empties_the_page_and_undoes(board: dict[str, Any]) -> None:
+    case = board["clear_page_all"]
+    assert case["cleared"] == []
+    assert case["z"] == case["before"] and case["frame"] == ["b"]
 
 
 def test_moving_a_group_on_the_board_moves_every_kind(board: dict[str, Any]) -> None:

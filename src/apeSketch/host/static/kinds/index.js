@@ -161,6 +161,13 @@ export const Kinds = Object.freeze({
   lockedAmong: Structure.lockedAmong,
   restoreOps: Structure.restoreOps,
   structureOps: Structure.structureOps,
+  snapshotsOf: Structure.snapshotsOf,
+  // The host's lock rules, for the board's tools and history.js.
+  erasable: Structure.erasable,
+  heldByLocked: Structure.heldByLocked,
+  keptByClear: Structure.keptByClear,
+  clearPage: Structure.clearPage,
+  reorderOps: Structure.reorderOps,
 });
 
 Structure.useRegistry(Kinds);

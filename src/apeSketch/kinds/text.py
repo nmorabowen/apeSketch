@@ -7,6 +7,7 @@ They import it when they run, never at the top of this module.
 
 from __future__ import annotations
 
+import re
 from collections.abc import Mapping, Sequence
 from dataclasses import dataclass, field, replace
 from typing import Any, ClassVar
@@ -20,6 +21,25 @@ from apeSketch.kinds._base import (
     register_kind,
 )
 from apeSketch.kinds._render import PdfOut, SvgOut, num, pdf_font_name, rgb, xml_escape
+
+# A run's colour reaches the board's text editor as a CSS value, so only plain
+# colour syntax gets in: #hex (3, 4, 6 or 8 digits), a CSS colour name, or
+# rgb()/rgba()/hsl()/hsla() of numbers. Nothing that could close a quote or
+# start markup (review finding 7).
+RUN_COLOR_RE = re.compile(
+    r"(?:#(?:[0-9a-fA-F]{3,4}|[0-9a-fA-F]{6}|[0-9a-fA-F]{8})"
+    r"|[a-zA-Z]{3,32}"
+    r"|(?:rgba?|hsla?)\(\s*[-+0-9.,%/\sdeg]{1,64}\))"
+)
+
+
+def check_run_color(value: object) -> str:
+    """A run's colour, stripped; refuses anything but plain colour syntax."""
+    if not isinstance(value, str) or not RUN_COLOR_RE.fullmatch(value.strip()):
+        raise ValueError(
+            "run color must be #hex, a colour name or rgb()/hsl() of numbers"
+        )
+    return value.strip()
 
 
 @dataclass(slots=True)
@@ -64,8 +84,8 @@ class TextRun:
             raise ValueError("run bold must be a bool")
         if italic is not None and not isinstance(italic, bool):
             raise ValueError("run italic must be a bool")
-        if color is not None and (not isinstance(color, str) or color == ""):
-            raise ValueError("run color must be a non-empty string")
+        if color is not None:
+            color = check_run_color(color)
         return cls(
             text=text,
             font_size=fs,

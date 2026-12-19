@@ -4,7 +4,6 @@ import {
   ensureTextBlocks,
   loadTextFonts,
   measureContentHeight,
-  resolveRunStyle,
   textFontCss,
 } from "./textwrap.js";
 import { pointInBox as pointInImage, setBox } from "./kinds/box.js";
@@ -19,6 +18,8 @@ import {
 } from "./kinds/stroke.js";
 import { innerOf, insideShape, layoutShape, outlinePath } from "./kinds/shape.js";
 import { flattenBlocksPlain } from "./kinds/text.js";
+import { blocksToFragment } from "./editordom.js";
+import { createResync } from "./resync.js";
 import { createShapeDock } from "./shapedock.js";
 
 (() => {
@@ -1906,69 +1907,16 @@ import { createShapeDock } from "./shapedock.js";
     scheduleRedraw();
   });
 
-  function escapeHtml(s) {
-    return String(s)
-      .replace(/&/g, "&amp;")
-      .replace(/</g, "&lt;")
-      .replace(/>/g, "&gt;")
-      .replace(/"/g, "&quot;");
-  }
+  // Blocks -> editor DOM: editordom.js builds nodes, never an HTML string, so
+  // a run's colour or text can never become markup.
 
-  function runToHtml(run, text) {
-    const style = resolveRunStyle(run, text);
-    let inner = escapeHtml(style.text).replace(/\n/g, "<br>");
-    const needsSpan =
-      run.font_size != null ||
-      run.color != null ||
-      (run.bold != null && run.bold !== !!text.bold) ||
-      (run.italic != null && run.italic !== !!text.italic);
-    if (needsSpan || run.font_size != null) {
-      const css = [
-        run.font_size != null ? `font-size:${run.font_size}px` : "",
-        run.color != null ? `color:${run.color}` : "",
-      ]
-        .filter(Boolean)
-        .join(";");
-      const attrs = run.font_size != null ? ` data-fs="${run.font_size}"` : "";
-      inner = `<span${attrs}${css ? ` style="${css}"` : ""}>${inner}</span>`;
-    }
-    if (style.bold) inner = `<b>${inner}</b>`;
-    if (style.italic) inner = `<i>${inner}</i>`;
-    return inner;
-  }
-
-  function blocksToHtml(blocks, text) {
-    const parts = [];
-    let i = 0;
-    while (i < blocks.length) {
-      const block = blocks[i];
-      if (block.kind === "ul" || block.kind === "ol") {
-        const kind = block.kind;
-        const indent = block.indent || 0;
-        const tag = kind === "ul" ? "ul" : "ol";
-        const items = [];
-        while (
-          i < blocks.length &&
-          blocks[i].kind === kind &&
-          (blocks[i].indent || 0) === indent
-        ) {
-          const html = (blocks[i].runs || [])
-            .map((r) => runToHtml(r, text))
-            .join("");
-          items.push(
-            `<li style="margin-left:${indent * 18}px">${html || "<br>"}</li>`
-          );
-          i++;
-        }
-        parts.push(`<${tag}>${items.join("")}</${tag}>`);
-        continue;
-      }
-      const html = (block.runs || []).map((r) => runToHtml(r, text)).join("");
-      const pad = block.indent ? ` style="margin-left:${block.indent * 18}px"` : "";
-      parts.push(`<p${pad}>${html || "<br>"}</p>`);
-      i++;
-    }
-    return parts.join("") || "<p><br></p>";
+  /** "rgb(198, 74, 26)" (how the browser reports a colour) -> "#c64a1a"; null otherwise. */
+  function cssColorToHex(value) {
+    const m = /^rgba?\(\s*(\d+)\s*,\s*(\d+)\s*,\s*(\d+)\s*(?:,\s*([\d.]+)\s*)?\)$/.exec(String(value).trim());
+    if (!m) return /^#[0-9a-f]{6}$/i.test(String(value).trim()) ? String(value).trim().toLowerCase() : null;
+    const hex = (n) => Math.max(0, Math.min(255, Number(n))).toString(16).padStart(2, "0");
+    const alpha = m[4] != null && Number(m[4]) < 1 ? hex(Math.round(Number(m[4]) * 255)) : "";
+    return `#${hex(m[1])}${hex(m[2])}${hex(m[3])}${alpha}`;
   }
 
   function parseInlineRuns(node, inherited) {
@@ -2010,6 +1958,11 @@ import { createShapeDock } from "./shapedock.js";
       }
       if (n.style && n.style.fontStyle === "italic") next.italic = true;
       if (n.style && n.style.fontStyle === "normal") next.italic = false;
+      // A run's colour survives an edit (the browser reads it back as rgb()).
+      if (n.style && n.style.color) {
+        const color = cssColorToHex(n.style.color);
+        if (color) next.color = color;
+      }
       for (const child of n.childNodes) walk(child, next);
     }
     walk(node, inherited);
@@ -2597,7 +2550,7 @@ import { createShapeDock } from "./shapedock.js";
     const topLeft = worldToScreen(text.x, text.y);
     textEditor.removeAttribute("hidden");
     textEditor.hidden = false;
-    textEditor.innerHTML = blocksToHtml(blocks, text);
+    textEditor.replaceChildren(blocksToFragment(document, blocks, text));
     textEditor.style.left = `${Math.max(8, topLeft.sx)}px`;
     textEditor.style.top = `${Math.max(8, topLeft.sy)}px`;
     textEditor.style.width = `${Math.max(80, text.width * view.scale)}px`;
@@ -3167,11 +3120,11 @@ import { createShapeDock } from "./shapedock.js";
     const page = getPage();
     if (!page) return;
     const keys = [...selectedIds];
-    // A locked object refuses an erase (the host would refuse the whole batch).
+    // A locked object, or a child of a locked frame, refuses an erase (the
+    // host would refuse the whole batch).
     const locked = keys.filter((key) => {
       const { kind, id } = Sel.parseRef(key);
-      const obj = getObject(kind, id);
-      return obj && obj.locked;
+      return getObject(kind, id) && !Kinds.erasable(page, id);
     });
     const unlocked = keys.filter((key) => !locked.includes(key));
     const holders = unlocked.filter((key) => {
@@ -3272,7 +3225,14 @@ import { createShapeDock } from "./shapedock.js";
       setStatus("select something first");
       return;
     }
-    sendOp({ op: "reorder", ids, to, page_id: "p0" });
+    // forward / backward go out resolved to explicit places, so every device
+    // and the host stack the same way (structure.js reorderOps).
+    const ops = Kinds.reorderOps(getPage(), ids, to, "p0");
+    if (!ops.length) {
+      setStatus(`nothing to move ${to}`);
+      return;
+    }
+    sendOps(ops);
     setStatus(`moved ${to}`);
   }
 
@@ -5141,8 +5101,8 @@ import { createShapeDock } from "./shapedock.js";
     if (handler) {
       handler(page, op, kindServices);
     } else if (op.op === "clear_page") {
-      for (const kind of Kinds.KINDS) page[kind.collection] = {};
-      page.z_order = [];
+      // Locked objects, and what locked frames hold, stay (as the host).
+      Kinds.clearPage(page, kindServices);
       touchZ();
       setSelectedImage(null);
       setSelectedText(null);
@@ -5158,8 +5118,52 @@ import { createShapeDock } from "./shapedock.js";
     bumpDoc(op.op, op.stroke_id);
   }
 
+  // A refusal from the host reloads the board (resync.js): the sender never
+  // gets its own ops back, so a refused op would leave this copy ahead.
+  const resync = createResync({
+    reload: reloadFromHost,
+    applyLocal: (op) => applyLocalOp(op, { paint: false }),
+    send(ops) {
+      for (const op of ops) emitOps([op]);
+      scheduleRedraw();
+    },
+    status: setStatus,
+  });
+
+  /** Drop the connection and start again from a snapshot of the host's Document. */
+  function reloadFromHost() {
+    const old = ws;
+    ws = null;
+    if (old) {
+      old.onopen = null;
+      old.onclose = null;
+      old.onerror = null;
+      old.onmessage = null;
+      try {
+        old.close();
+      } catch (_) {
+        // already closed
+      }
+    }
+    if (pair && pair.ws) {
+      connectWs();
+      return;
+    }
+    fetch("/api/snapshot", { headers: authHeaders() })
+      .then((res) => (res.ok ? res.json() : null))
+      .then((msg) => {
+        if (!msg) throw new Error("no snapshot");
+        applySnapshotMessage(msg);
+        resync.snapshot();
+        setStatus("reloaded from the host");
+      })
+      .catch(() => resync.failed());
+  }
+
   function emitOps(ops) {
     if (!ops.length) return;
+    if (resync.hold(ops)) return;
+    resync.sent(ops.length);
     const t0 = performance.now();
     if (ws && ws.readyState === WebSocket.OPEN) {
       if (ops.length === 1) {
@@ -5173,7 +5177,18 @@ import { createShapeDock } from "./shapedock.js";
           method: "POST",
           headers: authHeaders({ "Content-Type": "application/json" }),
           body: JSON.stringify(op),
-        }).catch(() => {});
+        })
+          .then(async (res) => {
+            if (res.ok) return;
+            let body = null;
+            try {
+              body = await res.json();
+            } catch (_) {
+              body = null;
+            }
+            resync.refused(body || { message: `HTTP ${res.status}` });
+          })
+          .catch(() => {});
       }
     }
     Perf.counters.emits += 1;
@@ -5371,6 +5386,7 @@ import { createShapeDock } from "./shapedock.js";
       setStatus(`room ${pair.room} · live`);
     };
     ws.onclose = (ev) => {
+      resync.failed();
       if (ev.code === 4401) setStatus(`room ${pair.room} · not paired: scan the QR again`);
       else if (ev.code === 4403) setStatus(`room ${pair.room} · pairing is off`);
       else setStatus(`room ${pair.room} · disconnected`);
@@ -5379,7 +5395,15 @@ import { createShapeDock } from "./shapedock.js";
     ws.onmessage = (ev) => {
       const msg = JSON.parse(ev.data);
       if (msg.type === "snapshot") {
+        const wasReloading = resync.reloading;
         applySnapshotMessage(msg);
+        resync.snapshot();
+        if (wasReloading) setStatus(`room ${pair.room} · live · reloaded from the host (undo history cleared)`);
+        return;
+      }
+      // The host refused an op or batch of ours: say why and reload (resync.js).
+      if (msg.type === "error") {
+        resync.refused(msg);
         return;
       }
       if (msg.type === "claims") {
@@ -5443,8 +5467,9 @@ import { createShapeDock } from "./shapedock.js";
       const id = order[i];
       const kind = Kinds.kindOf(page, id);
       if (!kind || hidden.has(id)) continue;
-      // A locked object refuses an erase (spec item 10): the eraser passes over it.
-      if (page[kind.collection][id].locked) continue;
+      // A locked object, or a child of a locked frame, refuses an erase (spec
+      // item 10): the eraser passes over it.
+      if (!Kinds.erasable(page, id)) continue;
       if (kind.ink) {
         // Ink: only what the spatial index puts near the eraser, each once a drag.
         if (candidates && !candidates.has(id)) continue;
@@ -5496,7 +5521,8 @@ import { createShapeDock } from "./shapedock.js";
       if (candidates && !candidates.has(sid)) continue;
       if (partialSession.originals.has(sid)) continue;
       const stroke = page.strokes[sid];
-      if (!stroke || stroke.locked || hiddenStrokes(page).has(sid)) continue;
+      // A locked stroke, or one a locked frame holds (a partial erase may remove it), is left alone.
+      if (!stroke || stroke.locked || hiddenStrokes(page).has(sid) || Kinds.heldByLocked(page, sid)) continue;
       if (!bboxHitsCircle(strokeBBox(stroke, margin), cx, cy, margin)) continue;
       if (adoptStrokeIntoSession(sid, stroke)) added = true;
     }
