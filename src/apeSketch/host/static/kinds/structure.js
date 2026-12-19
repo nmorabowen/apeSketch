@@ -333,21 +333,72 @@ export function reorderOps(page, ids, to, pageId) {
 // ---------------------------------------------------------------- bindings
 
 /**
- * Where every bound end on `page` is now (a kind's `pin(obj, page)`), by
- * object id. board.js notes this before an op and hands it to
- * releaseBindings after, as Document._dispatch does: an end whose object the
- * op erased is freed at the point it had (kinds/connector.js).
+ * What each op that can take objects off a page takes, before it runs: the
+ * ops the host marks `Footprint.erases` (or gives an `erased(page)`), with the
+ * same ids (tests/test_connectors.py holds the two lists together). Every
+ * other op erases nothing.
  */
-export function pinBindings(page) {
+export const ERASES = Object.freeze({
+  clear_page: (page) => {
+    const kept = keptByClear(page);
+    return zOrder(page).filter((id) => !kept.has(id));
+  },
+  erase: (page, op) => resolveIds(page, op.ids),
+  erase_connector: (page, op) => [op.connector_id],
+  erase_frame: (page, op) => (op.children ? carried(page, [op.frame_id]) : [op.frame_id]),
+  erase_image: (page, op) => [op.image_id],
+  erase_shape: (page, op) => [op.shape_id],
+  erase_stroke: (page, op) => [op.stroke_id],
+  erase_text: (page, op) => [op.text_id],
+  replace_stroke_points: (page, op) => (op.points && op.points.length ? [] : [op.stroke_id]),
+});
+
+/** Objects on `page` bound to any of `ids` (a kind's `binds`), not themselves among them. */
+export function boundTo(page, ids) {
+  const gone = new Set(ids);
+  const out = [];
+  if (!gone.size) return out;
+  for (const kind of registry.KINDS) {
+    if (typeof kind.binds !== "function") continue;
+    for (const [id, obj] of Object.entries((page && page[kind.collection]) || {})) {
+      if (!gone.has(id) && kind.binds(obj).some((target) => gone.has(target))) out.push(id);
+    }
+  }
+  return out;
+}
+
+/**
+ * Where the bound ends on `page` are now (a kind's `pin(obj, page)`), by
+ * object id; `only` limits it to those ids. board.js notes this before an op
+ * that erases something (`pinErased`) and hands it to releaseBindings after,
+ * as Document._dispatch does: an end whose object the op erased is freed at
+ * the point it had (kinds/connector.js).
+ */
+export function pinBindings(page, only = null) {
+  const wanted = only ? new Set(only) : null;
   const pins = new Map();
   for (const kind of registry.KINDS) {
     if (typeof kind.pin !== "function") continue;
     for (const [id, obj] of Object.entries((page && page[kind.collection]) || {})) {
+      if (wanted && !wanted.has(id)) continue;
       const pinned = kind.pin(obj, page);
       if (pinned) pins.set(id, pinned);
     }
   }
   return pins;
+}
+
+/**
+ * The pins `op` needs (`pinBindings` of what is bound to what it erases), or
+ * null when it erases nothing bound. Only those: pinning routes a connector,
+ * which measures both its ends' objects (a table lays out), so pinning every
+ * connector before every op made each unrelated op pay for them all.
+ */
+export function pinErased(page, op) {
+  const erases = ERASES[op && op.op];
+  if (!erases) return null;
+  const bound = boundTo(page, erases(page, op).filter((id) => id != null));
+  return bound.length ? pinBindings(page, bound) : null;
 }
 
 /** Free the ends whose object left `page` at their pinned points (a kind's `release`). */

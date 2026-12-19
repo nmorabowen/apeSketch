@@ -65,9 +65,14 @@ from apeSketch.ops._base import (
     Footprint,
     OpIds,
     actor_tag,
+    batch_strings,
+    bound_to,
     edited_ids,
+    erased_ids,
     is_agent,
     op_ids,
+    part_id,
+    part_tag,
     resolve_batch,
 )
 from apeSketch.substrate import canonical_json, write_text_atomic
@@ -444,14 +449,18 @@ class Document:
         mathrender.require_op(op)  # inline math must render here (spec item 11)
         page_id: object = getattr(op, "page_id", None)
         # A connector end bound to an object the op erases is freed where it was
-        # (kinds/connector.py): note the bound ends first. Live ink erases nothing.
+        # (kinds/connector.py): note those ends first. Only those: pinning routes
+        # a connector, and an op that erases nothing (live ink, an edit) pins none.
         footprint = getattr(type(op), "footprint", None)
         page = self._peek_page(page_id)
-        pins = (
-            structure.pin_bindings(page)
-            if page is not None and not (isinstance(footprint, Footprint) and footprint.pen)
-            else {}
-        )
+        pins: dict[str, object] = {}
+        if page is not None and not (isinstance(footprint, Footprint) and footprint.pen):
+            try:
+                erased = erased_ids(op, page)
+            except DocumentError:
+                erased = ()  # the op refuses when it runs
+            if erased:
+                pins = structure.pin_bindings(page, only=bound_to(page, erased))
         self._run(op, page_id)
         if pins:
             after = self._peek_page(page_id)
@@ -500,7 +509,34 @@ class Document:
                     continue
                 return candidate
 
-        wire, assigned = resolve_batch(items, author=author, assign=assign)
+        ptag = part_tag(author)
+        counters.setdefault(ptag, self._id_counters.get(ptag, 0))
+        mentioned: set[str] | None = None
+
+        def assign_part(taken: Collection[str], owner: str | None, page_id: str) -> str:
+            # A row or column id must be free in its own table: not one it has
+            # (they are not page objects, and a reloaded Document's counters
+            # start again at 0), not one the batch names, not one the journal
+            # saw in that table (a deleted row's old writers stay STALE).
+            nonlocal mentioned
+            if mentioned is None:
+                mentioned = batch_strings(items)
+            page = self._pages.get(page_id)
+            obj = page.get(owner) if page is not None and owner is not None else None
+            parts_of: object = getattr(obj, "part_ids", None)
+            existing = cast("Collection[str]", parts_of()) if callable(parts_of) else ()
+            while True:
+                counters[ptag] += 1
+                candidate = f"{ptag}-{counters[ptag]}"
+                if candidate in taken or candidate in existing or candidate in mentioned:
+                    continue
+                if owner is not None and self._history.knows(part_id(owner, candidate)):
+                    continue
+                return candidate
+
+        wire, assigned = resolve_batch(
+            items, author=author, assign=assign, assign_part=assign_part
+        )
         resolved: list[Op] = []
         for index, item in enumerate(wire):
             try:

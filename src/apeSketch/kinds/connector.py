@@ -21,7 +21,7 @@ the connector itself. Binding to another actor's object is a reference, not an
 edit: it needs no ``allow_foreign`` and is not refused by the object's lock.
 
 **Erasing a bound object frees the end** at the point it had just before the
-erase (``KindSpec.pin`` / ``release``, around every op). The connector changes,
+erase (``KindSpec.pin`` / ``release``, around each op that erases it). The connector changes,
 so the erasing op names it in its footprint as a *dependent*
 (``OpIds.dependents``): a batch based on an earlier revision that edited the
 connector, or that edits it after the erase, is stale. It is a consequence of

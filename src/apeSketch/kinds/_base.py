@@ -180,11 +180,13 @@ class KindSpec:
         of them changes this object, so an erasing op's footprint names it
         (``ops._base.op_ids``, ``OpIds.dependents``). ``None`` for most kinds.
     ``pin`` / ``release``
-        Around every op that is not live ink (``Document._dispatch``):
-        ``pin(obj)`` notes where the object's bound ends are now (falsy when it
-        has none), and after the op ``release(obj, pinned)`` frees each end
-        whose object left the page at the noted point
-        (``structure.pin_bindings`` / ``release_bindings``).
+        Around an op that erases something (``Document._dispatch``), for the
+        objects bound to what it erases: ``pin(obj)`` notes where the
+        object's bound ends are now (falsy when it has none), and after the
+        op ``release(obj, pinned)`` frees each end whose object left the page
+        at the noted point (``structure.pin_bindings`` / ``release_bindings``).
+        Pinning routes the object, which measures what it is bound to, so it
+        never runs for an op that erases nothing.
     """
 
     name: ObjectKind

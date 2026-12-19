@@ -73,7 +73,7 @@ each field):
 | `layout` | the snapshot's `layout` map (`textlayout.page_layout`), for a kind with a text body |
 | `move` | the generic `move` op (`structure.translate`); leave it `None` when shifting `x` and `y` is enough (strokes shift their points) |
 | `children`, `hides`, `forget` | only for a kind that holds others (frames): the ids it carries when it moves, the ids it hides from drawing (collapsed), and dropping an id that left the page (`Page.remove` calls it) |
-| `attach`, `binds`, `pin`, `release` | only for a kind whose geometry comes from other objects (connectors): `attach(obj, page)` gives the object its page when it is stored (`Page.__post_init__`, `Page._store`); `binds(obj)` the ids it is bound to; `pin(obj)` its bound ends' points before an op, `release(obj, pins)` frees the ends whose object left after it (`structure.pin_bindings` / `release_bindings`, run by `Document._dispatch`) |
+| `attach`, `binds`, `pin`, `release` | only for a kind whose geometry comes from other objects (connectors): `attach(obj, page)` gives the object its page when it is stored (`Page.__post_init__`, `Page._store`); `binds(obj)` the ids it is bound to; `pin(obj)` its bound ends' points before an op that erases what it is bound to, `release(obj, pins)` frees the ends whose object left after it (`structure.pin_bindings` / `release_bindings`, run by `Document._dispatch` only for the objects `bound_to` what the op erases; the board's `structure.js` `pinErased` / `ERASES` does the same). Pinning routes a connector and measures both its ends' objects, so it must not run for every op: one connector on a big table made each unrelated op cost a full table layout |
 
 Layering (ADR 0011): a kind module is imported by `types.py`, so at top
 level it may import only `kinds._base`, `kinds._render` and lower modules.
@@ -152,11 +152,22 @@ under a writer's feet: with "row 3" a row inserted above by someone else
 sends the edit to the wrong row and nothing can tell. An id stays with its
 row. Ids are caller-chosen or host-assigned exactly like object ids: in a
 batch `row_id: ""` gets `<actor tag>-<n>`, and `$k` names the row or column
-op `k` of the batch made. Position is given by `before` (the id the new row
+op `k` of the batch made. An assigned part id is free *in its own table*
+(`Document._resolve_batch`, `assign_part`): not a row or column the table
+has, not a string the batch names, not one the journal saw in that table.
+Rows are not page objects, so the object-id checks cannot see them, and a
+reloaded Document starts its counters again: without that check every
+`row_id: ""` after a reload collided with the first assigned row. A long
+actor tag is cut and hashed (`ops._base.part_tag`) so `<tag>-<n>` stays
+within the 64 characters of `PART_ID_RE`. Position is given by `before` (the id the new row
 or column goes in front of; none appends), never by a number.
 
 **Part ids.** A footprint names a part of an object with a path under the
-object's id (`ops._base.part_id`, separator `/`, which no id may contain):
+object's id (`ops._base.part_id`, separator `/`, which no id may contain:
+`require_id` refuses `/` in every object and group id an op names, since the
+journal would read an object `a/b` as part `b` of `a` and miss or invent
+conflicts; a file saved before the rule has such ids renamed `/` -> `-` as it
+loads, references and all, `types._without_slashes`):
 
 | part id | names |
 |---|---|
@@ -219,6 +230,19 @@ refused and the writer reads again.
 **What a reader of the journal sees.** `changes_since` and a `STALE`
 answer's `changed` list part ids (`"tb/r2/c1"`). Split on `/`: the first
 piece is the object to read again.
+
+**Size and layout.** A table holds at most `MAX_CELLS` = 10 000 cells (rows x
+columns, besides 1000 rows and 200 columns): every cell is a text box to lay
+out, and a 1000 x 200 table took 4 s to apply and 19 s per snapshot. At the
+bound a table of 100-character cells lays out in about 0.9 s, once:
+`tablelayout.cached_layout` keeps the grid in a `LayoutSlot` that a table
+shares with its copies (batch pages, snapshots), and every table op takes a
+fresh slot through `ops/table.py` `_table()` (`TableObject.touch`); the
+next layout lays out again only the cells whose blocks, width or header
+changed (`LayoutSlot.previous`, `layout_table(reuse=...)`), so a `set_cell`
+on a full table costs milliseconds, not a second. A new
+op that changes a table must get it through `_table()`; the cache also
+compares the style, the column widths and the row ids, but not cell text.
 
 A new kind with parts needs: ids on the parts, `within` + `expand` (+
 `reads`, `assigns`) on its ops, `check_part_id`-style validation that keeps
