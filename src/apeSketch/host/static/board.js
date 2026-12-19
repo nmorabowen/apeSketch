@@ -2819,6 +2819,7 @@ import { midpoint as routeMidpoint } from "./kinds/routing.js";
       textEditor.style.top = `${topLeft.sy}px`;
       // Plus the editor's own padding and border, which do not scale with the view.
       textEditor.style.height = `${Math.max(40, text.height * view.scale + 11)}px`;
+      growLabelEditor();
     }
     setTextDockOpen(true);
     ignoreTextEditorBlur = true;
@@ -2834,6 +2835,13 @@ import { midpoint as routeMidpoint } from "./kinds/routing.js";
       }
       ignoreTextEditorBlur = false;
     });
+  }
+
+  /** A label editor grows with what is in it: a `$...$` source is longer than its render. */
+  function growLabelEditor() {
+    if (editingKind !== "connector" || !textEditor || textEditor.hidden) return;
+    const need = textEditor.scrollHeight + 3; // plus its 1.5px border (border-box)
+    if (need > textEditor.offsetHeight) textEditor.style.height = `${need}px`;
   }
 
   function commitTextEditor() {
@@ -7110,6 +7118,7 @@ import { midpoint as routeMidpoint } from "./kinds/routing.js";
   if (btnRecord) btnRecord.onclick = () => toggleRecording();
 
   if (textEditor) {
+    textEditor.addEventListener("input", growLabelEditor);
     textEditor.addEventListener("pointerdown", (ev) => {
       ev.stopPropagation();
     });
