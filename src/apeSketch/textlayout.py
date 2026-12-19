@@ -648,6 +648,37 @@ def shape_layout_entry(shape: ShapeObject) -> dict[str, object]:
     return entry
 
 
+def label_draw_lines(
+    layout: TextLayout,
+    *,
+    left: float,
+    top: float,
+    width: float,
+    box_size: float,
+    color: str,
+) -> list[DrawnLine]:
+    """A box-less label's lines (a connector's), each centred in a box ``width`` wide.
+
+    ``layout`` is the label wrapped at its own wrap width; ``width`` is the box
+    that holds it as wrapped (``layout.text_width``). Each block is centred on
+    that box's width less its padding, indent and marker, as ``_place_lines``
+    centres a shape's text on its block width.
+    """
+    blocks = tuple(
+        replace(block, max_width=max(MIN_BLOCK_WIDTH, width - block.inset - BOX_PADDING / 2))
+        for block in layout.blocks
+    )
+    return _place_lines(
+        replace(layout, blocks=blocks),
+        left=left,
+        top=top,
+        bottom=float("inf"),
+        box_size=box_size,
+        color=color,
+        align="center",
+    )
+
+
 def _measured_box(text: TextObject, layout: TextLayout) -> BBox:
     return BBox.from_rect(
         text.x,

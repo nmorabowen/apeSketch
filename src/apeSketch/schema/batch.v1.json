@@ -93,7 +93,7 @@
       ]
     },
     "batch_op": {
-      "description": "An op of ops.v1.json, or a creating op that leaves its id to the host. In any op, an id of an existing object (stroke_id, image_id, text_id, an entry of stroke_ids) may be written \"$<k>\": the id that op k created, k being an earlier index in this batch. A new object's id may not have that form.",
+      "description": "An op of ops.v1.json, or a creating op that leaves its id to the host. In any op, an id of an existing object (stroke_id, image_id, text_id, an entry of stroke_ids, a connector end's object_id) may be written \"$<k>\": the id that op k created, k being an earlier index in this batch. A new object's id may not have that form.",
       "anyOf": [
         { "$ref": "ops.v1.json" },
         { "$ref": "#/$defs/host_assigned" }
@@ -138,6 +138,13 @@
             "frame_id": { "const": "" }
           },
           "required": ["frame_id"]
+        },
+        {
+          "properties": {
+            "op": { "const": "add_connector" },
+            "connector_id": { "const": "" }
+          },
+          "required": ["connector_id"]
         },
         {
           "properties": {

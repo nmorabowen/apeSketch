@@ -250,6 +250,11 @@ function boundsOf(page, id) {
   return typeof kind.orderBounds === "function" ? kind.orderBounds(obj) : kind.bounds(obj);
 }
 
+/** The host's geometry.bbox of object `id` (what a connector end binds to), or null. */
+export function objectBounds(page, id) {
+  return boundsOf(page, id);
+}
+
 function overlaps(a, b) {
   return a && b && !(b.minX > a.maxX || b.maxX < a.minX || b.minY > a.maxY || b.maxY < a.minY);
 }
@@ -325,9 +330,58 @@ export function reorderOps(page, ids, to, pageId) {
   return ops;
 }
 
+// ---------------------------------------------------------------- bindings
+
+/**
+ * Where every bound end on `page` is now (a kind's `pin(obj, page)`), by
+ * object id. board.js notes this before an op and hands it to
+ * releaseBindings after, as Document._dispatch does: an end whose object the
+ * op erased is freed at the point it had (kinds/connector.js).
+ */
+export function pinBindings(page) {
+  const pins = new Map();
+  for (const kind of registry.KINDS) {
+    if (typeof kind.pin !== "function") continue;
+    for (const [id, obj] of Object.entries((page && page[kind.collection]) || {})) {
+      const pinned = kind.pin(obj, page);
+      if (pinned) pins.set(id, pinned);
+    }
+  }
+  return pins;
+}
+
+/** Free the ends whose object left `page` at their pinned points (a kind's `release`). */
+export function releaseBindings(page, pins) {
+  if (!pins || !pins.size) return;
+  for (const [id, pinned] of pins) {
+    const kind = kindOf(page, id);
+    if (kind && typeof kind.release === "function") kind.release(page[kind.collection][id], pinned, page);
+  }
+}
+
+/** Ops that bind again what binds to `ids`, or what among `ids` is bound (a kind's `bindOps`). */
+function bindingOps(page, ids, pageId) {
+  const wanted = new Set(ids);
+  const ops = [];
+  for (const kind of registry.KINDS) {
+    if (typeof kind.binds !== "function" || typeof kind.bindOps !== "function") continue;
+    for (const [id, obj] of Object.entries((page && page[kind.collection]) || {})) {
+      const targets = kind.binds(obj);
+      if (!targets.length) continue;
+      if (wanted.has(id) || targets.some((t) => wanted.has(t))) ops.push(...kind.bindOps(obj, pageId, wanted.has(id)));
+    }
+  }
+  return ops;
+}
+
 // ---------------------------------------------------------------- undo helpers
 
-/** Ops that put back objects' groups, frames and locks as they are on `page`. */
+/**
+ * Ops that put back objects' groups, frames, bindings and locks as they are
+ * on `page`. Bindings: a connector re-created among `ids` comes back with free
+ * ends (its snapshot), and an erase freed the ends bound to what it took;
+ * both bind again here, once every object exists.
+ */
 export function structureOps(page, ids, pageId) {
   const ops = [];
   const groups = new Map();
@@ -350,6 +404,7 @@ export function structureOps(page, ids, pageId) {
   for (const [frameId, members] of frames) {
     ops.push({ op: "set_frame", frame_id: frameId, add: members, remove: [], page_id: pageId });
   }
+  ops.push(...bindingOps(page, ids, pageId));
   // Locks last: a locked frame would refuse the set_frame above.
   if (locked.length) ops.push({ op: "set_lock", ids: locked, locked: true, page_id: pageId });
   return ops;
@@ -380,7 +435,7 @@ function snapshotsOf(page, ids, pageId) {
   for (const id of zOrder(page)) {
     if (!wanted.has(id)) continue;
     const kind = kindOf(page, id);
-    if (kind) out.push(...kind.undo.snapshot(page[kind.collection][id], pageId));
+    if (kind) out.push(...kind.undo.snapshot(page[kind.collection][id], pageId, page));
   }
   return out;
 }

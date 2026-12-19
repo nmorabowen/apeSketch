@@ -42,7 +42,11 @@
         "reorder",
         "set_lock",
         "group",
-        "ungroup"
+        "ungroup",
+        "add_connector",
+        "set_connector_ends",
+        "set_connector_style",
+        "erase_connector"
       ]
     }
   },
@@ -81,7 +85,11 @@
     { "$ref": "#/$defs/reorder" },
     { "$ref": "#/$defs/set_lock" },
     { "$ref": "#/$defs/group" },
-    { "$ref": "#/$defs/ungroup" }
+    { "$ref": "#/$defs/ungroup" },
+    { "$ref": "#/$defs/add_connector" },
+    { "$ref": "#/$defs/set_connector_ends" },
+    { "$ref": "#/$defs/set_connector_style" },
+    { "$ref": "#/$defs/erase_connector" }
   ],
   "$defs": {
     "object_id": {
@@ -187,6 +195,38 @@
           "layer": "default",
           "page_id": "p0",
           "style": { "color": "#111111", "width": 2.5, "kind": "pen", "tip": "round" }
+        }
+      ]
+    },
+    "side": {
+      "description": "Where a bound connector end sits on its object's box: top / bottom (anchor from the left end), left / right (anchor from the top end), auto (the side facing the other end, at anchor) or center (a straight route aims at the centre and stops at the box edge; an elbow route takes auto's side at its middle).",
+      "enum": ["top", "right", "bottom", "left", "center", "auto"],
+      "default": "auto"
+    },
+    "head": { "enum": ["none", "arrow", "triangle", "dot", "bar"] },
+    "route": {
+      "description": "straight: the two ends. elbow: axis-aligned, one or two bends; each end leaves along its side's axis (a free end along the dominant axis towards the other end). No obstacle avoidance.",
+      "enum": ["straight", "elbow"],
+      "default": "straight"
+    },
+    "connector_end": {
+      "description": "A connector end. Bound: {object_id, side, anchor}, following the object's box as it moves (object_id may be \"$<k>\" in a batch; the object must be on the page, have a box, and be neither a connector nor the connector itself; binding to another actor's object needs no allow_foreign). Free: {x, y}. Erasing a bound object frees the end where it was.",
+      "oneOf": [
+        {
+          "type": "object",
+          "properties": {
+            "object_id": { "$ref": "#/$defs/object_id" },
+            "side": { "$ref": "#/$defs/side" },
+            "anchor": { "type": "number", "minimum": 0, "maximum": 1, "default": 0.5 }
+          },
+          "required": ["object_id"],
+          "additionalProperties": false
+        },
+        {
+          "type": "object",
+          "properties": { "x": { "type": "number" }, "y": { "type": "number" } },
+          "required": ["x", "y"],
+          "additionalProperties": false
         }
       ]
     },
@@ -940,6 +980,160 @@
       "required": ["op", "ids"],
       "additionalProperties": false,
       "examples": [{ "op": "ungroup", "ids": ["g-legend"], "page_id": "p0" }]
+    },
+    "add_connector": {
+      "description": "Place a connector on top of the z-order: a line between start and end, each bound to an object (it follows the object's box) or free. route straight or elbow; heads none, arrow, triangle, dot or bar; dash as strokes. An optional label (label, or rich label_blocks that win over it) wraps at label_width and sits centred on the route's midpoint on a knock-out of the page background. The routed points and the label box are in the snapshot layout, never stored.",
+      "type": "object",
+      "properties": {
+        "op": { "const": "add_connector" },
+        "connector_id": { "$ref": "#/$defs/object_id" },
+        "start": { "$ref": "#/$defs/connector_end" },
+        "end": { "$ref": "#/$defs/connector_end" },
+        "route": { "$ref": "#/$defs/route" },
+        "color": { "$ref": "#/$defs/color", "default": "#111111" },
+        "width": { "$ref": "#/$defs/positive", "default": 2 },
+        "dash": { "$ref": "#/$defs/dash" },
+        "head_start": { "$ref": "#/$defs/head", "default": "none" },
+        "head_end": { "$ref": "#/$defs/head", "default": "arrow" },
+        "opacity": { "$ref": "#/$defs/opacity", "default": 1 },
+        "label": { "type": "string", "default": "" },
+        "label_blocks": { "$ref": "#/$defs/blocks" },
+        "label_size": { "$ref": "#/$defs/positive", "default": 16 },
+        "label_color": { "$ref": "#/$defs/color", "default": "#111111" },
+        "label_width": { "$ref": "#/$defs/positive", "default": 200 },
+        "author": { "$ref": "#/$defs/author" },
+        "layer": { "$ref": "#/$defs/layer", "default": "connectors" },
+        "page_id": { "$ref": "#/$defs/page_id" }
+      },
+      "required": ["op", "connector_id", "start", "end"],
+      "additionalProperties": false,
+      "examples": [
+        {
+          "op": "add_connector",
+          "connector_id": "c-load",
+          "start": { "x": 60, "y": 40 },
+          "end": { "object_id": "sh-card", "side": "top", "anchor": 0.5 },
+          "route": "straight",
+          "color": "#b00020",
+          "width": 2,
+          "dash": "solid",
+          "head_start": "none",
+          "head_end": "arrow",
+          "opacity": 1,
+          "label": "P = 120 kN",
+          "label_size": 16,
+          "label_color": "#111111",
+          "label_width": 200,
+          "author": "agent:claude",
+          "layer": "connectors",
+          "page_id": "p0"
+        },
+        {
+          "op": "add_connector",
+          "connector_id": "c-flow",
+          "start": { "object_id": "sh-card", "side": "auto", "anchor": 0.5 },
+          "end": { "object_id": "sh-decision", "side": "left", "anchor": 0.25 },
+          "route": "elbow",
+          "color": "#2f5d50",
+          "width": 3,
+          "dash": "dashed",
+          "head_start": "dot",
+          "head_end": "triangle",
+          "opacity": 0.8,
+          "label": "",
+          "label_size": 14,
+          "label_color": "#2f5d50",
+          "label_width": 120,
+          "author": "",
+          "layer": "connectors",
+          "page_id": "p0",
+          "label_blocks": [
+            { "kind": "p", "indent": 0, "runs": [{ "text": "if " }, { "text": "Vu > phi Vc", "bold": true }] }
+          ]
+        }
+      ]
+    },
+    "set_connector_ends": {
+      "description": "Bind, move or free one end or both (an absent end stays): {object_id, side, anchor} binds, {x, y} frees. Refused on a locked connector.",
+      "type": "object",
+      "properties": {
+        "op": { "const": "set_connector_ends" },
+        "connector_id": { "$ref": "#/$defs/object_id" },
+        "start": { "$ref": "#/$defs/connector_end" },
+        "end": { "$ref": "#/$defs/connector_end" },
+        "page_id": { "$ref": "#/$defs/page_id" }
+      },
+      "required": ["op", "connector_id"],
+      "anyOf": [{ "required": ["start"] }, { "required": ["end"] }],
+      "additionalProperties": false,
+      "examples": [
+        {
+          "op": "set_connector_ends",
+          "connector_id": "c-load",
+          "end": { "object_id": "t-q1", "side": "auto", "anchor": 0.5 },
+          "page_id": "p0"
+        },
+        { "op": "set_connector_ends", "connector_id": "c-load", "start": { "x": 20, "y": 30 }, "page_id": "p0" }
+      ]
+    },
+    "set_connector_style": {
+      "description": "Change the route, the line style or the label; absent fields stay. label (or label_blocks, which win) replaces the whole label; \"\" removes it. Needs at least one field. Refused on a locked connector.",
+      "type": "object",
+      "properties": {
+        "op": { "const": "set_connector_style" },
+        "connector_id": { "$ref": "#/$defs/object_id" },
+        "route": { "$ref": "#/$defs/route" },
+        "color": { "$ref": "#/$defs/color" },
+        "width": { "$ref": "#/$defs/positive" },
+        "dash": { "enum": ["solid", "dashed", "dotted", "dashdot"] },
+        "head_start": { "$ref": "#/$defs/head" },
+        "head_end": { "$ref": "#/$defs/head" },
+        "opacity": { "$ref": "#/$defs/opacity" },
+        "label": { "type": "string" },
+        "label_blocks": { "$ref": "#/$defs/blocks" },
+        "label_size": { "$ref": "#/$defs/positive" },
+        "label_color": { "$ref": "#/$defs/color" },
+        "label_width": { "$ref": "#/$defs/positive" },
+        "page_id": { "$ref": "#/$defs/page_id" }
+      },
+      "required": ["op", "connector_id"],
+      "anyOf": [
+        { "required": ["route"] },
+        { "required": ["color"] },
+        { "required": ["width"] },
+        { "required": ["dash"] },
+        { "required": ["head_start"] },
+        { "required": ["head_end"] },
+        { "required": ["opacity"] },
+        { "required": ["label"] },
+        { "required": ["label_blocks"] },
+        { "required": ["label_size"] },
+        { "required": ["label_color"] },
+        { "required": ["label_width"] }
+      ],
+      "additionalProperties": false,
+      "examples": [
+        {
+          "op": "set_connector_style",
+          "connector_id": "c-load",
+          "route": "elbow",
+          "dash": "dotted",
+          "head_start": "bar",
+          "page_id": "p0"
+        },
+        { "op": "set_connector_style", "connector_id": "c-flow", "label": "V > Vc", "label_size": 18, "page_id": "p0" }
+      ]
+    },
+    "erase_connector": {
+      "type": "object",
+      "properties": {
+        "op": { "const": "erase_connector" },
+        "connector_id": { "$ref": "#/$defs/object_id" },
+        "page_id": { "$ref": "#/$defs/page_id" }
+      },
+      "required": ["op", "connector_id"],
+      "additionalProperties": false,
+      "examples": [{ "op": "erase_connector", "connector_id": "c-load", "page_id": "p0" }]
     }
   }
 }

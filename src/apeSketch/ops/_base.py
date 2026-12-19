@@ -19,6 +19,7 @@ from dataclasses import dataclass
 from typing import Any, ClassVar, Protocol, TypeVar, cast
 
 from apeSketch.errors import BatchError, DocumentError
+from apeSketch.kinds import kind_specs
 from apeSketch.types import InkPoint, Page
 
 
@@ -54,8 +55,17 @@ class Footprint:
         locked old frame refuses them).
     ``refs``
         Fields naming an object the op only places itself against (``reorder``'s
-        ``above``): a ``$<index>`` reference resolves there, but the object is
-        not read, edited, locked or checked for ``allow_foreign``.
+        ``above``) or binds to (a connector's ends: a field holding an object
+        whose ``object_id`` names it): a ``$<index>`` reference resolves there,
+        but the object is not read, edited, locked or checked for
+        ``allow_foreign``.
+    ``erases``
+        The op takes its targets (and what it carries) off the page. Objects
+        bound to them (a connector's ends, ``KindSpec.binds``) change as a
+        consequence: they are the op's ``dependents`` (:func:`op_ids`), journaled
+        and checked for staleness, but neither locked nor checked for
+        ``allow_foreign``. An op that erases only sometimes defines
+        ``erased(self, page) -> tuple[str, ...]`` instead.
 
     An op class may also define ``expand(self, page) -> tuple[str, ...]``: the
     ids it touches beyond its fields, read from the page (a frame's children,
@@ -70,6 +80,7 @@ class Footprint:
     edits: tuple[str, ...] | None = None
     edits_expanded: bool = False
     refs: tuple[str, ...] = ()
+    erases: bool = False
 
 
 class OpProtocol(Protocol):
@@ -104,7 +115,13 @@ def register(cls: _T) -> _T:
 
 @dataclass(frozen=True, slots=True)
 class OpIds:
-    """The ids one op touches: its class's :class:`Footprint` read off the op."""
+    """The ids one op touches: its class's :class:`Footprint` read off the op.
+
+    ``dependents`` are objects the op changes as a consequence, not by name: a
+    connector whose bound object it erases (``Footprint.erases``). They are
+    journaled and make a batch stale like targets, but the lock and
+    ``allow_foreign`` judge only the targets.
+    """
 
     page_id: str
     created: str | None = None
@@ -112,10 +129,12 @@ class OpIds:
     whole_page: bool = False
     every_object: bool = False
     pen: bool = False
+    dependents: tuple[str, ...] = ()
 
     def touched(self) -> tuple[str, ...]:
-        """Every id the op creates, edits or erases."""
-        return self.targets if self.created is None else (self.created, *self.targets)
+        """Every id the op creates, edits or erases, and what changes with them."""
+        named = self.targets if self.created is None else (self.created, *self.targets)
+        return (*named, *self.dependents) if self.dependents else named
 
 
 def _field_ids(op: object, names: Sequence[str]) -> list[str]:
@@ -156,11 +175,40 @@ def edited_ids(op: object, page: Page) -> list[str]:
     return list(dict.fromkeys([*_field_ids(op, footprint.targets), *op_expansion(op, page)]))
 
 
+def erased_ids(op: object, page: Page) -> tuple[str, ...]:
+    """The ids ``op`` takes off ``page`` (``Footprint.erases``, or the op's ``erased(page)``)."""
+    method: object = getattr(op, "erased", None)
+    if callable(method):
+        found: object = method(page)
+        return tuple(cast("Sequence[str]", found)) if isinstance(found, (tuple, list)) else ()
+    footprint = getattr(type(op), "footprint", None)
+    if not isinstance(footprint, Footprint) or not footprint.erases:
+        return ()
+    return tuple(dict.fromkeys([*_field_ids(op, footprint.targets), *op_expansion(op, page)]))
+
+
+def bound_to(page: Page, ids: Collection[str]) -> list[str]:
+    """Objects on ``page`` bound to any of ``ids`` (``KindSpec.binds``), not themselves in it."""
+    gone = set(ids)
+    if not gone:
+        return []
+    out: list[str] = []
+    for spec in kind_specs():
+        hook = spec.binds
+        if hook is None:
+            continue
+        for oid, obj in page.by_kind[spec.name].items():
+            if oid not in gone and gone.intersection(hook(obj)):
+                out.append(oid)
+    return out
+
+
 def op_ids(op: object, page: Page | None = None) -> OpIds:
     """The ids ``op`` (a registered op instance) creates, reads or writes.
 
     With ``page`` (the page the op will apply to), the ids it carries along
-    (``expand``: a frame's children, a group's members) are targets too.
+    (``expand``: a frame's children, a group's members) are targets too, and
+    the objects bound to what it erases are its ``dependents``.
     """
     footprint = getattr(type(op), "footprint", None)
     page_id = getattr(op, "page_id", None)
@@ -173,6 +221,15 @@ def op_ids(op: object, page: Page | None = None) -> OpIds:
     targets = _field_ids(op, footprint.targets)
     extra = [oid for oid in op_expansion(op, page) if oid not in targets]
     targets.extend(extra)
+    dependents: tuple[str, ...] = ()
+    if page is not None and not footprint.pen:
+        try:
+            erased = erased_ids(op, page)
+        except DocumentError:
+            erased = ()  # the op itself will refuse when it applies
+        dependents = tuple(
+            oid for oid in bound_to(page, erased) if oid not in targets and oid != created
+        )
     return OpIds(
         page_id=page_id,
         created=created,
@@ -180,6 +237,7 @@ def op_ids(op: object, page: Page | None = None) -> OpIds:
         whole_page=footprint.whole_page,
         every_object=footprint.every_object,
         pen=footprint.pen,
+        dependents=dependents,
     )
 
 
@@ -198,6 +256,24 @@ def actor_tag(author: str) -> str:
     if not is_agent(author):
         return "h"
     return _TAG_UNSAFE.sub("-", author).strip("-") or "agent"
+
+
+def _deref_ref(value: object, *, index: int, created: Mapping[int, str]) -> object:
+    """A ``refs`` field's value with ``$<k>`` resolved: an id, a list of ids, or an
+    object whose ``object_id`` names one (a connector end)."""
+    if isinstance(value, str):
+        return _deref(value, index=index, created=created)
+    if isinstance(value, list):
+        return [
+            _deref_ref(v, index=index, created=created) for v in cast("list[object]", value)
+        ]
+    if isinstance(value, Mapping):
+        fields = {str(k): v for k, v in cast("Mapping[object, object]", value).items()}
+        object_id = fields.get("object_id")
+        if isinstance(object_id, str):
+            fields["object_id"] = _deref(object_id, index=index, created=created)
+        return fields
+    return value
 
 
 def _deref(value: str, *, index: int, created: Mapping[int, str]) -> str:
@@ -252,7 +328,7 @@ def resolve_batch(
     for index, raw in enumerate(items):
         item: dict[str, Any] = {str(k): v for k, v in raw.items()}
         footprint = footprints[index]
-        for name in (*footprint.targets, *footprint.refs):
+        for name in footprint.targets:
             value: object = item.get(name)
             if isinstance(value, str):
                 item[name] = _deref(value, index=index, created=created)
@@ -261,6 +337,9 @@ def resolve_batch(
                     _deref(v, index=index, created=created) if isinstance(v, str) else v
                     for v in cast("list[object]", value)
                 ]
+        for name in footprint.refs:
+            if name in item:
+                item[name] = _deref_ref(item[name], index=index, created=created)
         if footprint.creates is not None:
             value = item.get(footprint.creates)
             if value == "":

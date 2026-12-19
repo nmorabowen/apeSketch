@@ -119,7 +119,7 @@ class Erase:
     """
 
     kind: ClassVar[str] = "erase"
-    footprint: ClassVar[Footprint] = Footprint(targets=("ids",))
+    footprint: ClassVar[Footprint] = Footprint(targets=("ids",), erases=True)
 
     ids: tuple[str, ...]
     page_id: str = "p0"

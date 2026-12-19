@@ -30,7 +30,7 @@ from apeSketch.ops import (
 from apeSketch.ops._base import REGISTRY, Footprint, OpIds, actor_tag, is_agent, op_ids, register
 from apeSketch.schema import BATCH_SCHEMA, DOCUMENT_SCHEMA, all_schemas, load_schema
 from apeSketch.session import SketchSession, error_response
-from apeSketch.types import InkPoint, ShapeObject
+from apeSketch.types import ConnectorEnd, ConnectorObject, InkPoint, ShapeObject
 from livehost import LiveHost
 
 PTS = (InkPoint(1.0, 2.0, 0.0, 0.5), InkPoint(30.0, 40.0, 16.0, 0.5))
@@ -63,6 +63,11 @@ def _board() -> Document:
     doc.page().add(
         ShapeObject(shape_id="sh-a", x=10, y=120, width=120, height=50, content="gamma",
                     author="human")
+    )
+    # And a connector from the shape to a free point, the same way.
+    doc.page().add(
+        ConnectorObject(connector_id="c-a", start=ConnectorEnd(object_id="sh-a"),
+                        end=ConnectorEnd.free(400, 300), author="human")
     )
     return doc
 
@@ -113,6 +118,12 @@ EVERY_OP: list[dict[str, Any]] = [
     {"op": "set_shape_text", "shape_id": "sh-a", "content": "changed"},
     {"op": "transform_shape", "shape_id": "sh-a", "x": 3, "y": 4, "width": 90, "height": 40},
     {"op": "erase_shape", "shape_id": "sh-a"},
+    {"op": "add_connector", "connector_id": "n-c", "start": {"object_id": "t-a"},
+     "end": {"x": 5, "y": 6}, "label": "to t-a"},
+    {"op": "set_connector_ends", "connector_id": "c-a", "end": {"object_id": "i-a",
+                                                                "side": "left"}},
+    {"op": "set_connector_style", "connector_id": "c-a", "route": "elbow", "head_start": "dot"},
+    {"op": "erase_connector", "connector_id": "c-a"},
 ]
 
 
@@ -153,6 +164,7 @@ def test_every_op_declares_what_it_touches() -> None:
         "add_frame": "frame_id",
         "group": "group_id",
         "add_shape": "shape_id",
+        "add_connector": "connector_id",
     }
     assert {kind for kind, fp in by_kind.items() if fp.pen} == {
         "begin_stroke",
@@ -381,7 +393,9 @@ def test_page_copy_is_independent_for_every_kind() -> None:
     twin.restack(list(reversed(twin.z_order)))
     twin.background = "#000000"
     assert json.dumps(page.to_dict()) == before
-    assert {obj.kind for obj in page.objects()} == {"stroke", "image", "text", "shape", "frame"}
+    assert {obj.kind for obj in page.objects()} == {
+        "stroke", "image", "text", "shape", "frame", "connector"
+    }
 
 
 # ---------------------------------------------------------------- stale and rebase
@@ -769,10 +783,10 @@ def test_an_agent_clearing_the_page_must_name_everything_it_did_not_make() -> No
     doc = _board()
     with pytest.raises(BatchError) as err:
         doc.apply_batch([{"op": "clear_page"}], author=A)
-    assert err.value.foreign == ("t-a", "i-a", "s-a", "s-open", "sh-a")
+    assert err.value.foreign == ("t-a", "i-a", "s-a", "s-open", "sh-a", "c-a")
     doc.apply_batch(
         [{"op": "clear_page"}], author=A,
-        allow_foreign=["t-a", "i-a", "s-a", "s-open", "sh-a", "x"],
+        allow_foreign=["t-a", "i-a", "s-a", "s-open", "sh-a", "c-a", "x"],
     )
     assert doc.page().z_order == []
 

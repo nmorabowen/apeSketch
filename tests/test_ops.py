@@ -5,7 +5,9 @@ from __future__ import annotations
 import pytest
 
 from apeSketch.errors import DocumentError
+from apeSketch.kinds.connector import ConnectorEnd
 from apeSketch.ops import (
+    AddConnector,
     AddFrame,
     AddImage,
     AddShape,
@@ -16,6 +18,7 @@ from apeSketch.ops import (
     ClearPage,
     EndStroke,
     Erase,
+    EraseConnector,
     EraseFrame,
     EraseImage,
     EraseShape,
@@ -29,6 +32,8 @@ from apeSketch.ops import (
     ReplaceImageSource,
     ReplaceStrokePoints,
     SetBackground,
+    SetConnectorEnds,
+    SetConnectorStyle,
     SetFrame,
     SetImageLock,
     SetLock,
@@ -109,6 +114,17 @@ SAMPLES: list[Op] = [
     SetShapeText(shape_id="sh1", content="adios", align="left", auto_grow=False),
     TransformShape(shape_id="sh1", x=1.0, y=2.0, width=90.0, height=35.0),
     EraseShape(shape_id="sh1"),
+    AddConnector(
+        connector_id="c1",
+        start=ConnectorEnd(object_id="sh1", side="top", anchor=0.2),
+        end=ConnectorEnd.free(10.0, 20.0),
+        route="elbow",
+        head_start="bar",
+        label_blocks=({"kind": "p", "indent": 0, "runs": [{"text": "Q", "bold": True}]},),
+    ),
+    SetConnectorEnds(connector_id="c1", end=ConnectorEnd(object_id="t1")),
+    SetConnectorStyle(connector_id="c1", dash="dotted", label="V", label_width=80.0),
+    EraseConnector(connector_id="c1"),
 ]
 
 

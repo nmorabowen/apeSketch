@@ -41,6 +41,7 @@ from apeSketch.kinds import (
     spec_for_class,
     spec_of,
 )
+from apeSketch.kinds.connector import ConnectorEnd, ConnectorObject
 from apeSketch.kinds.frame import FrameObject
 from apeSketch.kinds.image import ImageObject
 from apeSketch.kinds.shape import ShapeObject
@@ -56,6 +57,8 @@ from apeSketch.kinds.text import (
 
 __all__ = [
     "OBJECT_KINDS",
+    "ConnectorEnd",
+    "ConnectorObject",
     "ImageObject",
     "InkPoint",
     "ObjectKind",
@@ -157,6 +160,11 @@ class Page:
     def __post_init__(self) -> None:
         for name in kind_names():
             self.by_kind.setdefault(name, {})
+        # Kinds that read other objects (a connector's bound ends) keep this page.
+        for spec in kind_specs():
+            if spec.attach is not None:
+                for obj in self.by_kind[spec.name].values():
+                    spec.attach(obj, self)
 
     # ---- per-kind maps
 
@@ -187,6 +195,10 @@ class Page:
     @property
     def frames(self) -> dict[str, FrameObject]:
         return self.of_kind(FrameObject)
+
+    @property
+    def connectors(self) -> dict[str, ConnectorObject]:
+        return self.of_kind(ConnectorObject)
 
     # ---- queries
 
@@ -301,7 +313,10 @@ class Page:
         return None
 
     def _store(self, obj: PageObject) -> None:
-        self.by_kind[spec_of(obj).name][obj.id] = obj
+        spec = spec_of(obj)
+        self.by_kind[spec.name][obj.id] = obj
+        if spec.attach is not None:
+            spec.attach(obj, self)
 
     def remove(self, obj_id: str) -> PageObject:
         """Take ``obj_id`` off the page. A locked frame holding it refuses, before any change."""

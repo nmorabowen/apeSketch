@@ -20,11 +20,11 @@ the rest of its group. :func:`carried` is that closure.
 
 from __future__ import annotations
 
-from collections.abc import Iterable, Sequence
+from collections.abc import Iterable, Mapping, Sequence
 
 from apeSketch.errors import DocumentError
 from apeSketch.geometry import bbox
-from apeSketch.kinds import BBox, PageObject, spec_of
+from apeSketch.kinds import BBox, PageObject, kind_specs, spec_of
 from apeSketch.types import Page
 
 REORDER_TARGETS = ("front", "back", "forward", "backward")
@@ -232,6 +232,41 @@ def refuse_locked_holders(page: Page, ids: Iterable[str]) -> None:
                 f"{holder.kind} {holder.id!r} is locked and holds {name!r} "
                 "(unlock the frame to take it out)"
             )
+
+
+# ---------------------------------------------------------------- bindings
+
+
+def pin_bindings(page: Page) -> dict[str, object]:
+    """Where every bound end on ``page`` is now (``KindSpec.pin``), by object id.
+
+    ``Document._dispatch`` notes this before an op and hands it to
+    :func:`release_bindings` after: an end whose object the op erased is freed
+    at the point it had (a connector, ``kinds/connector.py``). Every end is
+    noted from the page as it was before the op, so an op that erases several
+    objects frees each end exactly where it was drawn.
+    """
+    pins: dict[str, object] = {}
+    for spec in kind_specs():
+        hook = spec.pin
+        if hook is None:
+            continue
+        for oid, obj in page.by_kind[spec.name].items():
+            pinned = hook(obj)
+            if pinned:
+                pins[oid] = pinned
+    return pins
+
+
+def release_bindings(page: Page, pins: Mapping[str, object]) -> None:
+    """Free the ends whose object left ``page`` at their pinned points (``KindSpec.release``)."""
+    for oid, pinned in pins.items():
+        obj = page.get(oid)
+        if obj is None:
+            continue
+        hook = spec_of(obj).release
+        if hook is not None:
+            hook(obj, pinned)
 
 
 def kept_by_clear(page: Page) -> set[str]:

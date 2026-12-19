@@ -43,7 +43,7 @@
       // re-adding in that order restores it, since each add lands on top.
       for (const id of page.z_order) {
         const kind = registry.kindOf(page, id);
-        if (kind) out.push(...kind.undo.snapshot(page[kind.collection][id], pageId));
+        if (kind) out.push(...kind.undo.snapshot(page[kind.collection][id], pageId, page));
       }
       // Then groups, frame children and locks, once every object exists again.
       if (registry.structureOps) out.push(...registry.structureOps(page, page.z_order, pageId));
@@ -52,7 +52,7 @@
     for (const kind of registry.KINDS) {
       const objs = page[kind.collection] || {};
       for (const id of page[kind.legacyOrderKey] || Object.keys(objs)) {
-        if (objs[id]) out.push(...kind.undo.snapshot(objs[id], pageId));
+        if (objs[id]) out.push(...kind.undo.snapshot(objs[id], pageId, page));
       }
     }
     return out;

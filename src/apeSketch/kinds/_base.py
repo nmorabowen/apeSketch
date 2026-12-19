@@ -171,6 +171,20 @@ class KindSpec:
         Drop a reference to an object that left the page (``Page.remove``
         calls it on every object of the kind). ``None`` for a kind that refers
         to no other object.
+    ``attach``
+        The object is on ``page`` (stored there, or the page was made, loaded
+        or copied with it): a kind whose geometry is derived from other
+        objects keeps the page to read them (connectors). ``None`` otherwise.
+    ``binds``
+        The ids the object is bound to (a connector's bound ends): erasing one
+        of them changes this object, so an erasing op's footprint names it
+        (``ops._base.op_ids``, ``OpIds.dependents``). ``None`` for most kinds.
+    ``pin`` / ``release``
+        Around every op that is not live ink (``Document._dispatch``):
+        ``pin(obj)`` notes where the object's bound ends are now (falsy when it
+        has none), and after the op ``release(obj, pinned)`` frees each end
+        whose object left the page at the noted point
+        (``structure.pin_bindings`` / ``release_bindings``).
     """
 
     name: ObjectKind
@@ -189,6 +203,10 @@ class KindSpec:
     children: Callable[[Any], tuple[str, ...]] | None = None
     hides: Callable[[Any], tuple[str, ...]] | None = None
     forget: Callable[[Any, str], None] | None = None
+    attach: Callable[[Any, Any], None] | None = None
+    binds: Callable[[Any], tuple[str, ...]] | None = None
+    pin: Callable[[Any], Any] | None = None
+    release: Callable[[Any, Any], None] | None = None
 
 
 _KINDS: dict[str, KindSpec] = {}

@@ -109,6 +109,29 @@ diamond) and, with `auto_grow` (the default), the host raises the height to
 fit it, never lowers it: read `height` back, or the `layout` entry's `inner`,
 `lines` and `overflow`, before you place anything below it.
 
+Connectors join two objects with a line that follows them. `add_connector`
+(`connector_id`, `start`, `end`, `route` = `straight | elbow`, `color`, `width`,
+`dash`, `head_start`, `head_end` (default `arrow`), `opacity`, `label` or
+`label_blocks`, `label_size`, `label_color`). An end is bound,
+`{"object_id": id, "side": "auto", "anchor": 0.5}` (`side` = `top | right |
+bottom | left | center | auto`; `anchor` 0..1 along that side; `auto` faces
+the other end), or free, `{"x": .., "y": ..}`. Bind to any object with a box
+(shape, text, image, frame, stroke), never to a connector or itself; `$k`
+works for an object made earlier in the batch, and binding to another actor's
+object needs no `allow_foreign` (it does not change that object).
+`set_connector_ends` (`connector_id`, `start` and/or `end`),
+`set_connector_style` (any style field, `route`, the label; `label: ""` drops
+it), `erase_connector`; `move` shifts only free ends. The route is never
+stored: the host draws it from the bound boxes, so moving a bound object
+moves the line without touching the connector. Read where it runs from the
+snapshot's `layout` entry: `points` (the routed polyline), `start_side`,
+`end_side`, `label` (its box). Erasing a bound object frees that end where it
+was drawn: the erase also changes the connector (it is in the revision's
+`touched`), even a locked one or another actor's, without `allow_foreign`.
+So a batch that edits a connector read before its target was erased comes
+back `STALE`, and so does an erase of a target whose connector changed since
+you read it.
+
 On objects of any kind (`ids`):
 - `move` (`ids`, `dx`, `dy`) carries what they hold: a frame's children, the
   rest of a group. `erase` (`ids`; a group id erases its members).

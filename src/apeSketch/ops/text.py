@@ -314,7 +314,7 @@ class TransformText:
 @dataclass(frozen=True, slots=True)
 class EraseText:
     kind: ClassVar[str] = "erase_text"
-    footprint: ClassVar[Footprint] = Footprint(targets=("text_id",))
+    footprint: ClassVar[Footprint] = Footprint(targets=("text_id",), erases=True)
 
     text_id: str
     page_id: str = "p0"

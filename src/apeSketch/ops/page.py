@@ -24,7 +24,7 @@ class ClearPage:
     """
 
     kind: ClassVar[str] = "clear_page"
-    footprint: ClassVar[Footprint] = Footprint(whole_page=True, every_object=True)
+    footprint: ClassVar[Footprint] = Footprint(whole_page=True, every_object=True, erases=True)
 
     page_id: str = "p0"
 

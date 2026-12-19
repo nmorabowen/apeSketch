@@ -61,6 +61,7 @@ from apeSketch.ops import (
     op_to_dict,
 )
 from apeSketch.ops._base import (
+    Footprint,
     OpIds,
     actor_tag,
     edited_ids,
@@ -104,9 +105,10 @@ def _page_of(op: object) -> str:
 
 
 def _merged(first: OpIds, second: OpIds) -> OpIds:
-    """``first`` with the targets of ``second`` it lacks (the same op on another page state)."""
+    """``first`` with the targets and dependents of ``second`` it lacks (another page state)."""
     extra = tuple(oid for oid in second.targets if oid not in first.targets)
-    if not extra:
+    more = tuple(oid for oid in second.dependents if oid not in first.dependents)
+    if not extra and not more:
         return first
     return OpIds(
         page_id=first.page_id,
@@ -115,6 +117,7 @@ def _merged(first: OpIds, second: OpIds) -> OpIds:
         whole_page=first.whole_page,
         every_object=first.every_object,
         pen=first.pen,
+        dependents=(*first.dependents, *more),
     )
 
 
@@ -397,6 +400,23 @@ class Document:
 
     def _dispatch(self, op: Op) -> None:
         self._refuse_locked(op)
+        page_id: object = getattr(op, "page_id", None)
+        # A connector end bound to an object the op erases is freed where it was
+        # (kinds/connector.py): note the bound ends first. Live ink erases nothing.
+        footprint = getattr(type(op), "footprint", None)
+        page = self._peek_page(page_id)
+        pins = (
+            structure.pin_bindings(page)
+            if page is not None and not (isinstance(footprint, Footprint) and footprint.pen)
+            else {}
+        )
+        self._run(op, page_id)
+        if pins:
+            after = self._peek_page(page_id)
+            if after is not None:
+                structure.release_bindings(after, pins)
+
+    def _run(self, op: Op, page_id: object) -> None:
         kind = getattr(op, "kind", None)
         handler = getattr(self, f"_{kind}", None) if isinstance(kind, str) else None
         if handler is not None and callable(handler):
@@ -405,7 +425,6 @@ class Document:
         # An op class may carry its own handler instead: ``apply(page)`` changes
         # the page it names (the copy, inside a batch) or raises DocumentError.
         apply: object = getattr(op, "apply", None)
-        page_id: object = getattr(op, "page_id", None)
         if callable(apply) and isinstance(page_id, str):
             apply(self._ensure_page(page_id))
             return
