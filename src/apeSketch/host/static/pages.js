@@ -131,6 +131,37 @@ export function applyPageOp(doc, op, emptyPage) {
   return result;
 }
 
+/**
+ * A rollback's `structure` (spec item 17): every page's header in the new
+ * order (src/apeSketch/document.py RevertResult.structure). Pages it lacks go,
+ * pages it names that `doc` lacks come empty (the rollback's patch fills them),
+ * names, sizes, backgrounds and the order follow; the default page moves if it
+ * went. Returns the page order before, or null when `headers` names no page.
+ */
+export function applyPageStructure(doc, headers, emptyPage) {
+  if (!doc.pages) doc.pages = {};
+  const before = pageOrder(doc);
+  const order = [];
+  for (const header of headers || []) {
+    if (!header || typeof header.page_id !== "string" || order.includes(header.page_id)) continue;
+    const pid = header.page_id;
+    const page = doc.pages[pid] || (doc.pages[pid] = emptyPage(pid));
+    if (header.name) page.name = header.name;
+    else delete page.name;
+    if (typeof header.width === "number") page.width = header.width;
+    if (typeof header.height === "number") page.height = header.height;
+    if (typeof header.background === "string") page.background = header.background;
+    order.push(pid);
+  }
+  if (!order.length) return null;
+  for (const pid of before) {
+    if (!order.includes(pid)) delete doc.pages[pid];
+  }
+  doc.page_order = order;
+  if (!doc.pages[doc.active_page_id]) doc.active_page_id = pageAfterDelete(before, doc.active_page_id, order);
+  return before;
+}
+
 // ---------------------------------------------------------------- this device's page
 
 const STORE_PREFIX = "apesketch.page.";

@@ -13,6 +13,7 @@ import {
   textFontCss,
   wrapBlockRuns,
 } from "../textwrap.js";
+import { answersChanged, linkAnswer } from "./answers.js";
 import { boxBounds, boxMove, pointInBox } from "./box.js";
 import { erasable } from "./structure.js";
 
@@ -61,6 +62,8 @@ function textSnapshot(text, pageId) {
       italic: !!text.italic,
       author: text.author || "",
       layer: text.layer || "text",
+      // Restored as it was: "" keeps a box that answered nothing from being linked (spec 14).
+      answer_of: text.answer_of || "",
     },
   ];
   if (text.locked) {
@@ -165,7 +168,7 @@ export default {
         Array.isArray(op.blocks) && op.blocks.length
           ? op.blocks
           : ensureTextBlocks({ content: op.content || "" });
-      b.pushZ(page, op.text_id, "text", {
+      const text = {
         text_id: op.text_id,
         content: op.content || flattenBlocksPlain(blocks),
         x: op.x,
@@ -180,7 +183,14 @@ export default {
         layer: op.layer || "text",
         locked: false,
         blocks,
-      });
+      };
+      if (!b.pushZ(page, op.text_id, "text", text)) return;
+      // No answer_of: the zone rule links a person's box (answers.js); "" or null: none.
+      if (op.answer_of === undefined) linkAnswer(page, "text", text);
+      else if (op.answer_of) {
+        text.answer_of = op.answer_of;
+        answersChanged();
+      }
     },
     set_text_content(page, op) {
       const text = page.texts && page.texts[op.text_id];

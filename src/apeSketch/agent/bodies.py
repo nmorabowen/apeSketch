@@ -49,6 +49,7 @@ from apeSketch.geometry import BBox, bbox
 from apeSketch.kinds import kind_names, spec_of
 from apeSketch.ops import REGISTRY as OP_REGISTRY
 from apeSketch.ops._base import part_ancestors
+from apeSketch.questions import question_view
 from apeSketch.session import WAIT_MAX_S
 from apeSketch.types import Page, PageObject
 
@@ -171,6 +172,12 @@ class Backend(Protocol):
 
     def revert(self, body: dict[str, Any]) -> dict[str, Any]: ...
 
+    def history(
+        self, page_id: str | None, limit: int | None, before: int | None
+    ) -> dict[str, Any]: ...
+
+    def restore(self, body: dict[str, Any]) -> dict[str, Any]: ...
+
     def changes_since(self, rev: int) -> dict[str, Any]: ...
 
     def wait_for_change(self, rev: int, timeout: float) -> dict[str, Any]: ...
@@ -182,6 +189,8 @@ class Backend(Protocol):
     ) -> dict[str, Any]: ...
 
     def release(self, claim_id: str) -> dict[str, Any]: ...
+
+    def presence(self, body: dict[str, Any]) -> dict[str, Any]: ...
 
     def reattach(self) -> dict[str, Any]: ...
 
@@ -690,6 +699,30 @@ def _revert(backend: Backend, args: _Args) -> Envelope:
     return _ok({**result, "revision": result.get("rev")})
 
 
+def _history(backend: Backend, args: _Args) -> Envelope:
+    result = backend.history(
+        args.str_or_none("page"), args.int_("limit"), args.int_("before")
+    )
+    return _ok({**result, "revision": result.get("revision")})
+
+
+def _restore(backend: Backend, args: _Args) -> Envelope:
+    rev = args.int_("rev", required=True)
+    note = args.text("note")
+    if "\n" in note or "\r" in note:
+        raise ToolError("INVALID_ARGUMENT", "restore: note must be one line")
+    body: dict[str, Any] = {
+        "rev": rev,
+        "note": note,
+        "allow_foreign": args.str_list("allow_foreign") or [],
+    }
+    page = args.str_or_none("page")
+    if page is not None:
+        body["page"] = page
+    result = backend.restore(body)
+    return _ok({**result, "revision": result.get("rev")})
+
+
 def _changes_since(backend: Backend, args: _Args) -> Envelope:
     rev = args.int_("rev", required=True)
     assert rev is not None
@@ -719,7 +752,32 @@ def _wait_for_change(backend: Backend, args: _Args) -> Envelope:
         raise ToolError(
             "INVALID_ARGUMENT", f"wait_for_change: timeout must be 0 to {WAIT_MAX_S:g} seconds"
         )
-    return _ok(backend.wait_for_change(rev, timeout))
+    result = backend.wait_for_change(rev, timeout)
+    if result.get("changed"):
+        # Spec item 14: a question asked or answered meanwhile is named here,
+        # so an agent waiting for an answer needs no second call to see it.
+        try:
+            events = backend.changes_since(rev).get("questions")
+        except ToolError:
+            events = None
+        if events:
+            result = {**result, "questions": events}
+    return _ok(result)
+
+
+def _questions(backend: Backend, args: _Args) -> Envelope:
+    view = backend.read_page(args.str_or_none("page"))
+    wanted = args.str_or_none("id")
+    found = [
+        question_view(view.page, q)
+        for q in view.page.questions.values()
+        if wanted is None or q.question_id == wanted
+    ]
+    if wanted is not None and not found:
+        raise ToolError(
+            "INVALID_ARGUMENT", f"questions: no question {wanted!r} on page {view.page.page_id!r}"
+        )
+    return _ok({"revision": view.revision, "page_id": view.page.page_id, "questions": found})
 
 
 def _measure(backend: Backend, args: _Args) -> Envelope:
@@ -738,6 +796,29 @@ def _claim(backend: Backend, args: _Args) -> Envelope:
 
 def _release(backend: Backend, args: _Args) -> Envelope:
     return _ok(backend.release(args.required_str("claim_id")))
+
+
+def _presence(backend: Backend, args: _Args) -> Envelope:
+    if args.flag("clear"):
+        given = args.values
+        extra = sorted(name for name in given if name != "clear" and given[name] is not None)
+        if extra:
+            raise ToolError("INVALID_ARGUMENT", f"presence: clear takes no {', '.join(extra)}")
+        return _ok(backend.presence({"clear": True}))
+    x, y = args.number("x"), args.number("y")
+    if x is None or y is None:
+        raise ToolError("INVALID_ARGUMENT", "presence: x and y are required (or clear: true)")
+    body: dict[str, Any] = {"x": x, "y": y}
+    page = args.str_or_none("page")
+    if page is not None:
+        body["page_id"] = page
+    label = args.str_or_none("label")
+    if label is not None:
+        body["label"] = label
+    ttl = args.number("ttl")
+    if ttl is not None:
+        body["ttl"] = ttl
+    return _ok(backend.presence(body))
 
 
 def _reattach(backend: Backend, args: _Args) -> Envelope:
@@ -875,6 +956,42 @@ TOOLS: Final[tuple[ToolSpec, ...]] = (
         _revert,
     ),
     ToolSpec(
+        "history",
+        "The board's revision log, newest first: rev, author, note, time (null when the "
+        "host did not see it made), the ids each touched per page, and whether it can be "
+        "reverted (revertible) or a page restored to it (restorable). page keeps the "
+        "revisions that touched that page; before (a rev, the answer's next_before) pages "
+        "back. Use it to find the rev for revert or restore.",
+        _schema(
+            {
+                "page": _PAGE,
+                "limit": {"type": "integer", "minimum": 1, "maximum": 200},
+                "before": {"type": "integer", "minimum": 1},
+            }
+        ),
+        _history,
+    ),
+    ToolSpec(
+        "restore",
+        "Make one page look as it did right after revision rev, as ONE new revision "
+        "(history is not rewritten; revert it to undo the restore). Every recorded "
+        "revision after rev that changed the page is undone, newest first: ink and edits "
+        "of the person's and other agents' included, so every object whose state changes "
+        "that you did not create must be in allow_foreign (the refusal lists them). "
+        "page defaults to the active page. REFUSED reason no_records names the revision "
+        "whose records are gone; empty: nothing to restore.",
+        _schema(
+            {
+                "rev": {"type": "integer", "minimum": 1},
+                "page": _PAGE,
+                "note": {"type": "string", "maxLength": 180},
+                "allow_foreign": {"type": "array", "items": {"type": "string"}},
+            },
+            ["rev"],
+        ),
+        _restore,
+    ),
+    ToolSpec(
         "find",
         "Find objects on a page by text substring (case-insensitive), kind, author or a "
         "region their drawn box touches.",
@@ -893,14 +1010,17 @@ TOOLS: Final[tuple[ToolSpec, ...]] = (
     ToolSpec(
         "changes_since",
         "What changed after revision rev: each revision's author, note and touched ids, "
-        "merged touched ids per page, and the authors. complete=false: read the page again.",
+        "merged touched ids per page, and the authors; questions lists each question asked "
+        "or answered since (answered, answers, changed, by). complete=false: read the page "
+        "again.",
         _schema({"rev": {"type": "integer", "minimum": 0}}, ["rev"]),
         _changes_since,
     ),
     ToolSpec(
         "wait_for_change",
         f"Block until the revision is no longer rev (the person drew, another agent wrote), "
-        f"or timeout seconds (at most {WAIT_MAX_S:g}). Then changes_since(rev).",
+        f"or timeout seconds (at most {WAIT_MAX_S:g}). Then changes_since(rev); a question "
+        f"answered meanwhile is already listed in questions.",
         _schema(
             {
                 "rev": {"type": "integer", "minimum": 0},
@@ -909,6 +1029,15 @@ TOOLS: Final[tuple[ToolSpec, ...]] = (
             ["rev"],
         ),
         _wait_for_change,
+    ),
+    ToolSpec(
+        "questions",
+        "Read the questions on a page (or one, by id) and their answers: the person's "
+        "strokes and text boxes linked to each (answer_of), typed text, any recognised "
+        "text, and answer_region (render it with fit=region to read the handwriting). Ask "
+        "with an add_question op; wait_for_change names questions answered meanwhile.",
+        _schema({"page": _PAGE, "id": {"type": "string"}}),
+        _questions,
     ),
     ToolSpec(
         "measure",
@@ -949,6 +1078,26 @@ TOOLS: Final[tuple[ToolSpec, ...]] = (
         "End one of your claims.",
         _schema({"claim_id": {"type": "string"}}, ["claim_id"]),
         _release,
+    ),
+    ToolSpec(
+        "presence",
+        "Show where you are working: your cursor (a point and a short label) on the board, "
+        "for a few seconds. Send it again to keep it there or to move it (at most ten a "
+        "second reach the boards; more are kept, not sent). It is not part of the board: "
+        "nothing is saved, exported or put in the history. For an area use claim. "
+        "clear: true ends it now.",
+        _schema(
+            {
+                "page": _PAGE,
+                "x": {"type": "number", "description": "page px"},
+                "y": {"type": "number", "description": "page px"},
+                "label": {"type": "string", "maxLength": 40},
+                "ttl": {"type": "number", "exclusiveMinimum": 0, "maximum": 30},
+                "clear": {"type": "boolean"},
+            },
+            [],
+        ),
+        _presence,
     ),
     ToolSpec(
         "reattach",

@@ -3,6 +3,7 @@
 // stand-in for board.js (several pages; each op applies to its own page).
 // Prints one JSON object: {name: result}; the pytest side asserts on it.
 
+import { readFileSync } from "node:fs";
 import { pathToFileURL } from "node:url";
 import path from "node:path";
 import { loadBoard } from "./board_harness.mjs";
@@ -10,6 +11,8 @@ import { loadBoard } from "./board_harness.mjs";
 const staticDir = process.argv[2];
 const { Kinds, History, services, stroke } = await loadBoard(staticDir);
 const Pages = await import(pathToFileURL(path.join(staticDir, "pages.js")).href);
+const { applyRollback } = await import(pathToFileURL(path.join(staticDir, "rollback.js")).href);
+const fixtures = process.argv[3] ? JSON.parse(readFileSync(process.argv[3], "utf8")) : {};
 
 const out = {};
 
@@ -165,6 +168,45 @@ function multiBoard() {
   t.apply({ op: "add_page", page_id: "p9", name: "Theirs" });
   const result = t.history.redo();
   out.redo_add_taken = { result, name: t.doc.pages.p9.name };
+}
+
+// ---------------------------------------------------------------- rollbacks that change pages
+
+/** Canonical JSON: keys sorted, so two dicts compare by content. */
+function canon(value) {
+  if (Array.isArray(value)) return `[${value.map(canon).join(",")}]`;
+  if (value && typeof value === "object") {
+    return `{${Object.keys(value).sort().map((k) => `${JSON.stringify(k)}:${canon(value[k])}`).join(",")}}`;
+  }
+  return JSON.stringify(value);
+}
+
+/** A page as the host saves it, to compare with the board's copy (which has every kind's map). */
+function normal(page) {
+  const out = { z_order: page.z_order.slice(), background: page.background ?? null, name: page.name || "" };
+  for (const kind of Kinds.KINDS) {
+    const objs = page[kind.collection] || {};
+    if (Object.keys(objs).length) out[kind.collection] = objs;
+  }
+  return canon(out);
+}
+
+/** What board.js applyRollbackMessage does with a real host's message, device on `shown`. */
+out.rollbacks = {};
+for (const [name, f] of Object.entries(fixtures)) {
+  const doc = JSON.parse(JSON.stringify(f.before));
+  for (const pid of Object.keys(doc.pages)) Kinds.ensureCollections(doc.pages[pid]);
+  let shown = f.shown;
+  if (Array.isArray(f.message.structure)) {
+    const before = Pages.applyPageStructure(doc, f.message.structure, emptyPage);
+    if (before && !doc.pages[shown]) shown = Pages.pageAfterDelete(before, shown, Pages.pageOrder(doc));
+  }
+  const known = (f.message.pages || []).filter((patch) => doc.pages[patch.page_id]);
+  const b = services();
+  applyRollback(Kinds, doc, { ...f.message, pages: known }, b, emptyPage);
+  const order = Pages.pageOrder(doc);
+  const pagesOk = order.every((pid) => normal(doc.pages[pid]) === normal(Kinds.ensureCollections(f.after.pages[pid])));
+  out.rollbacks[name] = { order, shown, pages_ok: pagesOk, default: doc.active_page_id };
 }
 
 console.log(JSON.stringify(out));

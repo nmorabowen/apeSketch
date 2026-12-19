@@ -390,14 +390,45 @@ def test_page_rollback_survives_a_save(tmp_path: Path) -> None:
     assert loaded.page("p1").get("t1") is not None
 
 
-def test_a_page_rollback_reaches_the_boards_as_a_snapshot() -> None:
+def test_a_page_rollback_reaches_the_boards_as_one_rollback_message() -> None:
     session = SketchSession(_three_pages())
-    rev = session.apply_batch([{"op": "delete_page", "page_id": "p2"}])["rev"]
+    rev = session.apply_batch([{"op": "delete_page", "page_id": "p1", "force": True}])["rev"]
     heard: list[dict[str, Any]] = []
     session.subscribe(heard.append)
     session.revert(rev, author=HUMAN)
-    assert [m["type"] for m in heard] == ["snapshot"]
-    assert heard[0]["document"]["page_order"] == ["p0", "p1", "p2"]
+    (message,) = heard
+    assert message["type"] == "rollback"
+    # Every page's header in the new order, then what is on the page that came back.
+    assert [h["page_id"] for h in message["structure"]] == ["p0", "p1", "p2"]
+    assert message["structure"][1]["name"] == "Loads"
+    (patch,) = message["pages"]
+    assert patch["page_id"] == "p1" and set(patch["set"]) == {"t1"}
+    assert patch["z_order"] == ["t1"]
+
+
+def test_a_rollback_that_takes_a_page_away_sends_no_patch_for_it() -> None:
+    session = SketchSession(_three_pages())
+    rev = session.apply_batch(
+        [{"op": "add_page", "page_id": "p3"}, _text("t3", "p3")], author=HUMAN
+    )["rev"]
+    heard: list[dict[str, Any]] = []
+    session.subscribe(heard.append)
+    session.revert(rev, author=HUMAN)
+    (message,) = heard
+    assert [h["page_id"] for h in message["structure"]] == ["p0", "p1", "p2"]
+    assert all(patch["page_id"] != "p3" for patch in message["pages"])
+
+
+def test_restoring_a_page_leaves_the_pages_alone() -> None:
+    doc = _three_pages()
+    mark = doc.revision
+    doc.apply_batch(
+        [{"op": "rename_page", "page_id": "p1", "name": "Renamed"}, _text("t1b", "p1")]
+    )
+    doc.restore_batch(mark, page_id="p1", author=HUMAN)
+    assert doc.page("p1").get("t1b") is None and doc.page("p1").name == "Renamed"
+    with pytest.raises(DocumentError, match="unknown page"):
+        doc.restore_batch(mark, page_id="p9", author=HUMAN)
 
 
 # ---------------------------------------------------------------- files
@@ -506,3 +537,28 @@ def test_op_round_trips_keep_their_fields() -> None:
         {"op": "delete_page", "page_id": "p1", "force": True},
     ):
         assert op_from_dict(dict(wire)).to_dict() == wire
+
+
+def test_cursors_on_a_deleted_page_end_with_it() -> None:
+    session = SketchSession(_three_pages())
+    session.set_presence(A, page_id="p2", x=1, y=2)
+    session.set_presence("agent:b#1", page_id="p0", x=1, y=2)
+    with pytest.raises(DocumentError, match="unknown page"):
+        session.set_presence(A, page_id="p9", x=1, y=2)
+    heard: list[dict[str, Any]] = []
+    session.subscribe(heard.append)
+    session.apply_dict({"op": "delete_page", "page_id": "p2"})
+    assert [c["actor"] for c in session.presence_cursors()] == ["agent:b#1"]
+    assert any(m["type"] == "presence" for m in heard)
+
+
+def test_question_ops_on_an_unknown_page_are_refused() -> None:
+    doc = Document()
+    question = {"op": "add_question", "question_id": "q", "content": "Why?", "x": 0, "y": 0,
+                "width": 300, "page_id": "p7"}
+    with pytest.raises(DocumentError, match="unknown page 'p7'"):
+        doc.apply_dict(question)
+    suggestion = {"op": "add_view_suggestion", "suggestion_id": "v", "x": 0, "y": 0,
+                  "width": 10, "height": 10, "page_id": "p7"}
+    with pytest.raises(DocumentError, match="unknown page 'p7'"):
+        doc.apply_dict(suggestion)

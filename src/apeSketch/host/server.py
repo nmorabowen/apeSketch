@@ -12,10 +12,17 @@ LAN peers read with a token and only while pairing is on (ADR 0016 §6).
 back as a new revision (ADR 0016 A2; ``SketchSession.revert``, which also says
 what the boards are sent).
 
+``GET /api/history?page=&limit=&before=`` lists the recorded revisions newest
+first (``historylog.history_page``) and ``POST /api/history/restore {rev, page?,
+author?, note?, allow_foreign?}`` makes one page look as it did after a revision,
+as one new revision (``SketchSession.restore``).
+
 For agents (spec 0.7): ``GET /api/changes?since=N`` (the revision journal),
 ``GET /api/wait?rev=N&timeout=s`` (long-poll until the revision moves),
 ``GET /api/claims``, and ``POST /api/claims`` / ``/api/claims/release`` (an
-attached actor's "working here" regions, display only).
+attached actor's "working here" regions, display only), and
+``POST /api/presence`` / ``GET /api/presence`` (an attached actor's cursor,
+shown for a few seconds, never part of the Document; spec item 15).
 """
 
 from __future__ import annotations
@@ -51,6 +58,7 @@ from apeSketch.host.qr_svg import board_qr_svg
 from apeSketch.host.session_store import SessionStore
 from apeSketch.host.ws import WsControl
 from apeSketch.limits import safe_dumps
+from apeSketch.presence import PresenceError
 from apeSketch.session import WAIT_MAX_S, SketchSession, error_response, internal_response
 from apeSketch.substrate import (
     canonical_json,
@@ -108,6 +116,10 @@ def _int(query: dict[str, list[str]], key: str) -> int:
     if value < 0:
         raise DocumentError(f"{key} must be a non-negative integer")
     return value
+
+
+def _opt_int(query: dict[str, list[str]], key: str) -> int | None:
+    return None if (_first(query, key) or "").strip() == "" else _int(query, key)
 
 
 def _float(query: dict[str, list[str]], key: str, default: float) -> float:
@@ -501,8 +513,22 @@ class SessionHttpHandler(BaseHTTPRequestHandler):
         if path == "/api/pair":
             self._send_json(200, self.server.pair_payload())
             return
-        if path in ("/api/changes", "/api/wait", "/api/claims"):
+        if path in ("/api/changes", "/api/wait", "/api/claims", "/api/presence"):
             self._send_agent_read(path, parse_qs(parsed.query))
+            return
+        if path == "/api/history":
+            query = parse_qs(parsed.query)
+            try:
+                self._send_json(
+                    200,
+                    self.server.session.history(
+                        page_id=_first(query, "page") or None,
+                        limit=_opt_int(query, "limit"),
+                        before=_opt_int(query, "before"),
+                    ),
+                )
+            except DocumentError as exc:
+                self._send_json(400, {"error": str(exc)})
             return
         if path == "/api/perf/summary":
             self._send_json(200, summarize(directory=self.server.instance.perf))
@@ -605,6 +631,9 @@ class SessionHttpHandler(BaseHTTPRequestHandler):
             return
         if parsed.path in ("/api/claims", "/api/claims/release"):
             self._post_claim(parsed.path, caller)
+            return
+        if parsed.path == "/api/presence":
+            self._post_presence(caller)
             return
         if parsed.path == "/api/perf":
             try:
@@ -807,6 +836,20 @@ class SessionHttpHandler(BaseHTTPRequestHandler):
             except DocumentError as exc:
                 self._send_json(*error_response(exc))
             return
+        if parsed.path == "/api/history/restore":
+            # Make one page look as it did after revision rev, as one new revision:
+            # 200 {rev, restored, page, applied, touched}; 409 revert_refused (no_records,
+            # empty, conflict); 404 unknown rev; 400 + foreign for allow_foreign.
+            try:
+                payload = self.server.auth.stamp_batch(caller, self._read_json_object())
+                self._send_json(200, self.server.session.restore_payload(payload))
+            except json.JSONDecodeError:
+                self._send_json(400, {"error": "invalid JSON"})
+            except AuthError as exc:
+                self._send_auth_error(exc)
+            except DocumentError as exc:
+                self._send_json(*error_response(exc))
+            return
         if parsed.path == "/api/measure":
             try:
                 layout = measure_request(self._read_json_object())
@@ -864,8 +907,51 @@ class SessionHttpHandler(BaseHTTPRequestHandler):
                 if not timeout >= 0:
                     raise DocumentError("timeout must be a non-negative number")
                 body = session.wait_for_change(rev, min(timeout, WAIT_MAX_S))
+            elif path == "/api/presence":
+                body = {"cursors": session.presence_cursors(_first(query, "page"))}
             else:
                 body = {"claims": session.claims(_first(query, "page"))}
+        except DocumentError as exc:
+            self._send_json(400, {"error": str(exc)})
+            return
+        self._send_json(200, body)
+
+    def _post_presence(self, caller: Caller) -> None:
+        """``POST /api/presence`` ``{x, y, page_id?, label?, ttl?}`` shows an attached actor's
+        cursor; ``{clear: true}`` ends it. 200 ``{shown, throttled, expires_in}`` or
+        ``{cleared}``; 403 for a caller that is not an attached actor."""
+        try:
+            payload = self._read_json_object()
+        except (json.JSONDecodeError, UnicodeDecodeError):
+            self._send_json(400, {"error": "invalid JSON"})
+            return
+        except DocumentError as exc:
+            self._send_json(400, {"error": str(exc)})
+            return
+        if caller.actor is None:
+            self._send_auth_error(
+                AuthError(403, "a cursor is an attached agent's: POST /api/agents/attach first")
+            )
+            return
+        session = self.server.session
+        try:
+            if payload.get("clear") is True:
+                body = session.clear_presence(caller.actor)
+            else:
+                unknown = sorted(set(payload) - {"x", "y", "page_id", "label", "ttl", "clear"})
+                if unknown:
+                    raise PresenceError(f"unknown presence field(s): {', '.join(unknown)}")
+                page_id: object = payload.get("page_id")
+                if page_id is not None and not isinstance(page_id, str):
+                    raise PresenceError("page_id must be a string")
+                body = session.set_presence(
+                    caller.actor,
+                    page_id=page_id,
+                    x=payload.get("x"),
+                    y=payload.get("y"),
+                    label=payload.get("label"),
+                    ttl=payload.get("ttl"),
+                )
         except DocumentError as exc:
             self._send_json(400, {"error": str(exc)})
             return

@@ -461,6 +461,23 @@ class LocalBackend:
         saved = self._save()
         return {**result, "saved": saved}
 
+    def history(
+        self, page_id: str | None, limit: int | None, before: int | None
+    ) -> dict[str, Any]:
+        try:
+            return self.session.history(page_id=page_id, limit=limit, before=before)
+        except DocumentError as exc:
+            raise document_error(exc) from None
+
+    def restore(self, body: dict[str, Any]) -> dict[str, Any]:
+        self._writable()
+        try:
+            result = self.session.restore_payload({**body, "author": self.actor})
+        except DocumentError as exc:
+            raise document_error(exc) from None
+        saved = self._save()
+        return {**result, "saved": saved}
+
     def changes_since(self, rev: int) -> dict[str, Any]:
         out = self.session.document.changes_since(rev).to_dict()
         out["session_id"] = self.session.session_id
@@ -490,6 +507,22 @@ class LocalBackend:
             return self.session.release_claim(claim_id, self.actor)
         except ClaimError as exc:
             raise ToolError("REFUSED" if exc.forbidden else "INVALID_ARGUMENT", str(exc)) from None
+
+    def presence(self, body: dict[str, Any]) -> dict[str, Any]:
+        """Local mode has no board to show it on: checked like any cursor, shown to nobody."""
+        try:
+            if body.get("clear"):
+                return self.session.clear_presence(self.actor)
+            return self.session.set_presence(
+                self.actor,
+                page_id=body.get("page_id"),
+                x=body.get("x"),
+                y=body.get("y"),
+                label=body.get("label"),
+                ttl=body.get("ttl"),
+            )
+        except DocumentError as exc:
+            raise ToolError("INVALID_ARGUMENT", str(exc)) from None
 
     def reattach(self) -> dict[str, Any]:
         raise ToolError("REFUSED", "local mode is attached to nothing")

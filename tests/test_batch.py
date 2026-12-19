@@ -17,7 +17,9 @@ from apeSketch.errors import BatchError, DocumentError, IdempotencyConflict, Sta
 from apeSketch.history import History, make_revision
 from apeSketch.kinds.equation import EquationObject
 from apeSketch.kinds.frame import FrameObject
+from apeSketch.kinds.question import QuestionObject
 from apeSketch.kinds.table import TableObject
+from apeSketch.kinds.viewsuggestion import ViewSuggestionObject
 from apeSketch.ops import (
     AddImage,
     AddStroke,
@@ -94,6 +96,16 @@ def _board() -> Document:
             "header_rows": 1, "author": "human",
         })
     )
+    # And a view suggestion (spec 19), the same way.
+    doc.page().add(
+        ViewSuggestionObject(suggestion_id="vs-a", x=50, y=60, width=300, height=200,
+                             label="look here", author=A, created=1.0)
+    )
+    # And a question (spec 14), the same way.
+    doc.page().add(
+        QuestionObject(question_id="q-a", content="Why?", x=700, y=0, width=300, height=200,
+                       prompt_height=40, author="human")
+    )
     # And a second page holding one text (spec 17), with no revision either.
     two = Page(page_id="p-two", name="Two")
     two.add(TextObject(text_id="t-two", content="two", x=0, y=0, width=50, height=20,
@@ -165,6 +177,9 @@ EVERY_OP: list[dict[str, Any]] = [
                                                                 "side": "left"}},
     {"op": "set_connector_style", "connector_id": "c-a", "route": "elbow", "head_start": "dot"},
     {"op": "erase_connector", "connector_id": "c-a"},
+    {"op": "add_view_suggestion", "suggestion_id": "n-vs", "x": 5, "y": 6, "width": 100,
+     "height": 80, "label": "see this", "created": 5.0},
+    {"op": "dismiss_view_suggestion", "suggestion_id": "vs-a"},
     {"op": "add_table", "table_id": "n-tb", "columns": 2, "rows": [["a", "b"], ["c"]]},
     {"op": "set_cell", "table_id": "tb-a", "row_id": "r2", "col_id": "c1", "content": "changed"},
     {"op": "insert_row", "table_id": "tb-a", "row_id": "n-r", "before": "r2",
@@ -179,6 +194,10 @@ EVERY_OP: list[dict[str, Any]] = [
     {"op": "rename_page", "name": "Sketch"},
     {"op": "move_page", "position": 3},
     {"op": "delete_page", "page_id": "p-two", "force": True},
+    {"op": "add_question", "question_id": "n-q", "content": "Which?", "x": 5, "y": 600},
+    {"op": "set_question", "question_id": "q-a", "status": "answered"},
+    {"op": "set_answer_of", "ids": ["s-a", "t-a"], "question_id": "q-a"},
+    {"op": "set_recognised_text", "ids": ["s-a"], "text": "seen"},
 ]
 
 
@@ -222,6 +241,8 @@ def test_every_op_declares_what_it_touches() -> None:
         "add_equation": "equation_id",
         "add_connector": "connector_id",
         "add_table": "table_id",
+        "add_view_suggestion": "suggestion_id",
+        "add_question": "question_id",
     }
     # A new row or column gets its id the same way but is no page object (Footprint.assigns).
     assert {kind: fp.assigns for kind, fp in by_kind.items() if fp.assigns} == {
@@ -466,10 +487,13 @@ def test_page_copy_is_independent_for_every_kind() -> None:
     del twin.tables["tb-a"].rows[0]
     twin.remove("t-b")
     twin.restack(list(reversed(twin.z_order)))
+    twin.questions["q-a"].blocks[0].runs[0].text = "edited"
+    twin.questions["q-a"].status = "answered"
     twin.background = "#000000"
     assert json.dumps(page.to_dict()) == before
     assert {obj.kind for obj in page.objects()} == {
-        "stroke", "image", "text", "shape", "frame", "equation", "connector", "table"
+        "stroke", "image", "text", "shape", "frame", "equation", "connector", "table",
+        "view_suggestion", "question",
     }
 
 
@@ -859,10 +883,12 @@ def test_an_agent_clearing_the_page_must_name_everything_it_did_not_make() -> No
     doc = _board()
     with pytest.raises(BatchError) as err:
         doc.apply_batch([{"op": "clear_page"}], author=A)
-    assert err.value.foreign == ("t-a", "i-a", "s-a", "s-open", "sh-a", "c-a", "eq-a", "tb-a")
+    assert err.value.foreign == (
+        "t-a", "i-a", "s-a", "s-open", "sh-a", "c-a", "eq-a", "tb-a", "q-a"
+    )
     doc.apply_batch(
         [{"op": "clear_page"}], author=A,
-        allow_foreign=["t-a", "i-a", "s-a", "s-open", "sh-a", "c-a", "eq-a", "tb-a", "x"],
+        allow_foreign=["t-a", "i-a", "s-a", "s-open", "sh-a", "c-a", "eq-a", "tb-a", "q-a", "x"],
     )
     assert doc.page().z_order == []
 

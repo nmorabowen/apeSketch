@@ -67,11 +67,27 @@ def table(table_id: str = "tb") -> dict[str, Any]:
     }
 
 
+def question(question_id: str = "q1", y: float = 600.0, **more: Any) -> dict[str, Any]:
+    """A question card at (40, y): its band 40 tall, its zone the 200 below."""
+    return {
+        "op": "add_question",
+        "question_id": question_id,
+        "content": "Which load case governs?",
+        "x": 40,
+        "y": y,
+        "width": 400,
+        "height": 240,
+        "prompt_height": 40,
+        **more,
+    }
+
+
 def board() -> Document:
     """Revision 1: strokes, texts, shapes, an image, a frame holding two, a group, a
-    connector bound to two shapes, and a table, all the person's. And two more pages
-    (spec item 17): ``pg2`` ("Two") with a frame holding a text and a shape, a connector
-    between them and a group, and ``pg3``, empty."""
+    connector bound to two shapes, a table and a question, all the person's. And two
+    more pages (spec item 17): ``pg2`` ("Two") with a frame holding a text and a shape,
+    a connector between them, a group, a question and a view suggestion, and ``pg3``,
+    empty."""
     doc = Document()
     doc.apply_batch(
         [
@@ -108,28 +124,51 @@ def board() -> Document:
                 "end": {"object_id": "sh2", "side": "left", "anchor": 0.5},
             },
             table(),
+            {
+                "op": "add_view_suggestion",
+                "suggestion_id": "vs1",
+                "x": 10,
+                "y": 500,
+                "width": 300,
+                "height": 200,
+                "label": "look here",
+                "created": 1.0,
+            },
             {"op": "group", "group_id": "g1", "ids": ["s2", "s3"]},
+            question(),
             {"op": "add_page", "page_id": "pg2", "name": "Two"},
-            text("q1", "on page two", page_id="pg2"),
-            shape("q2", page_id="pg2"),
+            text("w1", "on page two", page_id="pg2"),
+            shape("w2", page_id="pg2"),
             {
                 "op": "add_frame",
-                "frame_id": "q3",
+                "frame_id": "w3",
                 "x": 0,
                 "y": 0,
                 "width": 600,
                 "height": 300,
-                "children": ["q1", "q2"],
+                "children": ["w1", "w2"],
                 "page_id": "pg2",
             },
             {
                 "op": "add_connector",
-                "connector_id": "q4",
-                "start": {"object_id": "q1", "side": "right", "anchor": 0.5},
-                "end": {"object_id": "q2", "side": "left", "anchor": 0.5},
+                "connector_id": "w4",
+                "start": {"object_id": "w1", "side": "right", "anchor": 0.5},
+                "end": {"object_id": "w2", "side": "left", "anchor": 0.5},
                 "page_id": "pg2",
             },
-            {"op": "group", "group_id": "qg", "ids": ["q1", "q2"], "page_id": "pg2"},
+            {"op": "group", "group_id": "wg", "ids": ["w1", "w2"], "page_id": "pg2"},
+            question("wq", y=400, page_id="pg2"),
+            {
+                "op": "add_view_suggestion",
+                "suggestion_id": "wv",
+                "x": 700,
+                "y": 0,
+                "width": 300,
+                "height": 200,
+                "label": "on page two",
+                "created": 1.0,
+                "page_id": "pg2",
+            },
             {"op": "add_page", "page_id": "pg3"},
         ],
         author=HUMAN,
@@ -271,6 +310,31 @@ SCENARIOS: dict[str, list[dict[str, Any]]] = {
         {"op": "insert_column", "table_id": "tb", "col_id": "n-c", "cells": {"r2": "x"}},
         {"op": "set_cell", "table_id": "tb", "row_id": "r1", "col_id": "c1", "content": "L"},
         {"op": "set_column", "table_id": "tb", "col_id": "c1", "width": 77},
+    ],
+    "add_view_suggestion": [
+        {
+            "op": "add_view_suggestion",
+            "suggestion_id": "n-vs",
+            "x": 20,
+            "y": 30,
+            "width": 400,
+            "height": 300,
+            "label": "check the joint",
+            "created": 100.0,
+        }
+    ],
+    "dismiss_view_suggestion": [{"op": "dismiss_view_suggestion", "suggestion_id": "vs1"}],
+    "erase_view_suggestion": [{"op": "erase", "ids": ["vs1"]}],
+    "add_question": [question("n-q", 900)],
+    "set_question": [
+        {"op": "set_question", "question_id": "q1", "content": "Which case?", "status": "answered"}
+    ],
+    "set_answer_of": [{"op": "set_answer_of", "ids": ["s1", "t1"], "question_id": "q1"}],
+    "set_recognised_text": [{"op": "set_recognised_text", "ids": ["s2", "s3"], "text": "LC2"}],
+    "answers_made_and_linked": [
+        stroke("n-s", 300, answer_of="q1"),
+        text("n-t", "LC2", 700, answer_of="q1"),
+        {"op": "set_recognised_text", "ids": ["$0"], "text": "LC2"},
     ],
     "set_background": [{"op": "set_background", "color": "#1f2a24"}],
     "clear_page": [{"op": "clear_page"}],

@@ -2,7 +2,7 @@
   "$schema": "https://json-schema.org/draft/2020-12/schema",
   "$id": "https://nmorabowen.github.io/apeSketch/schema/batch.v1.json",
   "title": "apeSketch batch, schema v1",
-  "description": "An atomic batch of ops (ADR 0016 decisions 3 and 9). The root is the request: the body of POST /api/ops, and of the WebSocket message {\"type\": \"batch\", ...}. The batch commits as one revision with one broadcast, or not at all. $defs hold the other shapes: result (200), stale and idempotency_conflict (409), refusal (400), broadcast (what every client receives), ws_result and ws_error (what the WebSocket sender receives), revision / changes (Document.changes_since), and revert_request / revert_result / revert_refused (POST /api/revert, which rolls one revision back). Ops inside a batch are ops.v1.json ops plus two id forms that exist only in a batch: \"\" for a new object's id (the host assigns one) and \"$<k>\" for the id op k of the same batch created.",
+  "description": "An atomic batch of ops (ADR 0016 decisions 3 and 9). The root is the request: the body of POST /api/ops, and of the WebSocket message {\"type\": \"batch\", ...}. The batch commits as one revision with one broadcast, or not at all. $defs hold the other shapes: result (200), stale and idempotency_conflict (409), refusal (400), broadcast (what every client receives), ws_result and ws_error (what the WebSocket sender receives), revision / changes (Document.changes_since), and revert_request / revert_result / revert_refused (POST /api/revert, which rolls one revision back), history / history_entry (GET /api/history) and restore_request / restore_result (POST /api/history/restore). Ops inside a batch are ops.v1.json ops plus two id forms that exist only in a batch: \"\" for a new object's id (the host assigns one) and \"$<k>\" for the id op k of the same batch created.",
   "$ref": "#/$defs/request",
   "$defs": {
     "revision_number": {
@@ -162,10 +162,24 @@
         },
         {
           "properties": {
+            "op": { "const": "add_view_suggestion" },
+            "suggestion_id": { "const": "" }
+          },
+          "required": ["suggestion_id"]
+        },
+        {
+          "properties": {
             "op": { "const": "add_table" },
             "table_id": { "const": "" }
           },
           "required": ["table_id"]
+        },
+        {
+          "properties": {
+            "op": { "const": "add_question" },
+            "question_id": { "const": "" }
+          },
+          "required": ["question_id"]
         },
         {
           "description": "A new row: the id is the row's, unique in its table (not an object id; the page has no object by that name).",
@@ -335,7 +349,7 @@
       "additionalProperties": false
     },
     "revert_request": {
-      "description": "The body of POST /api/revert (ADR 0016 A2): roll revision rev back as one new revision. What rev created goes, what it edited or erased is as before; nothing else is touched. An agent rolls back its own revisions; for another actor's, allow_foreign lists each object the rollback changes that the agent did not create. A person may roll back any revision. Clients then receive a broadcast (a rollback that only removes what rev created, as an erase) or, when object states are put back, a snapshot.",
+      "description": "The body of POST /api/revert (ADR 0016 A2): roll revision rev back as one new revision. What rev created goes, what it edited or erased is as before; nothing else is touched. An agent rolls back its own revisions; for another actor's, allow_foreign lists each object the rollback changes that the agent did not create. A person may roll back any revision. Clients then receive an incremental broadcast, never a snapshot: a batch with an erase when rev only created objects, else a rollback message with the objects in their new state, the ids removed and the draw order (revert.rollback_patch).",
       "type": "object",
       "properties": {
         "rev": { "type": "integer", "minimum": 1 },
@@ -378,6 +392,79 @@
       "required": ["error", "reason", "rev", "revision", "changed", "pages"],
       "additionalProperties": false
     },
+    "restore_request": {
+      "description": "The body of POST /api/history/restore (ADR 0016 A2, spec item 16): make one page look as it did right after revision rev, as ONE new revision (note \"restore to r<rev>\"). Every recorded revision after rev that changed the page is undone, newest first, from its records; history is not rewritten and the restore can itself be rolled back (POST /api/revert). page defaults to the active page: the scope is one page, never the whole board. An agent must name in allow_foreign every object whose state changes that it did not create (a refusal, 400, with foreign); a person may restore any page. Clients then receive a broadcast (an erase, when the restore only removes what was added since) or a snapshot.",
+      "type": "object",
+      "properties": {
+        "rev": { "type": "integer", "minimum": 1 },
+        "page": { "type": "string", "minLength": 1 },
+        "author": { "type": "string", "maxLength": 120 },
+        "note": { "type": "string", "maxLength": 180 },
+        "allow_foreign": { "type": "array", "items": { "type": "string" } }
+      },
+      "required": ["rev"],
+      "additionalProperties": false,
+      "examples": [{ "rev": 42, "page": "p0" }]
+    },
+    "restore_result": {
+      "description": "200: the restore committed as revision rev. restored is the revision the page was restored to, applied counts the inverse ops run, touched maps the page id to the ids it changed. Refusals are revert_refused (409; reason no_records names, in message, the revision whose records are gone and the oldest revision the page can still be restored to; empty: nothing to restore; unknown, 404: rev is not in the log, live ink being one entry, the revision that ended the stroke).",
+      "type": "object",
+      "properties": {
+        "rev": { "$ref": "#/$defs/revision_number" },
+        "restored": { "type": "integer", "minimum": 1 },
+        "page": { "type": "string" },
+        "applied": { "type": "integer", "minimum": 1 },
+        "touched": {
+          "type": "object",
+          "additionalProperties": { "type": "array", "items": { "type": "string" } }
+        }
+      },
+      "required": ["rev", "restored", "page", "applied", "touched"],
+      "additionalProperties": false
+    },
+    "history_entry": {
+      "description": "One recorded revision in GET /api/history. time is epoch seconds, null for a revision this host run did not see made (the time is not saved). records: its before and after states are kept. revertible: POST /api/revert may be tried (records kept, not rolled back already). restorable: lost records elsewhere do not rule out restoring a page to it (the restore itself checks the revisions that touched the page). touched_more counts ids left out of touched per page.",
+      "type": "object",
+      "properties": {
+        "rev": { "$ref": "#/$defs/revision_number" },
+        "kind": { "enum": ["op", "batch"] },
+        "author": { "type": "string" },
+        "note": { "type": "string" },
+        "time": { "type": ["number", "null"] },
+        "ops": { "type": "integer", "minimum": 1 },
+        "touched": {
+          "type": "object",
+          "additionalProperties": { "type": "array", "items": { "type": "string" } }
+        },
+        "touched_more": { "type": "object", "additionalProperties": { "type": "integer" } },
+        "pages": { "type": "array", "items": { "type": "string" } },
+        "records": { "type": "boolean" },
+        "revertible": { "type": "boolean" },
+        "restorable": { "type": "boolean" },
+        "reverts": { "type": ["integer", "null"] },
+        "reverted_by": { "type": ["integer", "null"] },
+        "rolled_back": { "type": "boolean" }
+      },
+      "required": [
+        "rev", "kind", "author", "note", "time", "ops", "touched", "pages", "records",
+        "revertible", "restorable", "reverts", "reverted_by", "rolled_back"
+      ],
+      "additionalProperties": false
+    },
+    "history": {
+      "description": "GET /api/history?page=&limit=&before=: the recorded revisions newest first (a stroke drawn live is one entry, its end_stroke). page keeps the revisions that touched that page, before the ones older than that revision, limit (default 50, at most 200) caps the count; next_before is the before for the next page, null at the end. oldest is the oldest revision in the log, restorable_from the oldest a page can be restored to as far as the log can tell. Reads need what other reads need (loopback, or a token while pairing is on).",
+      "type": "object",
+      "properties": {
+        "revision": { "$ref": "#/$defs/revision_number" },
+        "entries": { "type": "array", "items": { "$ref": "#/$defs/history_entry" } },
+        "next_before": { "type": ["integer", "null"] },
+        "oldest": { "type": ["integer", "null"] },
+        "restorable_from": { "type": ["integer", "null"] },
+        "session_id": { "type": ["string", "null"] }
+      },
+      "required": ["revision", "entries", "next_before", "oldest", "restorable_from"],
+      "additionalProperties": false
+    },
     "changes": {
       "description": "Document.changes_since(since): the revisions after since, oldest first, and the current revision. complete is false when the journal does not reach back to since (it starts when the host loads the board and keeps the newest 20000 revisions): read the page again.",
       "type": "object",
@@ -385,9 +472,31 @@
         "revision": { "$ref": "#/$defs/revision_number" },
         "since": { "type": "integer" },
         "complete": { "type": "boolean" },
-        "revisions": { "type": "array", "items": { "$ref": "#/$defs/revision" } }
+        "revisions": { "type": "array", "items": { "$ref": "#/$defs/revision" } },
+        "questions": {
+          "description": "Spec 14: one entry per question asked, changed or answered after since, as it is now; absent when there is none.",
+          "type": "array",
+          "items": { "$ref": "#/$defs/question_event" }
+        }
       },
       "required": ["revision", "since", "complete", "revisions"],
+      "additionalProperties": false
+    },
+    "question_event": {
+      "description": "A question as it is now. answered: it has at least one answer on the page (status says whether it still takes more). answers: every answer, bottom of the z-order first. changed: the answers touched since (new, edited, unlinked or erased). by / rev: the actor and revision of the latest of those changes, else of the latest change to the question itself.",
+      "type": "object",
+      "properties": {
+        "question": { "type": "string" },
+        "page_id": { "type": "string" },
+        "content": { "type": "string" },
+        "status": { "enum": ["open", "answered"] },
+        "answered": { "type": "boolean" },
+        "answers": { "type": "array", "items": { "type": "string" } },
+        "changed": { "type": "array", "items": { "type": "string" } },
+        "by": { "type": "string" },
+        "rev": { "$ref": "#/$defs/revision_number" }
+      },
+      "required": ["question", "page_id", "content", "status", "answered", "answers", "changed", "by", "rev"],
       "additionalProperties": false
     }
   }

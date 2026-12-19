@@ -36,6 +36,7 @@ from apeSketch.ops.page import (
     RenamePage,
     SetBackground,
 )
+from apeSketch.ops.question import AddQuestion, SetAnswerOf, SetQuestion, SetRecognisedText
 from apeSketch.ops.shape import AddShape, EraseShape, SetShapeStyle, SetShapeText, TransformShape
 from apeSketch.ops.stroke import (
     AddStroke,
@@ -66,6 +67,7 @@ from apeSketch.ops.text import (
     SetTextStyle,
     TransformText,
 )
+from apeSketch.ops.viewsuggestion import AddViewSuggestion, DismissViewSuggestion
 
 SCHEMA_ID = "apeSketch.document.v1"
 """Schema ``Document.to_dict`` writes. ``Document.from_dict`` also reads v0."""
@@ -130,9 +132,17 @@ Op = (
     | RenamePage
     | MovePage
     | DeletePage
+    | AddViewSuggestion
+    | DismissViewSuggestion
+    | AddQuestion
+    | SetQuestion
+    | SetAnswerOf
+    | SetRecognisedText
 )
 
 __all__ = [
+    "AddViewSuggestion",
+    "DismissViewSuggestion",
     "AddEquation",
     "SetEquationSource",
     "OP_NAMES",
@@ -191,6 +201,10 @@ __all__ = [
     "DeletePage",
     "MovePage",
     "RenamePage",
+    "AddQuestion",
+    "SetAnswerOf",
+    "SetQuestion",
+    "SetRecognisedText",
     "op_from_dict",
     "op_to_dict",
 ]

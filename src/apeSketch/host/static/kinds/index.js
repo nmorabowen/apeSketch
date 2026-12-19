@@ -47,15 +47,17 @@ import connector from "./connector.js";
 import equation from "./equation.js";
 import frame from "./frame.js";
 import image from "./image.js";
+import question from "./question.js";
 import shape from "./shape.js";
 import stroke from "./stroke.js";
 import structure, * as Structure from "./structure.js";
 import table from "./table.js";
 import text from "./text.js";
+import viewSuggestion from "./view_suggestion.js";
 
 /** Every kind, in the order of the Python registry (and of saved page maps). */
 export const KINDS = Object.freeze([
-  stroke, image, text, shape, frame, equation, connector, table,
+  stroke, image, text, shape, frame, equation, connector, table, viewSuggestion, question,
 ]);
 
 export const KIND_BY_NAME = new Map();

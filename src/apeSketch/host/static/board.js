@@ -15,6 +15,7 @@ import {
 } from "./mathclient.js";
 import { createEquationEditor } from "./equationeditor.js";
 import { equationMath } from "./kinds/equation.js";
+import { typedAnswer } from "./kinds/answers.js";
 import { pointInBox as pointInImage, setBox } from "./kinds/box.js";
 import Kinds from "./kinds/index.js";
 import { dashArray, drawHeads, endDirection, headParts, isDecorated, styleExtras } from "./kinds/linestyle.js";
@@ -29,7 +30,11 @@ import { innerOf, insideShape, layoutShape, outlinePath } from "./kinds/shape.js
 import { flattenBlocksPlain } from "./kinds/text.js";
 import { blocksToFragment } from "./editordom.js";
 import { createResync } from "./resync.js";
+import { createPresence, drawCursors } from "./presence.js";
+import { applyRollback } from "./rollback.js";
+import { JOURNAL_WINDOW, createAgentPanel, objectLabel } from "./agentpanel.js";
 import { createShapeDock } from "./shapedock.js";
+import { createHistoryPanel } from "./historypanel.js";
 import { createConnectorDock } from "./connectordock.js";
 import { createConnectorTool } from "./connectortool.js";
 import {
@@ -45,6 +50,7 @@ import { createTableTool, tidyBlocks as tidyCellBlocks } from "./tabletool.js";
 import {
   PAGE_OPS,
   applyPageOp,
+  applyPageStructure,
   createPageStrip,
   formatDeepLink,
   pageAfterDelete,
@@ -54,6 +60,7 @@ import {
   rememberPage,
   storedPage,
 } from "./pages.js";
+import { createViewSuggestions } from "./viewsuggestions.js";
 
 (() => {
   const canvas = document.getElementById("board");
@@ -155,6 +162,12 @@ import {
    */
   let claims = [];
   let claimTimer = null;
+  /**
+   * Agents' cursors (spec item 15): display only, painted on the overlay, never
+   * on the board canvas, so no export, recording or save can carry them.
+   */
+  const presence = createPresence();
+  let presenceTimer = null;
   let currentStrokeId = null;
   let flushTimer = null;
   /**
@@ -177,6 +190,9 @@ import {
   let activeSessionTitle = "Untitled";
   let sessionCatalog = [];
   let sessionsDockOpen = false;
+  // Page-space boxes the history panel highlights (the objects of the revision it shows).
+  let historyBoxes = [];
+  let historyPanel = null;
 
   const view = { x: 0, y: 0, scale: 1 };
   const MIN_SCALE = 0.1;
@@ -185,6 +201,7 @@ import {
 
   /** @type {"pen"|"erase-stroke"|"erase-partial"|"text"|"select"|"rule"} */
   let tool = "pen";
+  let viewSuggestions = null; // view suggestions: the list and the person's own camera move
   let toolBeforeEraserTip = "pen";
   let eraserTipActive = false;
 
@@ -1477,6 +1494,7 @@ import {
     }
     touchZ();
     undoHistory.clear();
+    if (historyPanel) historyPanel.pageChanged();
     if (msg.session) {
       activeSessionId = msg.session.id || null;
       activeSessionTitle = msg.session.title || "Untitled";
@@ -1511,6 +1529,7 @@ import {
       applyPageBackground(page.background);
     }
     if (page) loadKinds(page);
+    if (historyPanel) historyPanel.pageChanged();
     renderPageStrip();
     revealDeepLink();
     scheduleRedraw();
@@ -1569,10 +1588,10 @@ import {
    * Show page `pid` on this device (never an op: ADR 0006). The stroke and the
    * text being edited finish on the page they began on; the selection clears.
    */
-  function showPage(pid, { why = "" } = {}) {
+  function showPage(pid, { why = "", force = false } = {}) {
     const page = pid && documentState && documentState.pages && documentState.pages[pid];
     if (!page) return;
-    if (pid !== pageId() || viewPageId !== pid) {
+    if (force || pid !== pageId() || viewPageId !== pid) {
       endStrokeIfAny();
       if (partialSession) commitPartialSession();
       if (editingTextId) commitTextEditor();
@@ -1588,6 +1607,7 @@ import {
       invalidateSpatial();
       invalidateInk();
       invalidateGrid();
+      if (historyPanel) historyPanel.pageChanged();
     }
     rememberPage(activeSessionId, pid);
     renderPageStrip();
@@ -1978,6 +1998,33 @@ import {
     return claims.filter((c) => c.page_id === pid && c.until > now);
   }
 
+  function setPresence(list) {
+    presence.set(list);
+    schedulePresenceExpiry();
+    paintPresence();
+  }
+
+  function schedulePresenceExpiry() {
+    if (presenceTimer !== null) clearTimeout(presenceTimer);
+    presenceTimer = null;
+    const wait = presence.nextExpiry();
+    if (wait === null) return;
+    presenceTimer = setTimeout(() => {
+      presenceTimer = null;
+      schedulePresenceExpiry();
+      paintPresence();
+    }, wait + 20);
+  }
+
+  /** Repaint the overlay for a cursor, but never while a stroke is being drawn (IQ-1). */
+  function paintPresence() {
+    if (!currentStrokeId) scheduleOverlay();
+  }
+
+  function pageCursors() {
+    return presence.size ? presence.live(pageId()) : [];
+  }
+
   function drawClaims(list) {
     const px = 1 / view.scale;
     octx.save();
@@ -1999,6 +2046,21 @@ import {
       octx.fillRect(r.x, r.y - h, w, h);
       octx.fillStyle = "#ffffff";
       octx.fillText(label, r.x + 4 * px, r.y - 2 * px);
+    }
+    octx.restore();
+  }
+
+  /** The objects a revision touched, as the history panel shows it: a terracotta box each. */
+  function drawHistoryBoxes(boxes) {
+    const px = 1 / view.scale;
+    octx.save();
+    octx.lineWidth = 2 * px;
+    octx.strokeStyle = "rgba(198, 74, 26, 0.95)";
+    octx.fillStyle = "rgba(198, 74, 26, 0.10)";
+    const pad = 3 * px;
+    for (const b of boxes) {
+      octx.fillRect(b.minX - pad, b.minY - pad, b.maxX - b.minX + 2 * pad, b.maxY - b.minY + 2 * pad);
+      octx.strokeRect(b.minX - pad, b.minY - pad, b.maxX - b.minX + 2 * pad, b.maxY - b.minY + 2 * pad);
     }
     octx.restore();
   }
@@ -2659,7 +2721,9 @@ import {
     const textId = `t-${Date.now().toString(36)}-${Math.random().toString(36).slice(2, 6)}`;
     const fontSize = textFontSize || DEFAULT_TEXT_FONT;
     const blocks = [{ kind: "p", indent: 0, runs: [{ text: "" }] }];
-    const w = Math.max(MIN_TEXT_SIZE, width != null ? width : DEFAULT_TEXT_WIDTH);
+    // A click in a question's zone types an answer to it (spec item 14, kinds/answers.js).
+    const answer = width == null ? typedAnswer(getPage(), worldX, worldY, DEFAULT_TEXT_WIDTH, MIN_TEXT_SIZE) : null;
+    const w = Math.max(MIN_TEXT_SIZE, answer ? answer.width : width != null ? width : DEFAULT_TEXT_WIDTH);
     const h = Math.max(
       MIN_TEXT_SIZE,
       height != null ? height : Math.max(fontSize * 2.2, DEFAULT_TEXT_HEIGHT)
@@ -2678,6 +2742,7 @@ import {
       italic: textItalic,
       blocks,
       author,
+      ...(answer ? { answer_of: answer.answer_of } : {}),
       page_id: pageId(),
     });
     setSelectedText(textId);
@@ -5067,6 +5132,7 @@ import {
     const hasSelectionUi =
       selectedIds.size > 0 || selectDrag || singleBox || selectedImageId || selectedTextId;
     const shownClaims = pageClaims();
+    const shownCursors = pageCursors();
     if (
       !hasSelectionUi &&
       !eraserCursor &&
@@ -5074,6 +5140,8 @@ import {
       !shapeCreateDrag &&
       !rule &&
       !shownClaims.length &&
+      !historyBoxes.length &&
+      !shownCursors.length &&
       !(connectorTool && connectorTool.showing()) &&
       !(tableTool && tableTool.showing())
     ) {
@@ -5084,6 +5152,8 @@ import {
     octx.scale(view.scale, view.scale);
 
     if (shownClaims.length) drawClaims(shownClaims);
+    if (historyBoxes.length) drawHistoryBoxes(historyBoxes);
+    if (shownCursors.length) drawCursors(octx, shownCursors, view.scale, (size) => textFontCss(size, true, false));
 
     if (textCreateDrag) {
       const rect = normalizeCreateRect(
@@ -5587,6 +5657,7 @@ import {
     }
 
     updateZoomLabel();
+    if (viewSuggestions) viewSuggestions.refresh();
     Perf.counters.redraws += 1;
     Perf.mark("redraw_ms", performance.now() - t0);
     if (!Perf.hud) {
@@ -5708,7 +5779,32 @@ import {
     get textFontsReady() {
       return textFontsReady;
     },
+    /** The camera's zoom: a kind that keeps one screen size at any zoom (view suggestions). */
+    get viewScale() {
+      return view.scale;
+    },
+    /** The page being drawn, and the z_order's version: a question card counts its answers (kinds/question.js). */
+    currentPage: () => getPage(),
+    get zVersion() {
+      return zVersion;
+    },
   };
+
+  viewSuggestions = createViewSuggestions({
+    view,
+    canvas,
+    getPage: () => currentPage(),
+    getPageId: () => pageId(),
+    getTool: () => tool,
+    clampScale: (s) => clampScale(s),
+    sendOp: (op) => sendOp(op),
+    invalidate() {
+      invalidateInk();
+      invalidateGrid();
+    },
+    scheduleRedraw: () => scheduleRedraw(),
+    setStatus: (msg) => setStatus(msg),
+  });
 
   /**
    * The local mirror of the Document's ops (schema v1: one z_order per page).
@@ -5802,6 +5898,52 @@ import {
       return;
     }
     renderPageStrip();
+  }
+
+  /** A rollback's `structure` (pages.js applyPageStructure); this device's page follows. */
+  function applyRollbackStructure(headers) {
+    const before = applyPageStructure(documentState, headers, emptyPage);
+    // The page this device showed was taken away: the page now in its place.
+    if (before && viewPageId && !documentState.pages[viewPageId]) {
+      viewPageId = pageAfterDelete(before, viewPageId, pageOrder(documentState));
+    }
+    renderPageStrip();
+  }
+
+  /** Apply a `rollback` message to the board's copy (rollback.js). */
+  function applyRollbackMessage(msg) {
+    if (!documentState) return;
+    const shown = pageId();
+    // Pages it added, renamed, moved or took away come first (spec item 17).
+    if (Array.isArray(msg.structure)) applyRollbackStructure(msg.structure);
+    // A patch for a page this board no longer has (taken away since) is dropped;
+    // one for a page it does not show changes only the copy (no selection, no paint).
+    const here = (patch) => patch.page_id === pageId();
+    const known = (msg.pages || []).filter((patch) => documentState.pages[patch.page_id]);
+    const off = applyRollback(
+      Kinds,
+      documentState,
+      { ...msg, pages: known.filter((patch) => !here(patch)) },
+      offPageServices,
+      emptyPage
+    );
+    const { backgrounds, touched } = applyRollback(
+      Kinds,
+      documentState,
+      { ...msg, pages: known.filter(here) },
+      kindServices,
+      emptyPage
+    );
+    touched.push(...off.touched);
+    if (backgrounds[pageId()]) applyPageBackground(backgrounds[pageId()]);
+    if (!documentState.pages[shown]) {
+      showPage(pageId(), { why: "the page this device showed was taken away", force: true });
+    }
+    bumpDoc("rollback");
+    scheduleRedraw();
+    setStatus(
+      `${msg.author || "someone"} undid r${msg.reverts}${touched.length ? ` · ${touched.length} changed` : ""}`
+    );
   }
 
   // A refusal from the host reloads the board (resync.js): the sender never
@@ -6101,6 +6243,18 @@ import {
         setClaims(msg.claims);
         return;
       }
+      if (msg.type === "presence") {
+        setPresence(msg.cursors);
+        return;
+      }
+      // A rollback that puts objects back (ADR 0016 A2): applied in place, like a
+      // batch. No snapshot, so a stroke or edit in progress and this device's undo
+      // history stay as they are (rollback.js).
+      if (msg.type === "rollback") {
+        applyRollbackMessage(msg);
+        agentPanel.heard(msg);
+        return;
+      }
       if (msg.type === "op" && msg.op) {
         applyLocalOp(msg.op);
         return;
@@ -6111,6 +6265,7 @@ import {
           applyLocalOp(op, { paint: false });
         }
         scheduleRedraw();
+        if (msg.type === "batch") agentPanel.heard(msg);
       }
     };
   }
@@ -6338,6 +6493,10 @@ import {
       // above the stroke (an add_stroke without "above" lands on top).
       let below = sid;
       const pieces = [];
+      // The pieces still answer the stroke's question (spec item 14).
+      const answerPage = getPage();
+      const answerOf = answerPage && answerPage.strokes && answerPage.strokes[sid]
+        ? answerPage.strokes[sid].answer_of : null;
       for (let r = 1; r < runs.length; r++) {
         const newId = `s-${Date.now().toString(36)}-${Math.random().toString(36).slice(2, 6)}`;
         outOps.push({
@@ -6350,6 +6509,7 @@ import {
           style: { ...orig.style },
           points: runs[r],
           above: below,
+          ...(answerOf ? { answer_of: answerOf } : {}),
         });
         below = newId;
         pieces.push(newId);
@@ -7478,6 +7638,40 @@ import {
     location.href = "/pair";
   };
 
+  // The history panel (historypanel.js): lazy, nothing runs until it is opened.
+  const dockHistory = document.getElementById("dock-history");
+  const btnHistory = document.getElementById("btn-history");
+  historyPanel =
+    dockHistory && btnHistory
+      ? createHistoryPanel({
+          root: dockHistory,
+          me: author,
+          getPageId: () => pageId(),
+          request: async (method, path, body) => {
+            const res = await fetch(path, {
+              method,
+              headers: authHeaders(body ? { "Content-Type": "application/json" } : {}),
+              body: body ? JSON.stringify(body) : undefined,
+            });
+            return { status: res.status, body: await res.json().catch(() => null) };
+          },
+          boundsOf: (id) => {
+            const page = getPage();
+            const kind = page ? Kinds.kindOf(page, id) : null;
+            const obj = kind ? Kinds.objectsOf(page, kind)[id] : null;
+            return obj ? kind.bounds(obj) : null;
+          },
+          onHighlight: (boxes) => {
+            historyBoxes = boxes;
+            scheduleOverlay();
+          },
+          onOpenChange: (open) => btnHistory.classList.toggle("active", open),
+        })
+      : null;
+  if (historyPanel) {
+    btnHistory.onclick = () => historyPanel.toggle();
+  }
+
   document.getElementById("btn-image").onclick = () => {
     if (fileImageInput) fileImageInput.click();
   };
@@ -7499,6 +7693,62 @@ import {
   document.getElementById("btn-export").onclick = () => toggleExportDock();
   const btnSessions = document.getElementById("btn-sessions");
   if (btnSessions) btnSessions.onclick = () => toggleSessionsDock();
+
+  // ---- Agents panel (spec item 15): the recent agent batches, each with Undo.
+  const dockAgents = document.getElementById("dock-agents");
+  const btnAgents = document.getElementById("btn-agents");
+  const agentPanel = createAgentPanel({
+    list: document.getElementById("agent-list") || document.createElement("div"),
+    note: document.getElementById("agent-note"),
+    async fetchRevisions() {
+      // The journal has no times: read the tail of it (the current revision first).
+      const head = await fetch("/api/changes?since=2147483647", { headers: authHeaders() });
+      if (!head.ok) throw new Error("no history");
+      const current = (await head.json()).revision;
+      const since = Math.max(0, current - JOURNAL_WINDOW);
+      const res = await fetch(`/api/changes?since=${since}`, { headers: authHeaders() });
+      if (!res.ok) throw new Error("no history");
+      return (await res.json()).revisions || [];
+    },
+    async revert(rev) {
+      const res = await fetch("/api/revert", {
+        method: "POST",
+        headers: authHeaders({ "Content-Type": "application/json" }),
+        body: JSON.stringify({ rev, author }),
+      });
+      let body = {};
+      try {
+        body = await res.json();
+      } catch (_) {
+        // not JSON: refusalText falls back on the status
+      }
+      return { status: res.status, body };
+    },
+    labelOf: (id) => objectLabel(Kinds, getPage(), id),
+    selectIds(ids) {
+      const page = getPage();
+      const keys = [];
+      for (const id of ids) {
+        const kind = page ? Kinds.kindOf(page, id) : null;
+        if (kind) keys.push(Sel.refKey(kind.name, id));
+      }
+      if (keys.length) setSelection(keys);
+      return keys.length;
+    },
+    status: setStatus,
+  });
+
+  function setAgentsDockOpen(open) {
+    if (!dockAgents) return;
+    dockAgents.classList.toggle("open", !!open);
+    if (open) dockAgents.removeAttribute("hidden");
+    else dockAgents.setAttribute("hidden", "");
+    if (btnAgents) btnAgents.classList.toggle("active", !!open);
+    agentPanel.setOpen(!!open);
+  }
+  if (btnAgents) {
+    btnAgents.onclick = () => setAgentsDockOpen(dockAgents.hasAttribute("hidden"));
+  }
   const btnSessionSave = document.getElementById("btn-session-save");
   const btnSessionNew = document.getElementById("btn-session-new");
   const btnSessionOpen = document.getElementById("btn-session-open");

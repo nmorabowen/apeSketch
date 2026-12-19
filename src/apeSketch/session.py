@@ -11,7 +11,9 @@ The math an op carries is rendered before the lock is taken
 Agents read two more things here (spec 0.7): ``wait_for_change`` blocks until
 the revision moves (a condition of its own, never the write lock), and the
 claims store holds the "working here" regions agents show (``claims.py``):
-listed in every snapshot and broadcast as ``{"type": "claims"}``.
+listed in every snapshot and broadcast as ``{"type": "claims"}``; and the
+presence store holds agent cursors (``presence.py``), broadcast as
+``{"type": "presence"}`` and never part of the Document (spec item 15).
 """
 
 from __future__ import annotations
@@ -37,9 +39,11 @@ from apeSketch.errors import (
     RevertError,
     StaleError,
 )
+from apeSketch.historylog import HISTORY_LIMIT_DEFAULT
 from apeSketch.mathrender import Pins
 from apeSketch.ops import Op, op_from_dict, op_to_dict
 from apeSketch.ops.page import PAGE_OPS
+from apeSketch.presence import PresenceStore
 from apeSketch.textlayout import pages_layout
 
 Listener = Callable[[dict[str, Any]], None]
@@ -58,6 +62,8 @@ _BATCH_FIELDS = frozenset(
 )
 
 _REVERT_FIELDS = frozenset({"rev", "author", "note", "allow_foreign"})
+
+_RESTORE_FIELDS = frozenset({"rev", "page", "author", "note", "allow_foreign"})
 
 
 def error_response(exc: DocumentError) -> tuple[int, dict[str, Any]]:
@@ -173,6 +179,8 @@ class SketchSession:
         self._idempotent: OrderedDict[str, tuple[str, dict[str, Any]]] = OrderedDict()
         # Claims (display only); guarded by the write lock.
         self.claim_store = ClaimStore()
+        # Agent cursors (display only, spec item 15); guarded by the write lock.
+        self.presence = PresenceStore()
         # Wakes wait_for_change: its own lock, so a waiter never holds the write lock.
         self._changed = threading.Condition(threading.Lock())
         self._epoch = 0
@@ -466,14 +474,16 @@ class SketchSession:
         touched per page. Refusals are ``RevertError`` and ``BatchError``
         (``foreign``); nothing is changed or broadcast then.
 
-        Boards hear of it in one of two ways. A rollback that only takes away
-        what its revision created (the usual agent batch) goes out as an
-        ordinary ``batch`` of registered ops (``RevertResult.wire``: an
-        ``erase``), which a board applies without disturbing a stroke in
-        progress. Any other rollback puts object states back, which no wire op
-        can say (``apeSketch.revert``), so it goes out as one ``snapshot``:
-        every board redraws from the state, and today's board drops a stroke
-        or text edit in progress and its local undo history when it does.
+        Boards hear of it in one of two ways, never as a snapshot (a snapshot
+        drops a stroke or text edit in progress and the device's undo history).
+        A rollback that only takes away what its revision created (the usual
+        agent batch) goes out as an ordinary ``batch`` of registered ops
+        (``RevertResult.wire``: an ``erase``). Any other puts object states
+        back, which no wire op can say (``apeSketch.revert``), so it goes out
+        as one ``rollback`` message: for each page it changed, the objects it
+        left in a new state, the ids it removed and the draw order
+        (``revert.rollback_patch``), which a board applies in place like any
+        remote change.
         """
         with self._lock:
             result = self.document.revert_batch(
@@ -486,7 +496,18 @@ class SketchSession:
             # A page op rolled back may take a page away: its claims end with it.
             dropped = bool(result.revision.pages) and self._drop_claims_of_deleted_pages(False)
             if result.wire is None:
-                self.broadcast_snapshot()  # carries the claims that remain
+                self._broadcast(
+                    {
+                        "type": "rollback",
+                        "rev": result.rev,
+                        "author": result.revision.author,
+                        "note": result.revision.note,
+                        "reverts": result.reverted,
+                        "pages": list(result.patch),
+                        # Pages it added, renamed, moved or took away (spec item 17).
+                        **({"structure": list(result.structure)} if result.structure else {}),
+                    }
+                )
             else:
                 self._broadcast(
                     {
@@ -497,8 +518,8 @@ class SketchSession:
                         "ops": [op_to_dict(op) for op in result.wire],
                     }
                 )
-                if released or dropped:
-                    self._broadcast_claims()
+            if released or dropped:
+                self._broadcast_claims()
             response: dict[str, Any] = {
                 "rev": result.rev,
                 "reverted": result.reverted,
@@ -536,6 +557,108 @@ class SketchSession:
             rev, author=author.strip(), note=note, allow_foreign=allow_foreign
         )
 
+    # ---- the log and restoring a page (ADR 0016 A2, spec item 16)
+
+    def restore(
+        self,
+        rev: int,
+        *,
+        page_id: str | None = None,
+        author: str = "",
+        note: str = "",
+        allow_foreign: Collection[str] = (),
+    ) -> dict[str, Any]:
+        """Make a page look as it did after revision ``rev``, as one new revision.
+
+        ``Document.restore_batch``; returns ``{"rev", "restored", "page",
+        "applied", "touched"}``. Boards hear of it as a rollback: an ``erase``
+        batch when the restore only takes away what was added since, else one
+        ``rollback`` message the board applies in place (never a snapshot).
+        """
+        with self._lock:
+            result = self.document.restore_batch(
+                rev, page_id=page_id, author=author, note=note, allow_foreign=allow_foreign
+            )
+            touched = {*result.revision.touched, *result.revision.pages}
+            released = self.claim_store.release_committed(result.revision.author, touched)
+            if result.wire is None:
+                self._broadcast(
+                    {
+                        "type": "rollback",
+                        "rev": result.rev,
+                        "author": result.revision.author,
+                        "note": result.revision.note,
+                        "reverts": result.reverted,
+                        "pages": list(result.patch),
+                    }
+                )
+                if released:
+                    self._broadcast_claims()
+            else:
+                self._broadcast(
+                    {
+                        "type": "batch",
+                        "rev": result.rev,
+                        "author": result.revision.author,
+                        "note": result.revision.note,
+                        "ops": [op_to_dict(op) for op in result.wire],
+                    }
+                )
+                if released:
+                    self._broadcast_claims()
+            response: dict[str, Any] = {
+                "rev": result.rev,
+                "restored": result.reverted,
+                "page": result.revision.pages[0],
+                "applied": len(result.ops),
+                "touched": {
+                    page_id: list(ids) for page_id, ids in result.revision.touched.items()
+                },
+            }
+        self._notify_change()
+        return response
+
+    def restore_payload(self, payload: Mapping[str, Any]) -> dict[str, Any]:
+        """Apply a ``POST /api/history/restore`` body: ``{rev, page?, author?, note?, ...}``."""
+        unknown = sorted(set(payload) - _RESTORE_FIELDS)
+        if unknown:
+            raise BatchError(f"unknown restore field(s): {', '.join(unknown)}")
+        rev: object = payload.get("rev")
+        if not isinstance(rev, int) or isinstance(rev, bool):
+            raise BatchError("rev must be an int: the revision to restore the page to")
+        page: object = payload.get("page")
+        if page is not None and (not isinstance(page, str) or not page):
+            raise BatchError("page must be a page id")
+        author: object = payload.get("author", "")
+        note: object = payload.get("note", "")
+        if not isinstance(author, str) or not isinstance(note, str):
+            raise BatchError("author and note must be strings")
+        if len(author) > AUTHOR_MAX:
+            raise BatchError(f"author must be at most {AUTHOR_MAX} characters")
+        allow_raw: object = payload.get("allow_foreign", [])
+        if not isinstance(allow_raw, list):
+            raise BatchError("allow_foreign must be a list of ids")
+        allow_foreign: list[str] = []
+        for item in cast("list[object]", allow_raw):
+            if not isinstance(item, str):
+                raise BatchError("allow_foreign must be a list of ids")
+            allow_foreign.append(item)
+        return self.restore(
+            rev, page_id=page, author=author.strip(), note=note, allow_foreign=allow_foreign
+        )
+
+    def history(
+        self, *, page_id: str | None = None, limit: int | None = None, before: int | None = None
+    ) -> dict[str, Any]:
+        """The recorded revisions newest first (``history_page``), with the session id."""
+        out = self.document.history_page(
+            page_id=page_id,
+            limit=HISTORY_LIMIT_DEFAULT if limit is None else limit,
+            before=before,
+        )
+        out["session_id"] = self.session_id
+        return out
+
     # ---- claims (display only; ADR 0016 §9)
 
     def claim(
@@ -571,8 +694,14 @@ class SketchSession:
             return self.claim_store.live(page_id)
 
     def _drop_claims_of_deleted_pages(self, broadcast: bool = True) -> bool:
-        """End the claims on pages the board no longer has. Call with the write lock held."""
-        dropped = self.claim_store.keep_pages(self.document.page_ids())
+        """End the claims on pages the board no longer has. Call with the write lock held.
+
+        Cursors on those pages end too, and the boards hear of it at once.
+        """
+        pages = self.document.page_ids()
+        if self.presence.keep_pages(pages):
+            self._broadcast_presence()
+        dropped = self.claim_store.keep_pages(pages)
         if dropped and broadcast:
             self._broadcast_claims()
         return dropped
@@ -580,6 +709,58 @@ class SketchSession:
     def _broadcast_claims(self) -> None:
         """Send every live claim to the listeners. Call with the write lock held."""
         self._broadcast({"type": "claims", "claims": self.claim_store.live()})
+
+    # ---- presence (display only; spec item 15)
+
+    def set_presence(
+        self,
+        actor: str,
+        *,
+        page_id: str | None = None,
+        x: object,
+        y: object,
+        label: object = None,
+        ttl: object = None,
+    ) -> dict[str, Any]:
+        """Show ``actor``'s cursor at ``(x, y)`` of a page until it lapses.
+
+        Returns ``{"shown", "throttled", "expires_in"}``. A cursor sent within
+        ``PRESENCE_MIN_INTERVAL`` of the last broadcast is kept but not sent
+        (``throttled``): boards see it with the next one. Raises
+        ``PresenceError`` for a bad point, label or lease.
+        """
+        with self._lock:
+            pid = page_id if page_id is not None else self.document.active_page_id
+            self.document.page(pid)  # an unknown page is refused, not shown
+            cursor, send = self.presence.put(actor, page_id=pid, x=x, y=y, label=label, ttl=ttl)
+            if send:
+                self._broadcast_presence()
+            return {
+                "shown": True,
+                "throttled": not send,
+                "expires_in": cursor.to_dict(time.monotonic())["expires_in"],
+            }
+
+    def clear_presence(self, actor: str) -> dict[str, Any]:
+        """End ``actor``'s cursor now (an agent that is done)."""
+        with self._lock:
+            had = self.presence.clear(actor)
+            if had:
+                self._broadcast_presence()
+            return {"cleared": had}
+
+    def presence_cursors(self, page_id: str | None = None) -> list[dict[str, Any]]:
+        with self._lock:
+            return self.presence.live(page_id)
+
+    def presence_message(self) -> dict[str, Any]:
+        """Every live cursor as a ``presence`` message (what a new client is sent)."""
+        with self._lock:
+            return {"type": "presence", "cursors": self.presence.live()}
+
+    def _broadcast_presence(self) -> None:
+        """Send every live cursor to the listeners. Call with the write lock held."""
+        self._broadcast({"type": "presence", "cursors": self.presence.live()})
 
     def _capture(self) -> tuple[DocumentSnapshot, str | None, str, list[dict[str, Any]]]:
         """The state a snapshot message is built from. Call under the write lock."""
@@ -636,7 +817,10 @@ class SketchSession:
             # A key names a batch on the board it was sent to; claims too.
             self._idempotent.clear()
             self.claim_store.clear()
+            had_cursors = self.presence.clear_all()
             message = self.broadcast_snapshot()
+            if had_cursors:
+                self._broadcast_presence()
         self._wake()
         return message
 

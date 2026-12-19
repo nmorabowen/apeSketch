@@ -17,6 +17,8 @@ from typing import Any
 import pytest
 
 import apeSketch.host
+from apeSketch.document import Document
+from apeSketch.session import SketchSession
 
 NODE = shutil.which("node")
 STATIC = Path(apeSketch.host.__file__).parent / "static"
@@ -25,11 +27,60 @@ SCRIPT = Path(__file__).parent / "js" / "pages_board.mjs"
 pytestmark = pytest.mark.skipif(NODE is None, reason="node is not installed")
 
 
+def _doc() -> Document:
+    doc = Document()
+    doc.apply_batch(
+        [
+            {"op": "add_page", "page_id": "p1", "name": "Loads"},
+            {"op": "add_text", "text_id": "t1", "content": "dead", "x": 0, "y": 0,
+             "width": 100, "height": 30, "page_id": "p1"},
+            {"op": "add_question", "question_id": "q1", "content": "Which?", "x": 0, "y": 100,
+             "width": 300, "page_id": "p1"},
+            {"op": "add_page", "page_id": "p2"},
+        ],
+        author="nico",
+    )
+    return doc
+
+
+def _rollback(ops: list[dict[str, Any]], shown: str) -> dict[str, Any]:
+    """A real host's rollback message for undoing ``ops``, and the Document before and after."""
+    session = SketchSession(_doc())
+    rev = session.apply_batch(ops, author="nico")["rev"]
+    before = session.document.to_dict(history=False)
+    heard: list[dict[str, Any]] = []
+    session.subscribe(heard.append)
+    session.revert(rev, author="nico")
+    (message,) = heard
+    after = session.document.to_dict(history=False)
+    return {"before": before, "message": message, "after": after, "shown": shown}
+
+
+FIXTURES = {
+    # A device on p2 sees p1 come back where it was, with its text and question.
+    "deleted_page_back": _rollback([{"op": "delete_page", "page_id": "p1", "force": True}], "p2"),
+    # A device on the page the rollback takes away moves to the page in its place.
+    "added_page_gone": _rollback(
+        [{"op": "add_page", "page_id": "p3", "position": 0, "name": "New"},
+         {"op": "add_text", "text_id": "t3", "content": "x", "x": 0, "y": 0, "width": 9,
+          "height": 9, "page_id": "p3"}],
+        "p3",
+    ),
+    "rename_and_move_back": _rollback(
+        [{"op": "rename_page", "page_id": "p2", "name": "Notes"},
+         {"op": "move_page", "page_id": "p2", "position": 0}],
+        "p0",
+    ),
+}
+
+
 @pytest.fixture(scope="module")
-def board() -> dict[str, Any]:
+def board(tmp_path_factory: pytest.TempPathFactory) -> dict[str, Any]:
     assert NODE is not None
+    path = tmp_path_factory.mktemp("pages") / "fixtures.json"
+    path.write_text(json.dumps(FIXTURES), encoding="utf-8")
     done = subprocess.run(
-        [NODE, str(SCRIPT), str(STATIC)],
+        [NODE, str(SCRIPT), str(STATIC), str(path)],
         capture_output=True,
         text=True,
         timeout=60,
@@ -98,3 +149,16 @@ def test_a_step_on_a_page_that_is_gone_is_skipped(board: dict[str, Any]) -> None
     gone = board["undo_on_deleted_page"]
     assert gone == {"result": None, "order": ["p0", "p1"], "can_undo": False}
     assert board["redo_add_taken"] == {"result": None, "name": "Theirs"}
+
+
+def test_a_rollback_that_changes_pages_lands_on_every_board(board: dict[str, Any]) -> None:
+    got = board["rollbacks"]
+    assert got["deleted_page_back"] == {
+        "order": ["p0", "p1", "p2"], "shown": "p2", "pages_ok": True, "default": "p0",
+    }
+    assert got["added_page_gone"] == {
+        "order": ["p0", "p1", "p2"], "shown": "p0", "pages_ok": True, "default": "p0",
+    }
+    assert got["rename_and_move_back"] == {
+        "order": ["p0", "p1", "p2"], "shown": "p0", "pages_ok": True, "default": "p0",
+    }

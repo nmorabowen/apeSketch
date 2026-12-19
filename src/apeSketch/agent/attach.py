@@ -385,6 +385,20 @@ class AttachBackend:
     def revert(self, body: dict[str, Any]) -> dict[str, Any]:
         return self._call_json("POST", "/api/revert", body)
 
+    def history(
+        self, page_id: str | None, limit: int | None, before: int | None
+    ) -> dict[str, Any]:
+        query = {
+            key: str(value)
+            for key, value in (("page", page_id), ("limit", limit), ("before", before))
+            if value is not None
+        }
+        suffix = f"?{urllib.parse.urlencode(query)}" if query else ""
+        return self._call_json("GET", f"/api/history{suffix}")
+
+    def restore(self, body: dict[str, Any]) -> dict[str, Any]:
+        return self._call_json("POST", "/api/history/restore", body)
+
     def changes_since(self, rev: int) -> dict[str, Any]:
         return self._call_json("GET", f"/api/changes?since={rev}")
 
@@ -407,6 +421,9 @@ class AttachBackend:
 
     def release(self, claim_id: str) -> dict[str, Any]:
         return self._call_json("POST", "/api/claims/release", {"claim_id": claim_id})
+
+    def presence(self, body: dict[str, Any]) -> dict[str, Any]:
+        return self._call_json("POST", "/api/presence", body)
 
     def reattach(self) -> dict[str, Any]:
         previous = self.actor
