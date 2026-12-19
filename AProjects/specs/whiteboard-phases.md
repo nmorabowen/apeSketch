@@ -23,6 +23,24 @@ below follow it).
   z-order (item 0.2).
 - `pytest` green with `C:/Users/nmora/venv/opensees_venv/Scripts/python.exe -m pytest -q`.
 - New dependencies pass the ADR 0005 license check before they land.
+- **Every number is bounded** (`limits.py`, one table; the bounds are the
+  schema's too). A finite `1e308` is not safe: two of them add to `Infinity` in a
+  layout, which is not JSON, and every board that connects afterwards gets no
+  state. A coordinate or move (`x`, `y`, `dx`, `dy`, an ink point's x and y) is at
+  most `COORD_MAX` = 1e7 in size; a size or line width (`width`, `height`,
+  `label_width`, `stroke_width`, a column's `width`, a stroke style's `width`) at
+  most `SIZE_MAX` = 1e6; a font size (`font_size`, `label_size`) at most
+  `FONT_SIZE_MAX` = 1000 (inline math 400); any other number (a point's time, an
+  opacity) at most `WIRE_NUMBER_MAX` = 1e15. A number past its bound, `NaN`,
+  `Infinity` or a JSON integer too big for a float is refused with a 400 (a
+  `DocumentError`, never `OverflowError`), by `op_from_dict` for every op and again
+  by the op class. A saved file written before the bounds is clamped on load
+  (`limits.repair_numbers`; `NaN` becomes 0, or 1 for a size), so an old board opens.
+  Snapshots and broadcasts are written with `limits.safe_dumps` (`allow_nan=False`;
+  a non-finite number that got past all that is sent as 0 and logged). An
+  unexpected exception on HTTP is a `500 {"code": "INTERNAL"}` and on the
+  WebSocket an `error` message with `status: 500`; both are logged on the host,
+  neither carries a traceback or a path, and the connection stays up.
 
 ---
 

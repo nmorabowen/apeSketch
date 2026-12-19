@@ -12,12 +12,12 @@ and check ``allow_foreign`` (:func:`resolve_batch`, :func:`op_ids`).
 
 from __future__ import annotations
 
-import math
 import re
 from collections.abc import Callable, Collection, Mapping, Sequence
 from dataclasses import dataclass
 from typing import Any, ClassVar, Protocol, TypeVar, cast
 
+from apeSketch import limits
 from apeSketch.errors import BatchError, DocumentError
 from apeSketch.kinds import kind_specs
 from apeSketch.types import InkPoint, Page
@@ -453,13 +453,9 @@ def require_str(data: dict[str, Any], key: str) -> str:
 
 
 def finite(name: str, value: object) -> float:
-    """``value`` as a float: a number (not a bool) that is neither NaN nor infinite."""
-    if isinstance(value, bool) or not isinstance(value, (int, float)):
-        raise DocumentError(f"{name} must be a number")
-    number = float(value)
-    if not math.isfinite(number):
-        raise DocumentError(f"{name} must be finite")
-    return number
+    """``value`` as a float: a number (not a bool) that is finite and inside the bound
+    for the wire field ``name`` (:mod:`apeSketch.limits`); never ``OverflowError``."""
+    return limits.field(name, value)
 
 
 def points_from_raw(raw: object) -> tuple[InkPoint, ...]:
@@ -471,7 +467,7 @@ def points_from_raw(raw: object) -> tuple[InkPoint, ...]:
             raise DocumentError("each point must be a list of numbers")
         try:
             # float() would take a string such as "nan": finite numbers only.
-            points.append(InkPoint.from_list([finite("point", v) for v in item]))
+            points.append(InkPoint.from_list(limits.point_values(item)))
         except (TypeError, ValueError) as exc:
             raise DocumentError(f"invalid point: {exc}") from exc
     return tuple(points)

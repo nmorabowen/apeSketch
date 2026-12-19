@@ -270,7 +270,10 @@ def math_key(source: str, font_size: float, color: str | None, display: bool = F
 def check_font_size(value: object) -> float:
     if isinstance(value, bool) or not isinstance(value, (int, float)):
         raise MathSourceError("math font_size must be a number")
-    size = float(value)
+    try:
+        size = float(value)
+    except OverflowError:  # a JSON integer past the range of a float
+        size = float("inf")
     if not MIN_FONT_SIZE <= size <= MAX_FONT_SIZE:
         raise MathSourceError(
             f"math font_size must be between {MIN_FONT_SIZE:g} and {MAX_FONT_SIZE:g}"
@@ -579,12 +582,16 @@ def render_request(payload: Mapping[str, object], store: Any | None) -> dict[str
             raise ValueError("display must be a bool")
         if isinstance(size, bool) or not isinstance(size, (int, float)):
             raise ValueError("font_size must be a number")
-        key = math_key(source, float(size), color, display)
+        try:
+            size_px = float(size)
+        except OverflowError:  # a JSON integer past the range of a float
+            raise ValueError("font_size is out of range") from None
+        key = math_key(source, size_px, color, display)
         if not can_render:
             answers.append({"key": key, "error": EXTRA_HINT})
             continue
         try:
-            out = render(source, float(size), color=color, display=display)
+            out = render(source, size_px, color=color, display=display)
         except MathUnavailableError:
             raise
         except DocumentError as exc:

@@ -34,14 +34,14 @@ raise to the caller.
 from __future__ import annotations
 
 import base64
-import math
 import struct
 import uuid
 from collections.abc import Callable, Mapping, Sequence
 from dataclasses import dataclass, field
 from typing import Any, Final, Protocol, cast
 
-from apeSketch import export
+from apeSketch import export, limits
+from apeSketch.errors import DocumentError
 from apeSketch.geometry import BBox, bbox
 from apeSketch.kinds import kind_names, spec_of
 from apeSketch.ops import REGISTRY as OP_REGISTRY
@@ -228,10 +228,10 @@ class _Args:
             return default
         if isinstance(value, bool) or not isinstance(value, (int, float)):
             raise self._bad(name, "a number")
-        number = float(value)
-        if not math.isfinite(number):
-            raise self._bad(name, "a finite number")
-        return number
+        try:
+            return limits.finite(name, value)
+        except DocumentError:
+            raise self._bad(name, "a finite number") from None
 
     def region(self, name: str) -> dict[str, float] | None:
         value = self.values.get(name)
@@ -245,9 +245,10 @@ class _Args:
             item = fields.get(key)
             if isinstance(item, bool) or not isinstance(item, (int, float)):
                 raise self._bad(name, "{x, y, width, height} of numbers")
-            if not math.isfinite(float(item)):
-                raise self._bad(name, "{x, y, width, height} of finite numbers")
-            out[key] = float(item)
+            try:
+                out[key] = limits.finite(key, item, limits.limit_for(key))
+            except DocumentError:
+                raise self._bad(name, "{x, y, width, height} of finite numbers") from None
         if out["width"] <= 0 or out["height"] <= 0:
             raise self._bad(name, "a region with width and height greater than 0")
         return out

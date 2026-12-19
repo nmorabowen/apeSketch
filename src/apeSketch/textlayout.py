@@ -46,6 +46,7 @@ from dataclasses import dataclass, replace
 from importlib import resources
 from typing import Any
 
+from apeSketch import limits
 from apeSketch.geometry import BBox
 from apeSketch.kinds import kind_specs
 from apeSketch.kinds.shape import ShapeObject, height_for_text, round_up
@@ -813,8 +814,9 @@ def _number(payload: Mapping[str, object], key: str, default: float | None) -> f
         raise ValueError(f"{key} is required")
     if isinstance(value, bool) or not isinstance(value, (int, float)):
         raise ValueError(f"{key} must be a number")
-    if not float(value) > 0 or float(value) == float("inf"):
-        raise ValueError(f"{key} must be a positive finite number")
+    limit = limits.limit_for(key)
+    if not value > 0 or value > limit:  # no float(): an integer may be past its range
+        raise ValueError(f"{key} must be a positive number of at most {limit:g}")
     return float(value)
 
 

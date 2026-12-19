@@ -2,7 +2,7 @@
   "$schema": "https://json-schema.org/draft/2020-12/schema",
   "$id": "https://nmorabowen.github.io/apeSketch/schema/ops.v1.json",
   "title": "apeSketch op, schema v1",
-  "description": "One Op as JSON (ops.op_to_dict / ops.op_from_dict). Optional fields take the defaults op_from_dict uses; page_id defaults to \"p0\". Every op definition carries examples; tests validate each one and round-trip it through op_from_dict and op_to_dict.",
+  "description": "One Op as JSON (ops.op_to_dict / ops.op_from_dict). Optional fields take the defaults op_from_dict uses; page_id defaults to \"p0\". Every op definition carries examples; tests validate each one and round-trip it through op_from_dict and op_to_dict. Numbers are bounded beyond what the properties below say (apeSketch.limits): a coordinate or move (x, y, dx, dy, an ink point's x and y) is at most 1e7 in size, a size or line width (width, height, label_width, stroke_width) at most 1e6, a font size (font_size, label_size) at most 1000, any other number at most 1e15; NaN, Infinity and integers past a float's range are refused.",
   "type": "object",
   "required": ["op"],
   "properties": {

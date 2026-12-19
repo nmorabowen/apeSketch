@@ -110,7 +110,10 @@ def page_bounds(page: Page) -> dict[str, float] | None:
 
 
 def _finite(value: float, what: str) -> float:
-    number = float(value)
+    try:
+        number = float(value)
+    except OverflowError:  # a huge JSON integer
+        raise DocumentError(f"{what} must be a finite number") from None
     if not math.isfinite(number):
         raise DocumentError(f"{what} must be a finite number")
     return number

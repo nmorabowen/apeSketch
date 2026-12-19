@@ -93,6 +93,19 @@ def error_response(exc: DocumentError) -> tuple[int, dict[str, Any]]:
     return 400, body
 
 
+def internal_response() -> tuple[int, dict[str, Any]]:
+    """The status and body for an exception nobody expected: nothing of it reaches the client.
+
+    The host logs the traceback; the client gets the same words on every transport
+    (``500``, ``code: INTERNAL``), never a traceback or a path of this machine.
+    """
+    return 500, {
+        "error": "internal error",
+        "code": "INTERNAL",
+        "message": "the host could not process this request (see its log)",
+    }
+
+
 def _fingerprint(body: Mapping[str, Any]) -> str:
     try:
         canonical = json.dumps(body, sort_keys=True, separators=(",", ":"))

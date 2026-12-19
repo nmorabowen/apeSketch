@@ -28,12 +28,12 @@ when a function runs, never at the top (as ``kinds/text.py`` does).
 
 from __future__ import annotations
 
-import math
 import re
 from collections.abc import Callable, Mapping
 from dataclasses import dataclass, field
 from typing import Any, ClassVar, cast
 
+from apeSketch import limits
 from apeSketch.kinds._base import (
     BBox,
     KindSpec,
@@ -113,16 +113,12 @@ def check_align(value: object) -> str:
 
 
 def check_number(name: str, value: object) -> float:
-    if isinstance(value, bool) or not isinstance(value, (int, float)):
-        raise ValueError(f"{name} must be a number")
-    number = float(value)
-    if not math.isfinite(number):
-        raise ValueError(f"{name} must be finite")
-    return number
+    """A number inside the bound of the field ``name`` (``apeSketch.limits``)."""
+    return limits.field(name, value)
 
 
 def check_width(value: object) -> float:
-    width = check_number("column width", value)
+    width = limits.size("column width", value)
     if width < MIN_COLUMN_WIDTH:
         raise ValueError(f"column width must be at least {MIN_COLUMN_WIDTH:g}")
     return width

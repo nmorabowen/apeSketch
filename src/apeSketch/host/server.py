@@ -17,8 +17,10 @@ attached actor's "working here" regions, display only).
 from __future__ import annotations
 
 import json
+import logging
 import os
 import threading
+from collections.abc import Callable
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from pathlib import Path
 from typing import Any, cast
@@ -44,7 +46,8 @@ from apeSketch.host.perf_store import append_sample, summarize
 from apeSketch.host.qr_svg import board_qr_svg
 from apeSketch.host.session_store import SessionStore
 from apeSketch.host.ws import WsControl
-from apeSketch.session import WAIT_MAX_S, SketchSession, error_response
+from apeSketch.limits import safe_dumps
+from apeSketch.session import WAIT_MAX_S, SketchSession, error_response, internal_response
 from apeSketch.substrate import (
     canonical_json,
     export_filename,
@@ -52,6 +55,8 @@ from apeSketch.substrate import (
     title_from_open_request,
 )
 from apeSketch.textlayout import measure_request
+
+log = logging.getLogger("apeSketch")
 
 STATIC_DIR = Path(__file__).resolve().parent / "static"
 # Workbench may assign these before calling main(); otherwise resolve_instance.
@@ -435,7 +440,31 @@ class SessionHttpHandler(BaseHTTPRequestHandler):
             self.rfile.read(length)
         self._send_json(exc.status, exc.body())
 
+    def _guarded(self, handler: Callable[[], None]) -> None:
+        """Run a request handler; an unexpected exception is a ``500``, not a dropped connection.
+
+        The traceback goes to the host's log. The client gets a JSON body with no
+        traceback and no path of this machine (``session.internal_response``).
+        """
+        try:
+            handler()
+        except (BrokenPipeError, ConnectionError, TimeoutError):
+            self.close_connection = True  # the client left: nothing to answer
+        except Exception:
+            log.exception("%s %s failed", self.command, self.path.split("?", 1)[0])
+            status, body = internal_response()
+            try:
+                self._send_json(status, body)
+            except OSError:
+                self.close_connection = True
+
     def do_GET(self) -> None:
+        self._guarded(self._do_get)
+
+    def do_POST(self) -> None:
+        self._guarded(self._do_post)
+
+    def _do_get(self) -> None:
         parsed = urlparse(self.path)
         path = parsed.path
         self.close_connection = True
@@ -538,7 +567,7 @@ class SessionHttpHandler(BaseHTTPRequestHandler):
             return
         self._send_json(404, {"error": f"unknown path {path}"})
 
-    def do_POST(self) -> None:
+    def _do_post(self) -> None:
         parsed = urlparse(self.path)
         # /api/measure computes and stores nothing: a read. Every other POST
         # writes (the board, the library, assets, perf samples, pairing).
@@ -1022,7 +1051,7 @@ class SessionHttpHandler(BaseHTTPRequestHandler):
         self.wfile.write(body)
 
     def _send_json(self, status: int, payload: dict[str, Any]) -> None:
-        raw = json.dumps(payload).encode("utf-8")
+        raw = safe_dumps(payload).encode("utf-8")
         self.send_response(status)
         self.send_header("Content-Type", "application/json; charset=utf-8")
         self.send_header("Content-Length", str(len(raw)))
