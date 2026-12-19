@@ -382,3 +382,64 @@ def test_a_kind_added_later_is_framed_grouped_locked_moved_and_restacked(dot: Ki
     with pytest.raises(DocumentError, match="dot 'd1' is locked"):
         doc.apply_dict({"op": "erase", "ids": ["d1"]})
     assert _fr(page, "f").children == ["d1"]
+
+
+# ---------------------------------------------------------------- the wave 2 kinds (items 7, 9, 12)
+
+
+def _shape(sid: str, x: float = 0.0, **fields: Any) -> dict[str, Any]:
+    return {"op": "add_shape", "shape_id": sid, "shape": "rect", "x": x, "y": 0, "width": 80,
+            "height": 40, "content": "", **fields}
+
+
+@pytest.mark.parametrize(
+    "op",
+    [
+        {"op": "set_shape_style", "shape_id": "sh", "fill": "#ff0000"},
+        {"op": "set_shape_text", "shape_id": "sh", "content": "new"},
+        {"op": "transform_shape", "shape_id": "sh", "x": 5, "y": 5, "width": 90, "height": 50},
+        {"op": "erase_shape", "shape_id": "sh"},
+        {"op": "erase", "ids": ["sh"]},
+        {"op": "move", "ids": ["sh"], "dx": 1, "dy": 1},
+        {"op": "replace_image_source", "image_id": "pic", "asset_id": "a-2"},
+        {"op": "set_stroke_style", "stroke_ids": ["s1"], "dash": "dotted"},
+    ],
+)
+def test_locked_shapes_pictures_and_strokes_refuse_changes(op: dict[str, Any]) -> None:
+    doc = _doc(_shape("sh"), _image("pic"), _stroke("s1"))
+    doc.apply_dict({"op": "set_lock", "ids": ["sh", "pic", "s1"], "locked": True})
+    before = doc.to_dict()
+    for author in (A, B):
+        with pytest.raises(BatchError, match="is locked"):
+            doc.apply_batch([op], author=author, allow_foreign=["sh", "pic", "s1"])
+    assert doc.to_dict() == before
+
+
+def test_a_frame_move_carries_a_shape_an_svg_picture_and_a_styled_stroke() -> None:
+    doc = _doc(
+        _shape("sh", x=20),
+        _image("pic"),
+        _stroke("s1", style={"color": "#111", "width": 3, "dash": "dashed", "head_end": "arrow"}),
+        _frame("f", ["sh", "pic", "s1"]),
+    )
+    doc.apply_dict({"op": "move", "ids": ["f"], "dx": 10, "dy": 5})
+    page = doc.page()
+    assert _xy(doc, "sh") == (30, 5) and _xy(doc, "pic") == (10, 5) and _xy(doc, "s1") == (10, 5)
+    assert page.strokes["s1"].style.dash == "dashed"
+    shown = page_to_svg(doc.page())
+    assert all(f'data-{k}-id="{i}"' in shown for k, i in (("shape", "sh"), ("stroke", "s1")))
+    # Collapsed: none of the three is drawn (the picture's asset is not stored here,
+    # so it is checked by its id attribute only when drawn).
+    doc.apply_dict({"op": "set_frame", "frame_id": "f", "collapsed": True})
+    svg = page_to_svg(doc.page())
+    for kind, oid in (("shape", "sh"), ("image", "pic"), ("stroke", "s1")):
+        assert f'data-{kind}-id="{oid}"' not in svg
+
+
+def test_a_group_of_a_shape_and_a_stroke_is_erased_as_one() -> None:
+    doc = _doc(_shape("sh"), _stroke("s1"), _stroke("keep"))
+    doc.apply_dict({"op": "group", "group_id": "g", "ids": ["sh", "s1"]})
+    doc.apply_dict({"op": "erase", "ids": ["s1"]})  # one member: only it
+    assert doc.page().z_order == ["sh", "keep"]
+    doc.apply_dict({"op": "erase", "ids": ["g"]})
+    assert doc.page().z_order == ["keep"]

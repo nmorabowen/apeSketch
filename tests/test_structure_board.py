@@ -105,3 +105,20 @@ def test_undo_of_clear_page_brings_back_groups_frames_and_locks(board: dict[str,
 
 def test_moving_a_group_on_the_board_moves_every_kind(board: dict[str, Any]) -> None:
     assert board["group_move"] == {"text": [4, 6], "stroke": [3, 4]}
+
+
+def test_shapes_pictures_and_styled_strokes_follow_the_generic_structure(
+    board: dict[str, Any],
+) -> None:
+    case = board["shapes"]
+    # A locked shape refuses transform, style and erase on the board as on the host.
+    assert case["lockedShape"] == {"x": 10, "fill": None, "present": True}
+    # A frame carries a shape, an SVG picture and a dashed, arrow-headed stroke.
+    assert case["carried"] == {"shape": [17, 3], "picture": [107, 3], "stroke": [7, 3],
+                               "dash": "dashed"}
+    # Erasing the group of shape + stroke, then undo: same places, group, frame, style.
+    assert case["erased"] == ["f", "pic", "top"]
+    assert case["restored"] == {"z": case["before"], "group": ["s", "sh"],
+                                "frame": ["pic", "s", "sh"], "style": "arrow"}
+    # erase_shape, then undo: the shape is back at its old z place, not on top.
+    assert case["eraseShapeUndo"]["z"] == case["eraseShapeUndo"]["z0"]

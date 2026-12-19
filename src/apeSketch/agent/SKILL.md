@@ -87,8 +87,27 @@ python -m apeSketch.agent --file <board.ape> --client <your name>
 `add_text` (`text_id`, `content` or `blocks`, `x`, `y`, `width`, `height`,
 `font_size`), `set_text_content`, `transform_text`, `erase_text`,
 `add_stroke` (`stroke_id`, `points` `[[x, y, t, pressure], ...]`, `style`
-`{color, width}`), `move_strokes`, `set_stroke_style`, `erase_stroke`,
-`add_image` (an `asset_id` from `POST /api/asset`; no tool uploads one yet), `transform_image`, `erase_image`.
+`{color, width}`; optional `dash` `solid|dashed|dotted|dashdot`, `head_start`/`head_end`
+`none|arrow|triangle|dot|bar`, `closed`, `fill`), `move_strokes`,
+`set_stroke_style` (`stroke_ids` plus any of `color`, `width`, `dash`, `head_start`,
+`head_end`, `closed`, `fill`; fields left out stay; `fill: "none"` clears it; a fill
+shows only while `closed`), `erase_stroke`,
+`add_image` (an `asset_id` from `POST /api/asset`; no tool uploads one yet), `transform_image`, `erase_image`,
+`replace_image_source` (`image_id`, `asset_id`: another picture in the same box, z and lock).
+A picture may be PNG, JPEG, GIF, WebP or SVG. An SVG is sanitised when it is stored: script,
+event attributes, external references and DOCTYPEs never survive, so draw with plain paths,
+groups, `<use href="#id">`, gradients and text; a refusal names what it could not accept.
+`add_shape` (`shape_id`, `shape` = `rect | round_rect | ellipse | diamond | pill`,
+`x`, `y`, `width`, `height`, `fill`, `stroke`, `stroke_width`, `dash` =
+`solid | dashed | dotted | dashdot`, `opacity`, `content` or `blocks` for the
+text inside, `font_size`, `text_color`, `align`, `valign`, `auto_grow`),
+`set_shape_style` (only the fields you name change; `fill: null` or `stroke:
+null` clears that paint), `set_shape_text` (the body and its defaults),
+`transform_shape`, `erase_shape`. A shape's text wraps inside its inner
+rectangle (the box less 6 px, or the inscribed rectangle of an ellipse or
+diamond) and, with `auto_grow` (the default), the host raises the height to
+fit it, never lowers it: read `height` back, or the `layout` entry's `inner`,
+`lines` and `overflow`, before you place anything below it.
 
 On objects of any kind (`ids`):
 - `move` (`ids`, `dx`, `dy`) carries what they hold: a frame's children, the

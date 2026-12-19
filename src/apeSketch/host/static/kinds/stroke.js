@@ -9,7 +9,13 @@
  * undo inverses).
  */
 
+import { headPad, styleExtras } from "./linestyle.js";
+
 const DEFAULT_STYLE = { color: "#111111", width: 2, kind: "pen" };
+
+/** The style fields set_stroke_style can change (the order the op lists them). */
+const STYLE_FIELDS = ["color", "width", "dash", "head_start", "head_end", "closed", "fill"];
+const STYLE_DEFAULTS = { color: "#111111", width: 2, dash: "solid", head_start: "none", head_end: "none", closed: false, fill: "none" };
 
 // ---------------------------------------------------------------- geometry
 
@@ -86,7 +92,8 @@ export function strokeHitsPoint(stroke, x, y, radius) {
 }
 
 function halfWidth(stroke) {
-  return ((stroke.style && stroke.style.width) || 2) / 2;
+  const width = (stroke.style && stroke.style.width) || 2;
+  return Math.max(width / 2, headPad(stroke.style, width));
 }
 
 function strokesOf(page) {
@@ -108,6 +115,7 @@ function strokeSnapshot(stroke, pageId) {
       width: style.width != null ? style.width : 2,
       kind: style.kind || "pen",
       tip: style.tip || "round",
+      ...styleExtras(style),
     },
   };
   if (stroke.layer) op.layer = stroke.layer;
@@ -155,6 +163,13 @@ export default {
     }
     if (partial.width != null) {
       ops.push({ op: "set_stroke_style", stroke_ids: ids, width: partial.width, page_id: pageId });
+    }
+    const rest = {};
+    for (const key of ["dash", "head_start", "head_end", "closed", "fill"]) {
+      if (partial[key] != null) rest[key] = partial[key];
+    }
+    if (Object.keys(rest).length) {
+      ops.push({ op: "set_stroke_style", stroke_ids: ids, ...rest, page_id: pageId });
     }
     return ops;
   },
@@ -262,6 +277,14 @@ export default {
         if (!stroke.style) stroke.style = { ...DEFAULT_STYLE };
         if (op.color != null) stroke.style.color = op.color;
         if (op.width != null) stroke.style.width = op.width;
+        for (const key of ["dash", "head_start", "head_end", "closed"]) {
+          if (op[key] != null) stroke.style[key] = op[key];
+        }
+        if (op.fill != null || "fill" in op) {
+          if (op.fill == null || op.fill === "none") delete stroke.style.fill;
+          else stroke.style.fill = op.fill;
+        }
+        stroke._bbox = null;
       }
     },
   },
@@ -305,8 +328,12 @@ export default {
           if (!s) continue;
           const style = s.style || {};
           const back = { op: "set_stroke_style", stroke_ids: [id], page_id: pageId };
-          if (op.color != null) back.color = style.color || "#111111";
-          if (op.width != null) back.width = style.width != null ? style.width : 2;
+          // Only the fields the op changes go back, each to what it was.
+          for (const key of STYLE_FIELDS) {
+            if (!(key in op) || (op[key] == null && key !== "fill")) continue;
+            const was = style[key];
+            back[key] = was != null ? was : STYLE_DEFAULTS[key];
+          }
           out.push(back);
         }
         return out;

@@ -48,6 +48,7 @@
         "strokes": { "type": "object", "additionalProperties": { "$ref": "#/$defs/stroke" } },
         "images": { "type": "object", "additionalProperties": { "$ref": "#/$defs/image" } },
         "texts": { "type": "object", "additionalProperties": { "$ref": "#/$defs/text" } },
+        "shapes": { "type": "object", "additionalProperties": { "$ref": "#/$defs/shape" } },
         "frames": { "type": "object", "additionalProperties": { "$ref": "#/$defs/frame" } }
       },
       "required": ["page_id", "width", "height", "background", "z_order", "strokes", "images", "texts"],
@@ -59,7 +60,7 @@
       "type": "object",
       "properties": {
         "id": { "$ref": "#/$defs/object_id" },
-        "kind": { "enum": ["stroke", "image", "text", "frame"] },
+        "kind": { "enum": ["stroke", "image", "text", "shape", "frame"] },
         "author": { "type": "string" },
         "layer": { "type": "string" },
         "locked": { "type": "boolean" },
@@ -81,7 +82,12 @@
         "color": { "type": "string" },
         "width": { "type": "number" },
         "kind": { "enum": ["pen", "fountain", "chalk"] },
-        "tip": { "enum": ["round", "square", "chisel"] }
+        "tip": { "enum": ["round", "square", "chisel"] },
+        "dash": { "enum": ["solid", "dashed", "dotted", "dashdot"], "description": "Pattern lengths scale with the stroke width. Default solid." },
+        "head_start": { "enum": ["none", "arrow", "triangle", "dot", "bar"], "description": "Head at the first point (open strokes only). Default none." },
+        "head_end": { "enum": ["none", "arrow", "triangle", "dot", "bar"], "description": "Head at the last point (open strokes only). Default none." },
+        "closed": { "type": "boolean", "description": "Join the last point back to the first. Default false." },
+        "fill": { "type": ["string", "null"], "description": "Fill colour, drawn only when closed. Default none (null or absent)." }
       },
       "required": ["color", "width", "kind", "tip"],
       "additionalProperties": false
@@ -163,6 +169,56 @@
         "bold",
         "italic",
         "blocks"
+      ],
+      "unevaluatedProperties": false
+    },
+    "shape": {
+      "description": "A rectangle, rounded rectangle, ellipse, diamond or pill with a text body. The text wraps in the inner rectangle (the box less 6 px; for an ellipse or diamond the inscribed rectangle less 6 px). With auto_grow the writes keep height at least what the text needs.",
+      "allOf": [{ "$ref": "#/$defs/envelope" }],
+      "properties": {
+        "kind": { "const": "shape" },
+        "shape_id": { "$ref": "#/$defs/object_id" },
+        "shape": { "enum": ["rect", "round_rect", "ellipse", "diamond", "pill"] },
+        "x": { "type": "number" },
+        "y": { "type": "number" },
+        "width": { "$ref": "#/$defs/positive" },
+        "height": { "$ref": "#/$defs/positive" },
+        "fill": { "type": ["string", "null"], "pattern": "\\S" },
+        "stroke": { "type": ["string", "null"], "pattern": "\\S" },
+        "stroke_width": { "$ref": "#/$defs/positive" },
+        "dash": { "enum": ["solid", "dashed", "dotted", "dashdot"] },
+        "opacity": { "type": "number", "minimum": 0, "maximum": 1 },
+        "content": { "type": "string" },
+        "blocks": { "type": "array", "items": { "$ref": "#/$defs/text_block" } },
+        "font_size": { "$ref": "#/$defs/positive" },
+        "text_color": { "$ref": "#/$defs/color" },
+        "bold": { "type": "boolean" },
+        "italic": { "type": "boolean" },
+        "align": { "enum": ["left", "center", "right"] },
+        "valign": { "enum": ["top", "middle", "bottom"] },
+        "auto_grow": { "type": "boolean" }
+      },
+      "required": [
+        "shape_id",
+        "shape",
+        "x",
+        "y",
+        "width",
+        "height",
+        "fill",
+        "stroke",
+        "stroke_width",
+        "dash",
+        "opacity",
+        "content",
+        "blocks",
+        "font_size",
+        "text_color",
+        "bold",
+        "italic",
+        "align",
+        "valign",
+        "auto_grow"
       ],
       "unevaluatedProperties": false
     },

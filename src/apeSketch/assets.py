@@ -1,4 +1,11 @@
-"""Binary asset store for board images (kept out of the ops log)."""
+"""Binary asset store for board images (kept out of the ops log).
+
+Rasters (PNG, JPEG, GIF, WebP) are stored as sent once their bytes are seen to
+be that format. SVG is stored only as ``svgsafe.sanitize_svg`` rewrites it, and
+its id is the hash of those sanitised bytes; an SVG read back from disk goes
+through the sanitiser again, so a file dropped into the folder by hand is never
+served as it is.
+"""
 
 from __future__ import annotations
 
@@ -10,6 +17,7 @@ from dataclasses import dataclass
 from pathlib import Path
 
 from apeSketch.errors import DocumentError
+from apeSketch.svgsafe import SVG_MIME, looks_like_svg, sanitize_svg
 
 ASSET_ID_RE = re.compile(r"^[A-Za-z0-9][A-Za-z0-9_-]{0,127}$")
 """Every asset id form the store writes (``a-<token_urlsafe>``). No dot, slash,
@@ -23,13 +31,8 @@ def is_asset_id(value: object) -> bool:
 
 
 MAX_ASSET_BYTES = 8 * 1024 * 1024
-ALLOWED_MIME = {
-    "image/png",
-    "image/jpeg",
-    "image/jpg",
-    "image/webp",
-    "image/gif",
-}
+RASTER_MIME = frozenset({"image/png", "image/jpeg", "image/webp", "image/gif"})
+ALLOWED_MIME = {*RASTER_MIME, "image/jpg", SVG_MIME}
 
 
 @dataclass(frozen=True, slots=True)
@@ -60,16 +63,28 @@ class AssetStore:
             self._root.mkdir(parents=True, exist_ok=True)
 
     def put_bytes(self, data: bytes, mime: str) -> StoredAsset:
-        mime_norm = _normalize_mime(mime)
-        sniffed = _sniff_mime(data)
-        if sniffed:
-            mime_norm = sniffed
-        if mime_norm not in ALLOWED_MIME:
-            raise DocumentError(f"unsupported image type {mime!r}")
+        """Store ``data``; its format comes from its bytes when they show one.
+
+        A raster is kept as sent. An SVG (declared, or bytes that read as
+        markup) is kept as ``sanitize_svg`` rewrites it, or refused with the
+        sanitiser's reason. Bytes declared as a raster that are not one are
+        refused.
+        """
         if not data:
             raise DocumentError("empty asset")
         if len(data) > MAX_ASSET_BYTES:
             raise DocumentError(f"asset exceeds {MAX_ASSET_BYTES} bytes")
+        mime_norm = _normalize_mime(mime)
+        sniffed = _sniff_mime(data)
+        if sniffed:
+            mime_norm = sniffed
+        elif mime_norm == SVG_MIME or looks_like_svg(data):
+            data = sanitize_svg(data)
+            mime_norm = SVG_MIME
+        elif mime_norm in RASTER_MIME:
+            raise DocumentError(f"the data is not a {mime_norm} image")
+        if mime_norm not in ALLOWED_MIME:
+            raise DocumentError(f"unsupported image type {mime!r}")
         asset_id = asset_id_for(data)
         with self._lock:
             # Same bytes, same id: keep what is there and write nothing.
@@ -107,7 +122,12 @@ class AssetStore:
         return item
 
     def _read_disk(self, asset_id: str) -> StoredAsset | None:
-        """The asset stored under ``asset_id`` on disk, whatever its id's form."""
+        """The asset stored under ``asset_id`` on disk, whatever its id's form.
+
+        Only an allowed image type is read; an SVG is sanitised again (it may
+        not have been written by this store), and one the sanitiser refuses
+        reads as missing.
+        """
         if not is_asset_id(asset_id):
             return None
         if self._root is None:
@@ -121,9 +141,16 @@ class AssetStore:
                 if mime_path.is_file()
                 else _mime_for_ext(path.suffix)
             )
-            return StoredAsset(
-                asset_id=asset_id, mime=_normalize_mime(mime), data=path.read_bytes()
-            )
+            mime = _normalize_mime(mime)
+            if mime not in ALLOWED_MIME:
+                return None
+            data = path.read_bytes()
+            if mime == SVG_MIME:
+                try:
+                    data = sanitize_svg(data)
+                except DocumentError:
+                    return None
+            return StoredAsset(asset_id=asset_id, mime=mime, data=data)
         return None
 
     def ids_on_disk(self) -> list[str]:
@@ -189,6 +216,7 @@ def _ext_for_mime(mime: str) -> str:
         "image/jpeg": ".jpg",
         "image/webp": ".webp",
         "image/gif": ".gif",
+        SVG_MIME: ".svg",
     }.get(mime, ".bin")
 
 
@@ -199,4 +227,5 @@ def _mime_for_ext(ext: str) -> str:
         ".jpeg": "image/jpeg",
         ".webp": "image/webp",
         ".gif": "image/gif",
+        ".svg": SVG_MIME,
     }.get(ext.lower(), "application/octet-stream")

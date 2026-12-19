@@ -585,4 +585,4 @@ def test_two_agents_over_http_moving_a_frame_and_editing_its_child(host: LiveHos
     assert stale["error"] == "stale" and "t-in" in stale["changed"]
     text = host.session.document.page().texts["t-in"]
     # Exactly one landed: moved with the old content, or edited in place.
-    assert (text.x, text.content) in {(50, "t-in"), (10, "edited")}
+    assert (text.x, text.content) in {(50, "x"), (10, "edited")}

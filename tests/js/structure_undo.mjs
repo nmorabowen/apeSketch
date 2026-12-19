@@ -235,4 +235,65 @@ const out = {};
   out.group_move = { text: [t.page.texts.t.x, t.page.texts.t.y], stroke: t.page.strokes.a.points[0].slice(0, 2) };
 }
 
+function shape(id, x, extra = {}) {
+  return {
+    op: "add_shape", shape_id: id, shape: "round_rect", x, y: 0, width: 60, height: 40,
+    content: "", page_id: "p0", ...extra,
+  };
+}
+
+function picture(id, x) {
+  return { op: "add_image", image_id: id, asset_id: "svg-1", x, y: 0, width: 40, height: 30, page_id: "p0" };
+}
+
+// Shapes (item 7), SVG pictures (item 12) and styled strokes (item 9) under the generic structure.
+{
+  const t = board();
+  t.apply(stroke("s", 0, { style: { color: "#111111", width: 3, dash: "dashed", head_end: "arrow" } }));
+  t.apply(shape("sh", 10));
+  t.apply(picture("pic", 100));
+  t.apply(stroke("top", 0));
+  // A locked shape refuses edits and erases on the board too.
+  await t.send([{ op: "set_lock", ids: ["sh"], locked: true, page_id: "p0" }]);
+  t.apply({ op: "transform_shape", shape_id: "sh", x: 99, y: 99, width: 10, height: 10, page_id: "p0" });
+  t.apply({ op: "set_shape_style", shape_id: "sh", fill: "#ff0000", page_id: "p0" });
+  t.apply({ op: "erase_shape", shape_id: "sh", page_id: "p0" });
+  t.apply({ op: "erase", ids: ["sh"], page_id: "p0" });
+  const lockedShape = { x: t.page.shapes.sh.x, fill: t.page.shapes.sh.fill ?? null, present: !!t.page.shapes.sh };
+  await t.send([{ op: "set_lock", ids: ["sh"], locked: false, page_id: "p0" }]);
+
+  // A frame carries a shape, an SVG picture and a styled stroke.
+  t.apply({
+    op: "add_frame", frame_id: "f", x: -10, y: -10, width: 300, height: 200, children: ["sh", "pic", "s"], page_id: "p0",
+  });
+  await t.send([{ op: "move", ids: ["f"], dx: 7, dy: 3, page_id: "p0" }]);
+  const carried = {
+    shape: [t.page.shapes.sh.x, t.page.shapes.sh.y],
+    picture: [t.page.images.pic.x, t.page.images.pic.y],
+    stroke: t.page.strokes.s.points[0].slice(0, 2),
+    dash: t.page.strokes.s.style.dash,
+  };
+
+  // Group shape + stroke; erase the group; undo brings both back in place, grouped, in the frame.
+  await t.send([{ op: "group", group_id: "g", ids: ["sh", "s"], page_id: "p0" }]);
+  const before = t.page.z_order.slice();
+  await t.send([{ op: "erase", ids: ["g"], page_id: "p0" }]);
+  const erased = t.page.z_order.slice();
+  t.history.undo();
+  const restored = {
+    z: t.page.z_order.slice(),
+    group: Kinds.groupMembers(t.page, "g"),
+    frame: t.page.frames.f.children.slice().sort(),
+    style: t.page.strokes.s.style.head_end,
+  };
+
+  // erase_shape then undo restores its z place; a locked shape comes back locked.
+  await t.send([{ op: "set_lock", ids: ["sh"], locked: true, page_id: "p0" }]);
+  await t.send([{ op: "set_lock", ids: ["sh"], locked: false, page_id: "p0" }]);
+  const z0 = t.page.z_order.slice();
+  await t.send([{ op: "erase_shape", shape_id: "sh", page_id: "p0" }]);
+  t.history.undo();
+  out.shapes = { lockedShape, carried, before, erased, restored, eraseShapeUndo: { z0, z: t.page.z_order.slice() } };
+}
+
 console.log(JSON.stringify(out));

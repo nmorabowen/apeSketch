@@ -9,6 +9,7 @@ import {
 } from "./textwrap.js";
 import { pointInBox as pointInImage, setBox } from "./kinds/box.js";
 import Kinds from "./kinds/index.js";
+import { dashArray, drawHeads, endDirection, headParts, isDecorated, styleExtras } from "./kinds/linestyle.js";
 import {
   bboxHitsCircle,
   dist2,
@@ -16,7 +17,9 @@ import {
   pointAsList,
   strokeBBox,
 } from "./kinds/stroke.js";
+import { innerOf, insideShape, layoutShape, outlinePath } from "./kinds/shape.js";
 import { flattenBlocksPlain } from "./kinds/text.js";
+import { createShapeDock } from "./shapedock.js";
 
 (() => {
   const canvas = document.getElementById("board");
@@ -32,6 +35,8 @@ import { flattenBlocksPlain } from "./kinds/text.js";
   const btnErasePartial = document.getElementById("btn-erase-partial");
   const btnRule = document.getElementById("btn-rule");
   const btnText = document.getElementById("btn-text");
+  const btnShape = document.getElementById("btn-shape");
+  const dockShape = document.getElementById("dock-shape");
   const textEditor = document.getElementById("text-editor");
   const dockStyle = document.getElementById("dock-style");
   const dockSelect = document.getElementById("dock-select");
@@ -164,6 +169,12 @@ import { flattenBlocksPlain } from "./kinds/text.js";
   let inkTip = "round";
   let inkColor = "#000000";
   let inkWidth = 2.5;
+  // Line style of the next stroke (and of a selection when one is picked).
+  let inkDash = "solid";
+  let inkHeadStart = "none";
+  let inkHeadEnd = "none";
+  let inkClosed = false;
+  let inkFill = "none";
   let pageBackground = "#fafaf7";
   let styleDockOpen = false;
   let eraserDockOpen = false;
@@ -193,6 +204,32 @@ import { flattenBlocksPlain } from "./kinds/text.js";
   let pendingTextEdit = null;
   /** @type {{ startX: number, startY: number, curX: number, curY: number, pointerId: number } | null} */
   let textCreateDrag = null;
+  /** @type {{ startX: number, startY: number, curX: number, curY: number, pointerId: number } | null} */
+  let shapeCreateDrag = null;
+  /** What the next shape is made with; the shape dock sets it while the shape tool is on. */
+  const shapeDefaults = {
+    shape: "rect",
+    fill: null,
+    stroke: "#111111",
+    stroke_width: 2,
+    dash: "solid",
+    opacity: 1,
+    align: "center",
+    valign: "middle",
+    auto_grow: true,
+  };
+  /** The shape dock's controller (shapedock.js), made once the board is up. */
+  let shapeDock = null;
+  const SHAPE_STYLE_KEYS = ["shape", "fill", "stroke", "stroke_width", "dash", "opacity"];
+  const SHAPE_TEXT_KEYS = ["align", "valign", "auto_grow"];
+  const DEFAULT_SHAPE_WIDTH = 160;
+  const DEFAULT_SHAPE_HEIGHT = 100;
+  const SHAPE_CREATE_DRAG_MIN = 12;
+  /** Which kind the text editor is on: a text box ("text") or a shape's text ("shape"). */
+  let editingKind = "text";
+  /** The last press of the select tool, for a double tap on a shape (edit its text). */
+  let lastSelectPress = null;
+  const DOUBLE_TAP_MS = 400;
   let ignoreTextEditorBlur = false;
   const MIN_IMAGE_SIZE = 24;
   const DEFAULT_TEXT_WIDTH = 240;
@@ -506,6 +543,10 @@ import { flattenBlocksPlain } from "./kinds/text.js";
       textCreateDrag = null;
       scheduleOverlay();
     }
+    if (shapeCreateDrag) {
+      shapeCreateDrag = null;
+      scheduleOverlay();
+    }
     if (next !== "rule") ruleGesture = null;
     if (selectDrag) {
       selectDrag = null;
@@ -518,6 +559,7 @@ import { flattenBlocksPlain } from "./kinds/text.js";
     btnErasePartial.classList.toggle("active", tool === "erase-partial");
     if (btnRule) btnRule.classList.toggle("active", tool === "rule");
     if (btnText) btnText.classList.toggle("active", tool === "text");
+    if (btnShape) btnShape.classList.toggle("active", tool === "shape");
     if (tool === "select") setSelectDockOpen(true);
     else setSelectDockOpen(false);
     if (tool === "text") setTextDockOpen(true);
@@ -530,6 +572,7 @@ import { flattenBlocksPlain } from "./kinds/text.js";
       setRuleDockOpen(false);
     }
     updateCursor();
+    syncShapeDock();
     scheduleOverlay();
   }
 
@@ -1413,6 +1456,36 @@ import { flattenBlocksPlain } from "./kinds/text.js";
     }
   }
 
+  function syncLineStyleButtons() {
+    for (const btn of document.querySelectorAll(".dash-btn")) {
+      btn.classList.toggle("active", btn.getAttribute("data-dash") === inkDash);
+    }
+    for (const btn of document.querySelectorAll(".head-btn")) {
+      const current = btn.getAttribute("data-end") === "start" ? inkHeadStart : inkHeadEnd;
+      btn.classList.toggle("active", btn.getAttribute("data-head") === current);
+    }
+    for (const btn of document.querySelectorAll(".fill-swatch")) {
+      btn.classList.toggle("active", btn.getAttribute("data-fill") === inkFill);
+    }
+    const closedBtn = document.getElementById("btn-closed");
+    if (closedBtn) closedBtn.classList.toggle("active", inkClosed);
+  }
+
+  /** Set line-style fields; on a selection they restyle it, otherwise they shape the next stroke. */
+  function setLineStyle(partial) {
+    if (partial.dash != null) inkDash = partial.dash;
+    if (partial.head_start != null) inkHeadStart = partial.head_start;
+    if (partial.head_end != null) inkHeadEnd = partial.head_end;
+    if (partial.closed != null) inkClosed = !!partial.closed;
+    if (partial.fill != null) inkFill = partial.fill;
+    syncLineStyleButtons();
+    if (tool === "select" && selectedIds.size > 0) {
+      pushSelectionStyle(partial);
+      return;
+    }
+    if (tool !== "pen" && tool !== "select") setTool("pen");
+  }
+
   function syncBgButtons() {
     const bg = normalizeHex(pageBackground);
     for (const btn of document.querySelectorAll(".bg-swatch")) {
@@ -2088,7 +2161,7 @@ import { flattenBlocksPlain } from "./kinds/text.js";
 
   function applyTextStyleToEditor() {
     if (!textEditor || textEditor.hidden) return;
-    const text = editingTextId ? getText(editingTextId) : null;
+    const text = editingTextId ? editableText(editingTextId) : null;
     const size = (text && text.font_size) || textFontSize;
     textEditor.style.fontSize = `${Math.max(12, size * view.scale)}px`;
     textEditor.style.fontWeight = (text ? text.bold : textBold) ? "700" : "400";
@@ -2114,7 +2187,7 @@ import { flattenBlocksPlain } from "./kinds/text.js";
 
     const textId = styledTextTargetId();
     if (textId) {
-      const text = getText(textId);
+      const text = textOrShapeView(textId);
       if (!text || text.locked) {
         setStatus("text locked");
         return;
@@ -2123,12 +2196,7 @@ import { flattenBlocksPlain } from "./kinds/text.js";
         applyTextStyleToEditor();
         return;
       }
-      sendOp({
-        op: "set_text_style",
-        text_id: textId,
-        page_id: "p0",
-        font_size: next,
-      });
+      sendOp(textStyleOp(textId, { font_size: next }));
       applyTextStyleToEditor();
       scheduleRedraw();
       return;
@@ -2169,12 +2237,7 @@ import { flattenBlocksPlain } from "./kinds/text.js";
         setStatus("text locked");
         return;
       }
-      sendOp({
-        op: "set_text_style",
-        text_id: textId,
-        page_id: "p0",
-        ...partial,
-      });
+      sendOp(textStyleOp(textId, partial));
       loadTextStyleFromObject(text);
       scheduleRedraw();
       return;
@@ -2195,6 +2258,47 @@ import { flattenBlocksPlain } from "./kinds/text.js";
   function getText(textId) {
     const page = getPage();
     return page && page.texts ? page.texts[textId] : null;
+  }
+
+  /** A shape's text as the editor sees it: a text-like record over the shape's inner rectangle. */
+  function shapeTextView(shape) {
+    if (!shape) return null;
+    const [x, y, width, height] = innerOf(shape);
+    return {
+      x,
+      y,
+      width,
+      height,
+      font_size: shape.font_size,
+      bold: shape.bold,
+      italic: shape.italic,
+      color: shape.text_color,
+      locked: shape.locked,
+      blocks: shape.blocks,
+      content: shape.content,
+    };
+  }
+
+  /** The text box `id`, or the text view of the shape `id`, or null. */
+  function textOrShapeView(id) {
+    return getText(id) || shapeTextView(getObject("shape", id));
+  }
+
+  /** What the text editor is working on, as a text-like record. */
+  function editableText(id) {
+    return editingKind === "shape" ? shapeTextView(getObject("shape", id)) : getText(id);
+  }
+
+  /** The op that styles the text box or shape `id` (a shape's text defaults live on set_shape_text). */
+  function textStyleOp(id, partial) {
+    if (getObject("shape", id)) {
+      const op = { op: "set_shape_text", shape_id: id, page_id: "p0" };
+      for (const [key, value] of Object.entries(partial)) {
+        op[key === "color" ? "text_color" : key] = value;
+      }
+      return op;
+    }
+    return { op: "set_text_style", text_id: id, page_id: "p0", ...partial };
   }
 
   function setSelectedText(textId) {
@@ -2356,6 +2460,88 @@ import { flattenBlocksPlain } from "./kinds/text.js";
     return textId;
   }
 
+  /** Pointer up of the shape tool: add the shape, select it, and go back to the select tool. */
+  function finishShapeCreateDrag() {
+    if (!shapeCreateDrag) return null;
+    const drag = shapeCreateDrag;
+    shapeCreateDrag = null;
+    let rect = normalizeCreateRect(drag.startX, drag.startY, drag.curX, drag.curY);
+    if (rect.width < SHAPE_CREATE_DRAG_MIN && rect.height < SHAPE_CREATE_DRAG_MIN) {
+      // A click: a default-sized shape centred on the point.
+      rect = {
+        x: drag.startX - DEFAULT_SHAPE_WIDTH / 2,
+        y: drag.startY - DEFAULT_SHAPE_HEIGHT / 2,
+        width: DEFAULT_SHAPE_WIDTH,
+        height: DEFAULT_SHAPE_HEIGHT,
+      };
+    } else {
+      rect.width = Math.max(MIN_IMAGE_SIZE, rect.width);
+      rect.height = Math.max(MIN_IMAGE_SIZE, rect.height);
+    }
+    const shapeId = `sh-${Date.now().toString(36)}-${Math.random().toString(36).slice(2, 6)}`;
+    sendOp({
+      op: "add_shape",
+      shape_id: shapeId,
+      ...shapeDefaults,
+      ...rect,
+      content: "",
+      author,
+      page_id: "p0",
+    });
+    setTool("select");
+    setSelection([Sel.refKey("shape", shapeId)]);
+    scheduleOverlay();
+    return shapeId;
+  }
+
+  /** The shapes in the selection, in selection order. */
+  function selectedShapes() {
+    const out = [];
+    for (const key of selectedIds) {
+      const { kind, id } = Sel.parseRef(key);
+      const shape = kind === "shape" ? getObject("shape", id) : null;
+      if (shape) out.push(shape);
+    }
+    return out;
+  }
+
+  shapeDock = dockShape ? createShapeDock(dockShape, { onChange: onShapeDockChange }) : null;
+
+  /** Show the shape dock for the shape tool (the defaults) or a selected shape (its values). */
+  function syncShapeDock() {
+    if (!shapeDock) return;
+    const shapes = tool === "select" ? selectedShapes() : [];
+    const show = tool === "shape" || shapes.length > 0;
+    shapeDock.sync(show, shapes.length ? shapes[0] : shapeDefaults, tool === "shape" ? "New shapes" : "Selection");
+  }
+
+  /** The shape dock changed a field: the defaults of the shape tool, or the selected shapes. */
+  function onShapeDockChange(partial) {
+    const shapes = tool === "shape" ? [] : selectedShapes().filter((shape) => !shape.locked);
+    if (!shapes.length) {
+      Object.assign(shapeDefaults, partial);
+      syncShapeDock();
+      return;
+    }
+    const style = {};
+    const text = {};
+    for (const [key, value] of Object.entries(partial)) {
+      if (SHAPE_STYLE_KEYS.includes(key)) style[key] = value;
+      else if (SHAPE_TEXT_KEYS.includes(key)) text[key] = value;
+    }
+    const ops = [];
+    for (const shape of shapes) {
+      if (Object.keys(style).length) {
+        ops.push({ op: "set_shape_style", shape_id: shape.shape_id, page_id: "p0", ...style });
+      }
+      if (Object.keys(text).length) {
+        ops.push({ op: "set_shape_text", shape_id: shape.shape_id, page_id: "p0", ...text });
+      }
+    }
+    if (ops.length) sendOps(ops, { paint: true });
+    syncShapeDock();
+  }
+
   function worldToScreen(x, y) {
     return { sx: x * view.scale + view.x, sy: y * view.scale + view.y };
   }
@@ -2392,16 +2578,18 @@ import { flattenBlocksPlain } from "./kinds/text.js";
     return String(ev.key || "").toLowerCase();
   }
 
-  function openTextEditor(textId, selectAll) {
-    const text = getText(textId);
+  function openTextEditor(textId, selectAll, kind = "text") {
+    const shape = kind === "shape" ? getObject("shape", textId) : null;
+    const text = shape ? shapeTextView(shape) : getText(textId);
     if (!text || !textEditor) return;
     if (text.locked) {
-      setStatus("text locked");
+      setStatus(shape ? "shape locked" : "text locked");
       return;
     }
     if (editingTextId && editingTextId !== textId) {
       commitTextEditor();
     }
+    editingKind = kind;
     editingTextId = textId;
     const blocks = ensureTextBlocks(text);
     editingTextBaseline = JSON.stringify(blocks);
@@ -2419,6 +2607,19 @@ import { flattenBlocksPlain } from "./kinds/text.js";
     textEditor.style.fontStyle = text.italic ? "italic" : "normal";
     textEditor.style.color = text.color || "#111111";
     textEditor.style.pointerEvents = "auto";
+    if (shape) {
+      // The editor sits on the shape's inner rectangle, aligned as the shape aligns its text.
+      textEditor.style.textAlign = shape.align || "center";
+      const laid = layoutShape(shape);
+      const room = Math.max(0, text.height - laid.textHeight);
+      const offset = shape.valign === "top" ? 0 : shape.valign === "bottom" ? room : room / 2;
+      textEditor.style.paddingTop = `${4 + offset * view.scale}px`;
+      // The editor's 1.5px border is inside its box: grow it so the text wraps where the shape's does.
+      textEditor.style.left = `${topLeft.sx - 1.5}px`;
+      textEditor.style.top = `${topLeft.sy - 1.5}px`;
+      textEditor.style.width = `${text.width * view.scale + 3}px`;
+      textEditor.style.height = `${Math.max(24, text.height * view.scale) + 3}px`;
+    }
     setTextDockOpen(true);
     ignoreTextEditorBlur = true;
     scheduleRedraw();
@@ -2438,15 +2639,29 @@ import { flattenBlocksPlain } from "./kinds/text.js";
   function commitTextEditor() {
     if (!editingTextId || !textEditor) return;
     const textId = editingTextId;
-    const text = getText(textId);
+    const kind = editingKind;
+    const text = kind === "shape" ? getObject("shape", textId) : getText(textId);
     const blocks = htmlToBlocks(textEditor, text || {});
     const content = flattenBlocksPlain(blocks);
     const baseline = editingTextBaseline;
     editingTextId = null;
+    editingKind = "text";
     editingTextBaseline = "";
     textEditor.hidden = true;
     textEditor.setAttribute("hidden", "");
     textEditor.innerHTML = "";
+    textEditor.style.textAlign = "";
+    textEditor.style.paddingTop = "";
+    if (kind === "shape") {
+      if (tool === "select") setSelectDockOpen(true);
+      // The host (and this board's mirror) grow the shape to fit; only the text is sent.
+      if (text && JSON.stringify(blocks) !== baseline) {
+        sendOp({ op: "set_shape_text", shape_id: textId, content, blocks, page_id: "p0" });
+      } else {
+        scheduleRedraw();
+      }
+      return;
+    }
     if (!text) {
       scheduleRedraw();
       return;
@@ -2681,6 +2896,30 @@ import { flattenBlocksPlain } from "./kinds/text.js";
       if (hidden.has(id)) continue;
       const kind = Kinds.kindOf(page, id);
       if (kind && kind.hit(page[kind.collection][id], x, y, r)) return Sel.refKey(kind.name, id);
+    }
+    return null;
+  }
+
+  /**
+   * The shape a double tap at (x, y) edits: the topmost object there, if it is a shape,
+   * counting the inside of an unfilled one (a tap alone only hits its outline).
+   */
+  function pickShapeToEditAt(x, y) {
+    const page = getPage();
+    if (!page) return null;
+    const r = Math.max(4 / view.scale, 3);
+    const order = zOrderOf(page);
+    const hidden = hiddenOn(page);
+    for (let i = order.length - 1; i >= 0; i--) {
+      const id = order[i];
+      const kind = Kinds.kindOf(page, id);
+      if (!kind || hidden.has(id)) continue;
+      const obj = page[kind.collection][id];
+      if (kind.name === "shape") {
+        if (insideShape(obj, x, y)) return Sel.refKey("shape", id);
+      } else if (kind.hit(obj, x, y, r)) {
+        return null;
+      }
     }
     return null;
   }
@@ -3433,6 +3672,13 @@ import { flattenBlocksPlain } from "./kinds/text.js";
         width: inkKind === "chalk" ? inkWidth * 1.35 : inkKind === "fountain" ? inkWidth * 1.1 : inkWidth,
         kind: inkKind,
         tip: inkTip,
+        ...styleExtras({
+          dash: inkDash,
+          head_start: inkHeadStart,
+          head_end: inkHeadEnd,
+          closed: inkClosed,
+          fill: inkFill === "none" ? null : inkFill,
+        }),
       },
     });
     openStroke = createOpenStroke(currentStrokeId);
@@ -3573,13 +3819,16 @@ import { flattenBlocksPlain } from "./kinds/text.js";
     const normalized = normalizeImageBlob(blob, preferredMime);
     const uploaded = await uploadAssetBlob(normalized, preferredMime);
     ensureImageAsset(uploaded.asset_id);
-    const objectUrl = URL.createObjectURL(normalized);
+    // An SVG is sized from the stored copy: the sanitiser gives it a width and
+    // height, which the file as sent may lack (then a browser reports 0 x 0).
+    const isSvg = uploaded.mime === "image/svg+xml";
+    const objectUrl = isSvg ? null : URL.createObjectURL(normalized);
     let natural;
     try {
-      const decoded = await loadImageElement(objectUrl);
+      const decoded = await loadImageElement(objectUrl || assetUrl(uploaded.asset_id));
       natural = fitImageSize(decoded.naturalWidth, decoded.naturalHeight, 720);
     } finally {
-      URL.revokeObjectURL(objectUrl);
+      if (objectUrl) URL.revokeObjectURL(objectUrl);
     }
     const center = viewportCenterWorld();
     const imageId = `img-${Date.now().toString(36)}-${Math.random().toString(36).slice(2, 6)}`;
@@ -3795,6 +4044,7 @@ import { flattenBlocksPlain } from "./kinds/text.js";
       width: (stroke.style && stroke.style.width) || 2,
       kind: (stroke.style && stroke.style.kind) || "pen",
       tip: (stroke.style && stroke.style.tip) || "round",
+      ...styleExtras(stroke.style),
     };
   }
 
@@ -4076,7 +4326,62 @@ import { flattenBlocksPlain } from "./kinds/text.js";
     }
   }
 
+  /**
+   * A committed stroke with a dash, heads or a closed outline: one continuous
+   * path at its mean pressure (so the pattern runs on), then fill, heads. Never
+   * used for the live stroke (opts.fast), so drawing costs nothing extra.
+   */
+  function drawDecoratedStroke(points, style, target) {
+    const kind = style.kind || "pen";
+    const tip = style.tip || "round";
+    const display = synthesizeDisplayPoints(points, { kind, tip, predict: false });
+    const n = strokeLen(display);
+    if (!n) return;
+    const xy = [];
+    let sumP = 0;
+    for (let i = 0; i < n; i++) {
+      const p = strokeAt(display, i, _ptA);
+      xy.push([p.x, p.y]);
+      sumP += p.pressure;
+    }
+    const width = widthAtSample(style.width, sumP / n, 0, kind, tip);
+    const alpha = kind === "chalk" ? 0.7 : 1;
+    const closed = !!style.closed && n >= 3;
+    target.save();
+    target.globalAlpha = alpha;
+    applyTipCaps(target, tip);
+    if (style.dash === "dotted" || style.dash === "dashdot") target.lineCap = "round";
+    target.lineWidth = width;
+    target.strokeStyle = style.color;
+    target.setLineDash(dashArray(style.dash, width));
+    target.beginPath();
+    target.moveTo(xy[0][0], xy[0][1]);
+    for (let i = 1; i < n; i++) target.lineTo(xy[i][0], xy[i][1]);
+    if (closed) {
+      target.closePath();
+      if (style.fill) {
+        target.fillStyle = style.fill;
+        target.fill();
+      }
+    }
+    target.stroke();
+    target.restore();
+    if (!style.closed) {
+      target.save();
+      target.globalAlpha = alpha;
+      for (const [name, atStart] of [[style.head_start, true], [style.head_end, false]]) {
+        const end = name && name !== "none" ? endDirection(xy, atStart) : null;
+        if (end) drawHeads(target, headParts(name, end[0], end[1], end[2], end[3], width), style.color, width);
+      }
+      target.restore();
+    }
+  }
+
   function drawStrokePoints(points, style, opts) {
+    if (!(opts && opts.fast) && isDecorated(style)) {
+      drawDecoratedStroke(points, style, (opts && opts.ctx) || ctx);
+      return;
+    }
     const kind = style.kind || "pen";
     const tip = style.tip || "round";
     const display = synthesizeDisplayPoints(points, {
@@ -4180,6 +4485,7 @@ import { flattenBlocksPlain } from "./kinds/text.js";
   }
 
   function drawOverlay() {
+    syncShapeDock();
     const screenW = overlay.clientWidth;
     const screenH = overlay.clientHeight;
     octx.setTransform(dpr, 0, 0, dpr, 0, 0);
@@ -4189,7 +4495,14 @@ import { flattenBlocksPlain } from "./kinds/text.js";
     const hasSelectionUi =
       selectedIds.size > 0 || selectDrag || singleBox || selectedImageId || selectedTextId;
     const shownClaims = pageClaims();
-    if (!hasSelectionUi && !eraserCursor && !textCreateDrag && !rule && !shownClaims.length) {
+    if (
+      !hasSelectionUi &&
+      !eraserCursor &&
+      !textCreateDrag &&
+      !shapeCreateDrag &&
+      !rule &&
+      !shownClaims.length
+    ) {
       return;
     }
     octx.save();
@@ -4211,6 +4524,23 @@ import { flattenBlocksPlain } from "./kinds/text.js";
       octx.setLineDash([6 / view.scale, 4 / view.scale]);
       octx.fillRect(rect.x, rect.y, rect.width, rect.height);
       octx.strokeRect(rect.x, rect.y, rect.width, rect.height);
+      octx.setLineDash([]);
+    }
+
+    if (shapeCreateDrag) {
+      const rect = normalizeCreateRect(
+        shapeCreateDrag.startX,
+        shapeCreateDrag.startY,
+        shapeCreateDrag.curX,
+        shapeCreateDrag.curY
+      );
+      octx.strokeStyle = "rgba(47, 93, 80, 0.85)";
+      octx.fillStyle = "rgba(47, 93, 80, 0.08)";
+      octx.lineWidth = 1.5 / view.scale;
+      octx.setLineDash([6 / view.scale, 4 / view.scale]);
+      outlinePath(octx, { ...rect, shape: shapeDefaults.shape });
+      octx.fill();
+      octx.stroke();
       octx.setLineDash([]);
     }
 
@@ -5299,7 +5629,8 @@ import { flattenBlocksPlain } from "./kinds/text.js";
           page_id: "p0",
           author: orig.author || author,
           layer: orig.layer || "default",
-          style: orig.style,
+          // Every style field (colour, width, dash, heads, closed, fill: item 9).
+          style: { ...orig.style },
           points: runs[r],
           above: below,
         });
@@ -5451,6 +5782,24 @@ import { flattenBlocksPlain } from "./kinds/text.js";
       return;
     }
 
+    // Shape tool: drag to size a new shape (a click makes a default one).
+    if (tool === "shape") {
+      try {
+        canvas.setPointerCapture(ev.pointerId);
+      } catch (_) {}
+      shapeCreateDrag = {
+        startX: p.x,
+        startY: p.y,
+        curX: p.x,
+        curY: p.y,
+        pointerId: ev.pointerId,
+      };
+      scheduleOverlay();
+      setStatus("drag to size shape");
+      ev.preventDefault();
+      return;
+    }
+
     try {
       canvas.setPointerCapture(ev.pointerId);
     } catch (_) {}
@@ -5471,6 +5820,26 @@ import { flattenBlocksPlain } from "./kinds/text.js";
 
     if (tool === "select") {
       const additive = ev.shiftKey;
+      // A double tap on a shape edits its text (the press before it is only remembered).
+      const now = performance.now();
+      const prev = lastSelectPress;
+      lastSelectPress = { t: now, x: p.x, y: p.y };
+      if (
+        prev &&
+        now - prev.t < DOUBLE_TAP_MS &&
+        Math.hypot(p.x - prev.x, p.y - prev.y) < 10 / view.scale
+      ) {
+        const hit = pickShapeToEditAt(p.x, p.y);
+        const ref = hit ? Sel.parseRef(hit) : null;
+        if (ref) {
+          lastSelectPress = null;
+          if (selectDrag) selectDrag = null;
+          setSelection([hit]);
+          pendingTextEdit = { textId: ref.id, selectAll: true, kind: "shape" };
+          ev.preventDefault();
+          return;
+        }
+      }
       if (tryBeginSelectionTransform(p)) {
         ev.preventDefault();
         return;
@@ -5769,6 +6138,14 @@ import { flattenBlocksPlain } from "./kinds/text.js";
       return;
     }
 
+    if (shapeCreateDrag && shapeCreateDrag.pointerId === ev.pointerId) {
+      shapeCreateDrag.curX = p.x;
+      shapeCreateDrag.curY = p.y;
+      scheduleOverlay();
+      ev.preventDefault();
+      return;
+    }
+
     if (selectDrag && selectDrag.pointerId === ev.pointerId) {
       selectDrag.curX = p.x;
       selectDrag.curY = p.y;
@@ -5906,6 +6283,15 @@ import { flattenBlocksPlain } from "./kinds/text.js";
       return;
     }
 
+    if (shapeCreateDrag && shapeCreateDrag.pointerId === ev.pointerId) {
+      try {
+        canvas.releasePointerCapture(ev.pointerId);
+      } catch (_) {}
+      finishShapeCreateDrag();
+      ev.preventDefault();
+      return;
+    }
+
     if (selectDrag && selectDrag.pointerId === ev.pointerId) {
       try {
         canvas.releasePointerCapture(ev.pointerId);
@@ -5944,7 +6330,7 @@ import { flattenBlocksPlain } from "./kinds/text.js";
         canvas.releasePointerCapture(ev.pointerId);
       } catch (_) {}
       requestAnimationFrame(() => {
-        openTextEditor(pending.textId, pending.selectAll);
+        openTextEditor(pending.textId, pending.selectAll, pending.kind || "text");
       });
       ev.preventDefault();
       return;
@@ -6072,6 +6458,13 @@ import { flattenBlocksPlain } from "./kinds/text.js";
         ev.preventDefault();
         return;
       }
+      if (shapeCreateDrag) {
+        shapeCreateDrag = null;
+        scheduleOverlay();
+        setStatus("shape cancelled");
+        ev.preventDefault();
+        return;
+      }
       if (selectDrag) {
         selectDrag = null;
         scheduleOverlay();
@@ -6171,6 +6564,10 @@ import { flattenBlocksPlain } from "./kinds/text.js";
     }
     if (key === "t") {
       setTool("text");
+      ev.preventDefault();
+    }
+    if (key === "s") {
+      setTool("shape");
       ev.preventDefault();
     }
     if (key === "p") {
@@ -6454,6 +6851,7 @@ import { flattenBlocksPlain } from "./kinds/text.js";
       toggleTextDock();
     };
   }
+  if (btnShape) btnShape.onclick = () => setTool("shape");
   if (textSizeInput) {
     textSizeInput.oninput = () => {
       const next = Math.max(12, Math.min(96, Number(textSizeInput.value) || DEFAULT_TEXT_FONT));
@@ -6570,6 +6968,24 @@ import { flattenBlocksPlain } from "./kinds/text.js";
   for (const btn of document.querySelectorAll(".tip-shape")) {
     btn.onclick = () => setInkTip(btn.getAttribute("data-tip") || "round");
   }
+  for (const btn of document.querySelectorAll(".dash-btn")) {
+    btn.onclick = () => setLineStyle({ dash: btn.getAttribute("data-dash") || "solid" });
+  }
+  for (const btn of document.querySelectorAll(".head-btn")) {
+    btn.onclick = () => {
+      const head = btn.getAttribute("data-head") || "none";
+      setLineStyle(btn.getAttribute("data-end") === "start" ? { head_start: head } : { head_end: head });
+    };
+  }
+  const btnClosed = document.getElementById("btn-closed");
+  if (btnClosed) btnClosed.onclick = () => setLineStyle({ closed: !inkClosed });
+  for (const btn of document.querySelectorAll(".fill-swatch")) {
+    btn.onclick = () => {
+      const fill = btn.getAttribute("data-fill") || "none";
+      // Picking a fill closes the shape too, or it would not show.
+      setLineStyle(fill !== "none" && !inkClosed ? { fill, closed: true } : { fill });
+    };
+  }
   for (const btn of document.querySelectorAll("#color-swatches .swatch")) {
     btn.onclick = () => setInkColor(btn.getAttribute("data-color") || "#000000");
   }
@@ -6606,6 +7022,7 @@ import { flattenBlocksPlain } from "./kinds/text.js";
   syncInkKindButtons();
   syncTipButtons();
   syncColorButtons();
+  syncLineStyleButtons();
   syncBgButtons();
   syncSizeControls();
   syncTextStyleControls();

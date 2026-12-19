@@ -8,6 +8,7 @@ SVG renderer. Nothing here imports the rest of apeSketch.
 
 from __future__ import annotations
 
+import math
 import re
 from dataclasses import dataclass, field
 from typing import Any
@@ -43,11 +44,14 @@ class PdfOut:
     """One PDF page being drawn: a reportlab canvas in page px, y down.
 
     ``utils`` is ``reportlab.lib.utils``; ``assets`` may provide ``get(asset_id)``.
+    ``scale`` is the export's scale (output size per page px, 1 = 0.75 pt): a
+    picture drawn as pixels sizes them from it.
     """
 
     pdf: Any
     utils: Any
     assets: Any | None = None
+    scale: float = 1.0
 
 
 def num(value: float) -> str:
@@ -88,3 +92,101 @@ def rgb(color: str) -> tuple[float, float, float]:
 def pdf_font_name(file: str) -> str:
     """The name a shipped font file is registered under in reportlab."""
     return "apeSketch-" + file.removesuffix(".ttf")
+
+
+# ---------------------------------------------------------- line styles, heads
+
+DASHES = ("solid", "dashed", "dotted", "dashdot")
+HEADS = ("none", "arrow", "triangle", "dot", "bar")
+HEAD_SCALE = 4.0
+"""A head is this many stroke widths long (and arrow/triangle that wide / 2 each side)."""
+
+
+def dash_array(dash: str, width: float) -> tuple[float, ...]:
+    """The on/off lengths of ``dash`` for a line ``width`` wide; empty means solid.
+
+    The lengths scale with the width (floored at 1 so a hairline still shows
+    its pattern). ``dotted`` is round dots: draw it with a round cap.
+    """
+    w = max(width, 1.0)
+    if dash == "dashed":
+        return (4.0 * w, 3.0 * w)
+    if dash == "dotted":
+        return (0.01, 2.0 * w)
+    if dash == "dashdot":
+        return (4.0 * w, 2.0 * w, 0.01, 2.0 * w)
+    return ()
+
+
+@dataclass(frozen=True, slots=True)
+class HeadPart:
+    """One drawn piece of a head: ``open`` (stroked polyline), ``filled`` (polygon), ``circle``.
+
+    A ``circle`` has one point, its centre, and radius ``r``.
+    """
+
+    shape: str
+    points: tuple[tuple[float, float], ...]
+    r: float = 0.0
+
+
+def head_size(width: float) -> float:
+    """The length of a head on a line ``width`` wide."""
+    return HEAD_SCALE * max(width, 1.5)
+
+
+def head_parts(
+    head: str, x: float, y: float, dx: float, dy: float, width: float
+) -> list[HeadPart]:
+    """The pieces of ``head`` at the end point ``(x, y)``; ``(dx, dy)`` points out of the line.
+
+    ``dx, dy`` need not be unit length; a zero vector or ``head == "none"``
+    gives nothing. The head's tip is at ``(x, y)`` (``dot`` and ``bar`` are
+    centred on the tip and a half-length behind it respectively). Strokes are
+    drawn solid with the line's colour; ``filled`` and ``circle`` are filled.
+    """
+    norm = math.hypot(dx, dy)
+    if head == "none" or norm < 1e-9:
+        return []
+    ux, uy = dx / norm, dy / norm
+    nx, ny = -uy, ux
+    size = head_size(width)
+    half = size / 2.0
+    bx, by = x - ux * size, y - uy * size
+    wing_a = (bx + nx * half, by + ny * half)
+    wing_b = (bx - nx * half, by - ny * half)
+    if head == "arrow":
+        return [HeadPart("open", (wing_a, (x, y), wing_b))]
+    if head == "triangle":
+        return [HeadPart("filled", (wing_a, (x, y), wing_b))]
+    if head == "dot":
+        return [HeadPart("circle", ((x - ux * half, y - uy * half),), r=half * 0.8)]
+    if head == "bar":
+        return [HeadPart("open", ((x + nx * half, y + ny * half), (x - nx * half, y - ny * half)))]
+    return []
+
+
+def end_direction(
+    points: list[tuple[float, float]], at_start: bool
+) -> tuple[float, float, float, float] | None:
+    """``(x, y, dx, dy)`` at the first (or last) point, pointing out of the line.
+
+    The direction comes from the nearest point at least 1 unit away, else the
+    farthest one; ``None`` when every point coincides.
+    """
+    if len(points) < 2:
+        return None
+    seq = points if at_start else points[::-1]
+    x, y = seq[0]
+    best: tuple[float, float] | None = None
+    best_d = 0.0
+    for px, py in seq[1:]:
+        d = math.hypot(px - x, py - y)
+        if d >= 1.0:
+            best, best_d = (px, py), d
+            break
+        if d > best_d:
+            best, best_d = (px, py), d
+    if best is None or best_d < 1e-9:
+        return None
+    return (x, y, x - best[0], y - best[1])

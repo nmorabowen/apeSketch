@@ -13,8 +13,15 @@ from typing import Any
 from apeSketch.errors import DocumentError
 from apeSketch.ops._base import REGISTRY
 from apeSketch.ops.frame import AddFrame, EraseFrame, SetFrame
-from apeSketch.ops.image import AddImage, EraseImage, SetImageLock, TransformImage
+from apeSketch.ops.image import (
+    AddImage,
+    EraseImage,
+    ReplaceImageSource,
+    SetImageLock,
+    TransformImage,
+)
 from apeSketch.ops.page import ClearPage, SetBackground
+from apeSketch.ops.shape import AddShape, EraseShape, SetShapeStyle, SetShapeText, TransformShape
 from apeSketch.ops.stroke import (
     AddStroke,
     AppendPoints,
@@ -74,6 +81,12 @@ Op = (
     | SetLock
     | Group
     | Ungroup
+    | ReplaceImageSource
+    | AddShape
+    | SetShapeStyle
+    | SetShapeText
+    | TransformShape
+    | EraseShape
 )
 
 __all__ = [
@@ -83,6 +96,7 @@ __all__ = [
     "UNITS",
     "AddFrame",
     "AddImage",
+    "AddShape",
     "AddStroke",
     "AddText",
     "AppendPoints",
@@ -92,6 +106,7 @@ __all__ = [
     "Erase",
     "EraseFrame",
     "EraseImage",
+    "EraseShape",
     "EraseStroke",
     "EraseText",
     "Group",
@@ -99,16 +114,20 @@ __all__ = [
     "MoveStrokes",
     "Op",
     "Reorder",
+    "ReplaceImageSource",
     "ReplaceStrokePoints",
     "SetBackground",
     "SetFrame",
     "SetImageLock",
     "SetLock",
+    "SetShapeStyle",
+    "SetShapeText",
     "SetStrokeStyle",
     "SetTextContent",
     "SetTextLock",
     "SetTextStyle",
     "TransformImage",
+    "TransformShape",
     "TransformText",
     "Ungroup",
     "op_from_dict",

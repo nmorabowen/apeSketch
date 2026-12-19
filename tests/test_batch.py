@@ -30,7 +30,7 @@ from apeSketch.ops import (
 from apeSketch.ops._base import REGISTRY, Footprint, OpIds, actor_tag, is_agent, op_ids, register
 from apeSketch.schema import BATCH_SCHEMA, DOCUMENT_SCHEMA, all_schemas, load_schema
 from apeSketch.session import SketchSession, error_response
-from apeSketch.types import InkPoint
+from apeSketch.types import InkPoint, ShapeObject
 from livehost import LiveHost
 
 PTS = (InkPoint(1.0, 2.0, 0.0, 0.5), InkPoint(30.0, 40.0, 16.0, 0.5))
@@ -59,6 +59,11 @@ def _board() -> Document:
     doc.apply(BeginStroke(stroke_id="s-open", author="human"))
     doc.page().add(FrameObject(frame_id="f-a", x=300, y=0, width=200, height=150, author=A))
     assert doc.revision == 6
+    # A shape too, put on the page directly so the revision stays 6 (the tests count on it).
+    doc.page().add(
+        ShapeObject(shape_id="sh-a", x=10, y=120, width=120, height=50, content="gamma",
+                    author="human")
+    )
     return doc
 
 
@@ -76,6 +81,7 @@ EVERY_OP: list[dict[str, Any]] = [
     {"op": "erase_image", "image_id": "i-a"},
     {"op": "transform_image", "image_id": "i-a", "x": 9, "y": 9, "width": 8, "height": 7},
     {"op": "set_image_lock", "image_id": "i-a", "locked": True},
+    {"op": "replace_image_source", "image_id": "i-a", "asset_id": "a2"},
     {"op": "add_text", "text_id": "n-t", "content": "new", "width": 100, "height": 30},
     {"op": "set_text_content", "text_id": "t-a", "content": "changed"},
     {"op": "set_text_style", "text_id": "t-a", "bold": True},
@@ -83,7 +89,15 @@ EVERY_OP: list[dict[str, Any]] = [
     {"op": "erase_text", "text_id": "t-a"},
     {"op": "set_text_lock", "text_id": "t-a", "locked": True},
     {"op": "move_strokes", "stroke_ids": ["s-a", "s-b"], "dx": 4, "dy": -2},
-    {"op": "set_stroke_style", "stroke_ids": ["s-a"], "color": "#ff0000"},
+    {
+        "op": "set_stroke_style",
+        "stroke_ids": ["s-a"],
+        "color": "#ff0000",
+        "dash": "dashed",
+        "head_end": "arrow",
+        "closed": True,
+        "fill": "#cfe8ff",
+    },
     {"op": "add_frame", "frame_id": "n-f", "width": 300, "height": 200, "children": ["t-a"]},
     {"op": "set_frame", "frame_id": "f-a", "title": "Loads", "add": ["s-a"]},
     {"op": "erase_frame", "frame_id": "f-a"},
@@ -93,6 +107,12 @@ EVERY_OP: list[dict[str, Any]] = [
     {"op": "set_lock", "ids": ["s-a", "i-a"], "locked": True},
     {"op": "group", "group_id": "n-g", "ids": ["t-a", "s-a"]},
     {"op": "ungroup", "ids": ["t-a"]},
+    {"op": "add_shape", "shape_id": "n-sh", "shape": "pill", "width": 100, "height": 30,
+     "content": "box"},
+    {"op": "set_shape_style", "shape_id": "sh-a", "fill": "#ffeecc", "dash": "dotted"},
+    {"op": "set_shape_text", "shape_id": "sh-a", "content": "changed"},
+    {"op": "transform_shape", "shape_id": "sh-a", "x": 3, "y": 4, "width": 90, "height": 40},
+    {"op": "erase_shape", "shape_id": "sh-a"},
 ]
 
 
@@ -132,6 +152,7 @@ def test_every_op_declares_what_it_touches() -> None:
         "add_text": "text_id",
         "add_frame": "frame_id",
         "group": "group_id",
+        "add_shape": "shape_id",
     }
     assert {kind for kind, fp in by_kind.items() if fp.pen} == {
         "begin_stroke",
@@ -360,7 +381,7 @@ def test_page_copy_is_independent_for_every_kind() -> None:
     twin.restack(list(reversed(twin.z_order)))
     twin.background = "#000000"
     assert json.dumps(page.to_dict()) == before
-    assert {obj.kind for obj in page.objects()} == {"stroke", "image", "text", "frame"}
+    assert {obj.kind for obj in page.objects()} == {"stroke", "image", "text", "shape", "frame"}
 
 
 # ---------------------------------------------------------------- stale and rebase
@@ -748,9 +769,10 @@ def test_an_agent_clearing_the_page_must_name_everything_it_did_not_make() -> No
     doc = _board()
     with pytest.raises(BatchError) as err:
         doc.apply_batch([{"op": "clear_page"}], author=A)
-    assert err.value.foreign == ("t-a", "i-a", "s-a", "s-open")
+    assert err.value.foreign == ("t-a", "i-a", "s-a", "s-open", "sh-a")
     doc.apply_batch(
-        [{"op": "clear_page"}], author=A, allow_foreign=["t-a", "i-a", "s-a", "s-open", "x"]
+        [{"op": "clear_page"}], author=A,
+        allow_foreign=["t-a", "i-a", "s-a", "s-open", "sh-a", "x"],
     )
     assert doc.page().z_order == []
 

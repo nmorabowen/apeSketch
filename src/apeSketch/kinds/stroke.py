@@ -22,10 +22,18 @@ from apeSketch.kinds._base import (
     register_kind,
 )
 from apeSketch.kinds._render import (
+    DASHES,
+    HEADS,
     PDF_CAP,
     PDF_JOIN,
+    HeadPart,
     PdfOut,
     SvgOut,
+    dash_array,
+    end_direction,
+    head_parts,
+    head_size,
+    num,
     rgb,
     svg_color,
     xml_escape,
@@ -54,18 +62,43 @@ class InkPoint:
 
 @dataclass(frozen=True, slots=True)
 class StrokeStyle:
+    """How a stroke looks.
+
+    ``dash`` is one of ``DASHES``; ``head_start`` / ``head_end`` one of
+    ``HEADS``; ``closed`` joins the last point back to the first; ``fill`` (a
+    colour, or ``None``) is drawn only when ``closed``. The dict form leaves
+    out each of these while it holds its default, so a stroke that never used
+    them saves exactly as before.
+    """
+
     color: str = "#111111"
     width: float = 2.0
     kind: str = "pen"  # pen | fountain | chalk
     tip: str = "round"  # round | square | chisel
+    dash: str = "solid"  # solid | dashed | dotted | dashdot
+    head_start: str = "none"  # none | arrow | triangle | dot | bar
+    head_end: str = "none"
+    closed: bool = False
+    fill: str | None = None
 
     def to_dict(self) -> dict[str, object]:
-        return {
+        out: dict[str, object] = {
             "color": self.color,
             "width": self.width,
             "kind": self.kind,
             "tip": self.tip,
         }
+        if self.dash != "solid":
+            out["dash"] = self.dash
+        if self.head_start != "none":
+            out["head_start"] = self.head_start
+        if self.head_end != "none":
+            out["head_end"] = self.head_end
+        if self.closed:
+            out["closed"] = True
+        if self.fill is not None:
+            out["fill"] = self.fill
+        return out
 
     @classmethod
     def from_dict(cls, data: dict[str, object]) -> StrokeStyle:
@@ -73,15 +106,50 @@ class StrokeStyle:
         width = data.get("width", 2.0)
         kind = data.get("kind", "pen")
         tip = data.get("tip", "round")
+        dash = data.get("dash", "solid")
+        head_start = data.get("head_start", "none")
+        head_end = data.get("head_end", "none")
+        closed = data.get("closed", False)
+        fill = data.get("fill")
         if not isinstance(color, str):
             raise ValueError("style.color must be a string")
-        if not isinstance(width, (int, float)):
+        if not isinstance(width, (int, float)) or isinstance(width, bool):
             raise ValueError("style.width must be a number")
         if not isinstance(kind, str) or kind not in {"pen", "fountain", "chalk"}:
             raise ValueError("style.kind must be pen, fountain, or chalk")
         if not isinstance(tip, str) or tip not in {"round", "square", "chisel"}:
             raise ValueError("style.tip must be round, square, or chisel")
-        return cls(color=color, width=float(width), kind=kind, tip=tip)
+        if not isinstance(dash, str) or dash not in DASHES:
+            raise ValueError(f"style.dash must be one of {', '.join(DASHES)}")
+        if not isinstance(head_start, str) or head_start not in HEADS:
+            raise ValueError(f"style.head_start must be one of {', '.join(HEADS)}")
+        if not isinstance(head_end, str) or head_end not in HEADS:
+            raise ValueError(f"style.head_end must be one of {', '.join(HEADS)}")
+        if not isinstance(closed, bool):
+            raise ValueError("style.closed must be a bool")
+        if fill is not None and (not isinstance(fill, str) or fill.strip() == ""):
+            raise ValueError("style.fill must be a colour string or null")
+        return cls(
+            color=color,
+            width=float(width),
+            kind=kind,
+            tip=tip,
+            dash=dash,
+            head_start=head_start,
+            head_end=head_end,
+            closed=closed,
+            fill=fill.strip() if isinstance(fill, str) else None,
+        )
+
+    @property
+    def decorated(self) -> bool:
+        """True when the style needs the stroke drawn as one styled path (dash, heads, closed)."""
+        return (
+            self.dash != "solid"
+            or self.head_start != "none"
+            or self.head_end != "none"
+            or self.closed
+        )
 
 
 @dataclass(slots=True)
@@ -194,7 +262,13 @@ def stroke_tip(stroke: Stroke) -> str:
 
 
 def pressure_varies(stroke: Stroke) -> bool:
-    """True when the export draws the stroke segment by segment (pressure changes)."""
+    """True when the export draws the stroke segment by segment (pressure changes).
+
+    A decorated stroke (dash, heads, closed) is one path so its pattern runs on;
+    it is drawn at its mean pressure instead.
+    """
+    if stroke.style.decorated:
+        return False
     pressures = [pt.pressure for pt in stroke.points]
     if not pressures:
         return False
@@ -206,7 +280,10 @@ def uniform_stroke_width(stroke: Stroke) -> float:
     kind = stroke.style.kind or "pen"
     if kind == "chalk":
         return stroke.style.width * CHALK_WIDTH_FACTOR
-    pressure = stroke.points[0].pressure if stroke.points else 0.5
+    if stroke.style.decorated and stroke.points:
+        pressure = sum(p.pressure for p in stroke.points) / len(stroke.points)
+    else:
+        pressure = stroke.points[0].pressure if stroke.points else 0.5
     return width_at_pressure(stroke.style.width, pressure, kind, stroke_tip(stroke))
 
 
@@ -226,10 +303,15 @@ def _stroke_pad(stroke: Stroke) -> float:
     width = stroke_draw_width(stroke)
     tip = stroke_tip(stroke)
     if tip == "square":
-        return width * math.sqrt(2.0) / 2.0
-    if tip == "chisel" and pressure_varies(stroke) and len(stroke.points) >= 2:
-        return width * 0.55
-    return width / 2.0
+        pad = width * math.sqrt(2.0) / 2.0
+    elif tip == "chisel" and pressure_varies(stroke) and len(stroke.points) >= 2:
+        pad = width * 0.55
+    else:
+        pad = width / 2.0
+    style = stroke.style
+    if not style.closed and (style.head_start != "none" or style.head_end != "none"):
+        pad = max(pad, head_size(width) + width / 2.0)
+    return pad
 
 
 def stroke_bbox(stroke: Stroke) -> BBox | None:
@@ -259,6 +341,10 @@ class StrokeShape:
     width: float = 0.0
     cap: str = "round"
     join: str = "round"
+    dash: tuple[float, ...] = ()
+    closed: bool = False
+    fill: str | None = None
+    heads: tuple[HeadPart, ...] = ()
 
 
 def stroke_shapes(stroke: Stroke) -> list[StrokeShape]:
@@ -272,17 +358,33 @@ def stroke_shapes(stroke: Stroke) -> list[StrokeShape]:
     sid = stroke.stroke_id
     pts = stroke.points
     if not pressure_varies(stroke) or len(pts) < 2:
+        style = stroke.style
+        width = uniform_stroke_width(stroke)
+        xy = [(p.x, p.y) for p in pts]
+        dash = dash_array(style.dash, width)
+        if style.dash in ("dotted", "dashdot"):
+            cap = "round"  # a butt cap would erase the dots
+        heads: list[HeadPart] = []
+        if not style.closed:
+            for name, at_start in ((style.head_start, True), (style.head_end, False)):
+                end = end_direction(xy, at_start)
+                if name != "none" and end is not None:
+                    heads.extend(head_parts(name, *end, width))
         return [
             StrokeShape(
                 sid,
                 kind,
                 tip,
-                tuple((p.x, p.y) for p in pts),
+                tuple(xy),
                 color,
                 opacity,
-                width=uniform_stroke_width(stroke),
+                width=width,
                 cap=cap,
                 join=join,
+                dash=dash,
+                closed=style.closed and len(xy) >= 3,
+                fill=style.fill if style.closed and len(xy) >= 3 else None,
+                heads=tuple(heads),
             )
         ]
     out: list[StrokeShape] = []
@@ -328,11 +430,52 @@ def stroke_svg(stroke: Stroke, out: SvgOut) -> None:
         d = " ".join(
             f"{'M' if i == 0 else 'L'}{x:.2f},{y:.2f}" for i, (x, y) in enumerate(shape.points)
         )
+        fill = "none"
+        extra = ""
+        if shape.closed:
+            d += " Z"
+            if shape.fill is not None:
+                fill = svg_color(shape.fill)
+                extra = f' fill-opacity="{shape.opacity}"'
+        if shape.dash:
+            extra += f' stroke-dasharray="{" ".join(num(v) for v in shape.dash)}"'
         out.parts.append(
-            f'{head} d="{d}" fill="none" stroke="{svg_color(shape.color)}" '
+            f'{head} d="{d}" fill="{fill}"{extra} stroke="{svg_color(shape.color)}" '
             f'stroke-width="{shape.width:.3f}" stroke-opacity="{shape.opacity}" '
             f'stroke-linecap="{xml_escape(shape.cap)}" '
             f'stroke-linejoin="{xml_escape(shape.join)}"/>'
+        )
+        for part in shape.heads:
+            _head_svg(shape, part, out)
+
+
+def _head_svg(shape: StrokeShape, part: HeadPart, out: SvgOut) -> None:
+    color = svg_color(shape.color)
+    def base(tag: str) -> str:
+        return (
+            f'<{tag} data-stroke-id="{xml_escape(shape.stroke_id)}" data-part="head" '
+            f'stroke-opacity="{shape.opacity}" fill-opacity="{shape.opacity}"'
+        )
+
+    if part.shape == "circle":
+        cx, cy = part.points[0]
+        out.parts.append(
+            base("circle")
+            + f' cx="{cx:.2f}" cy="{cy:.2f}" r="{part.r:.2f}" fill="{color}" stroke="none"/>'
+        )
+        return
+    pts = " ".join(f"{x:.2f},{y:.2f}" for x, y in part.points)
+    if part.shape == "filled":
+        out.parts.append(
+            base("polygon")
+            + f' points="{pts}" fill="{color}" stroke="{color}" '
+            f'stroke-width="{shape.width * 0.5:.3f}" stroke-linejoin="round"/>'
+        )
+    else:
+        out.parts.append(
+            base("polyline")
+            + f' points="{pts}" fill="none" stroke="{color}" stroke-width="{shape.width:.3f}" '
+            f'stroke-linecap="round" stroke-linejoin="round"/>'
         )
 
 
@@ -358,12 +501,47 @@ def stroke_pdf(stroke: Stroke, out: PdfOut) -> None:
             pdf.setLineWidth(shape.width)
             pdf.setLineCap(PDF_CAP[shape.cap])
             pdf.setLineJoin(PDF_JOIN[shape.join])
+            if shape.dash:
+                pdf.setDash(list(shape.dash))
             path = pdf.beginPath()
             path.moveTo(*shape.points[0])
             for point in shape.points[1:]:
                 path.lineTo(*point)
-            pdf.drawPath(path, stroke=1, fill=0)
+            fill = shape.closed and shape.fill is not None
+            if shape.closed:
+                path.close()
+            if fill and shape.fill is not None:
+                pdf.setFillColorRGB(*rgb(shape.fill))
+                pdf.setFillAlpha(alpha)
+            pdf.drawPath(path, stroke=1, fill=1 if fill else 0)
         pdf.restoreState()
+        for part in shape.heads:
+            _head_pdf(shape, part, pdf)
+
+
+def _head_pdf(shape: StrokeShape, part: HeadPart, pdf: Any) -> None:
+    alpha = float(shape.opacity)
+    pdf.saveState()
+    pdf.setStrokeColorRGB(*rgb(shape.color))
+    pdf.setFillColorRGB(*rgb(shape.color))
+    pdf.setStrokeAlpha(alpha)
+    pdf.setFillAlpha(alpha)
+    if part.shape == "circle":
+        cx, cy = part.points[0]
+        pdf.circle(cx, cy, part.r, stroke=0, fill=1)
+    else:
+        filled = part.shape == "filled"
+        pdf.setLineWidth(shape.width * 0.5 if filled else shape.width)
+        pdf.setLineCap(1)
+        pdf.setLineJoin(1)
+        path = pdf.beginPath()
+        path.moveTo(*part.points[0])
+        for point in part.points[1:]:
+            path.lineTo(*point)
+        if filled:
+            path.close()
+        pdf.drawPath(path, stroke=1, fill=1 if filled else 0)
+    pdf.restoreState()
 
 
 def stroke_summary(stroke: Stroke, layout: Mapping[str, Any]) -> dict[str, Any]:

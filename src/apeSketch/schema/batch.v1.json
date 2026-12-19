@@ -127,6 +127,13 @@
         },
         {
           "properties": {
+            "op": { "const": "add_shape" },
+            "shape_id": { "const": "" }
+          },
+          "required": ["shape_id"]
+        },
+        {
+          "properties": {
             "op": { "const": "add_frame" },
             "frame_id": { "const": "" }
           },
