@@ -13,8 +13,22 @@ Refused outright:
   entity, markup that is not well-formed XML, a compressed ``.svgz``;
 - a root element that is not ``<svg>``;
 - more than ``MAX_SVG_BYTES`` bytes or ``MAX_SVG_ELEMENTS`` elements, nesting deeper than
-  ``MAX_SVG_DEPTH``, ``<use>`` references that loop, or that expand to more
-  than ``MAX_USE_EXPANSION`` drawn elements.
+  ``MAX_SVG_DEPTH``;
+- references that loop, or that expand to more than ``MAX_USE_EXPANSION`` drawn
+  elements: every ``<use>``, every ``url(#id)`` to a pattern, marker, mask,
+  clip path or filter (``fill``, ``stroke``, ``marker-*``, ``clip-path``,
+  ``mask``, ``filter``, from an attribute, a ``style`` or a ``<style>`` sheet)
+  and every pattern or gradient ``href`` counts. A ``fill`` / ``stroke`` /
+  marker reference costs the target once per element under it (they are
+  inherited), ``marker-mid`` once per vertex. Patterns and markers drawn
+  inside one another more than ``MAX_PAINT_NESTING`` deep are refused too;
+- more than ``MAX_FILTER_PRIMITIVES`` filter primitives, or more than
+  ``MAX_FILTER_WORK`` once every reference is expanded.
+
+Expensive numbers are capped, not refused: ``feTurbulence numOctaves`` at
+``MAX_TURBULENCE_OCTAVES``, ``feMorphology radius`` at ``MAX_MORPHOLOGY_RADIUS``,
+``stdDeviation`` at ``MAX_BLUR_DEVIATION``; an ``feConvolveMatrix`` of an
+``order`` above ``MAX_CONVOLVE_ORDER`` is removed.
 
 Removed (the element and everything inside it): every element not on
 ``ELEMENTS``, so ``<script>``, ``<foreignObject>``, ``<iframe>``, ``<embed>``,
@@ -26,7 +40,10 @@ keeping their children. Comments and processing instructions go too.
 Removed (the attribute): every attribute not on ``ATTRIBUTES``, so every
 ``on*`` handler; any value with a backslash (a CSS escape can spell ``url``),
 a function other than those on ``FUNCTIONS``, or a ``url(...)`` that is not
-``url(#id)``. ``style`` keeps only the declarations whose property is on
+``url(#id)``; a geometry, transform, stroke, filter or path-data value
+holding a number that is not finite or is larger than ``MAX_SVG_NUMBER``
+(``NUMERIC``), and a ``viewBox`` narrower or lower than ``MIN_SVG_VIEWBOX``.
+``style`` keeps only the declarations whose property is on
 ``ATTRIBUTES`` and whose value passes the same test. ``href`` / ``xlink:href``
 is kept only as a same-document ``#fragment`` on ``<use>``, ``<textPath>``,
 gradients and patterns (a ``<use>`` or ``<textPath>`` pointing anywhere else
@@ -65,7 +82,28 @@ MAX_SVG_ELEMENTS = 100_000
 MAX_SVG_DEPTH = 64
 """Elements nested inside one another."""
 MAX_USE_EXPANSION = 250_000
-"""Elements drawn once every ``<use>`` is expanded (a "use bomb" multiplies)."""
+"""Elements drawn once every ``<use>`` and every pattern, marker, mask, clip path
+and filter reference is expanded (a "use bomb" or nested patterns multiply)."""
+MAX_PAINT_NESTING = 2
+"""Patterns or markers drawn inside one another (a pattern in a pattern is 2)."""
+MAX_FILTER_PRIMITIVES = 200
+"""Filter primitives (``feBlend``, ``feGaussianBlur``...) in the document."""
+MAX_FILTER_WORK = 1_000
+"""Filter primitives run once every reference is expanded."""
+MAX_TURBULENCE_OCTAVES = 4
+"""``feTurbulence numOctaves`` above this is lowered to it (cost grows with each)."""
+MAX_MORPHOLOGY_RADIUS = 10.0
+"""``feMorphology radius`` above this is lowered to it (cost grows with its square)."""
+MAX_BLUR_DEVIATION = 100.0
+"""``stdDeviation`` above this is lowered to it."""
+MAX_CONVOLVE_ORDER = 5
+"""An ``feConvolveMatrix`` with a larger ``order`` is removed."""
+MAX_SVG_NUMBER = 1e9
+"""Largest magnitude a number in a ``NUMERIC`` value may have (no renderer
+overflows on it); a value with a bigger or non-finite one is dropped."""
+MIN_SVG_VIEWBOX = 1e-4
+"""Smallest positive ``viewBox`` width or height (a smaller one is dropped: its
+scale would overflow)."""
 
 
 class SvgRefused(DocumentError):
@@ -157,6 +195,44 @@ ATTRIBUTES: frozenset[str] = _PRESENTATION | frozenset(
 )  # fmt: skip
 """Attributes kept (no namespace). ``href`` and ``xml:space`` are handled apart."""
 
+NUMERIC: frozenset[str] = frozenset(
+    {
+        "x", "y", "x1", "y1", "x2", "y2", "cx", "cy", "r", "rx", "ry", "fx", "fy", "fr",
+        "d", "points", "width", "height", "viewBox", "pathLength", "dx", "dy", "rotate",
+        "textLength", "startOffset", "markerWidth", "markerHeight", "refX", "refY",
+        "offset", "opacity", "fill-opacity", "stroke-opacity", "stop-opacity",
+        "flood-opacity", "stroke-width", "stroke-miterlimit", "stroke-dasharray",
+        "stroke-dashoffset", "transform", "transform-origin", "gradientTransform",
+        "patternTransform", "font-size", "letter-spacing", "word-spacing", "baseline-shift",
+        "stdDeviation", "radius", "k1", "k2", "k3", "k4", "baseFrequency", "numOctaves",
+        "seed", "order", "kernelMatrix", "divisor", "bias", "targetX", "targetY",
+        "kernelUnitLength", "surfaceScale", "diffuseConstant", "specularConstant",
+        "specularExponent", "azimuth", "elevation", "z", "pointsAtX", "pointsAtY",
+        "pointsAtZ", "limitingConeAngle", "scale", "amplitude", "exponent", "slope",
+        "intercept", "tableValues", "values",
+    }
+)  # fmt: skip
+"""Attributes and properties whose numbers must be finite and at most
+``MAX_SVG_NUMBER`` (none of them holds a colour, so ``#1e999`` is never read)."""
+
+_FILTER_CAPS: dict[str, tuple[str, float]] = {
+    "feTurbulence": ("numOctaves", MAX_TURBULENCE_OCTAVES),
+    "feMorphology": ("radius", MAX_MORPHOLOGY_RADIUS),
+    "feGaussianBlur": ("stdDeviation", MAX_BLUR_DEVIATION),
+    "feDropShadow": ("stdDeviation", MAX_BLUR_DEVIATION),
+}
+_FILTER_PRIMITIVES: frozenset[str] = frozenset(
+    tag for tag in ELEMENTS if tag.startswith("fe")
+) - {"feFuncA", "feFuncB", "feFuncG", "feFuncR", "feMergeNode", "feDistantLight",
+     "fePointLight", "feSpotLight"}  # fmt: skip
+_REF_PROPS: frozenset[str] = frozenset(
+    {"fill", "stroke", "marker-start", "marker-mid", "marker-end", "clip-path", "mask", "filter"}
+)
+_INHERITED_REFS: frozenset[str] = frozenset({"fill", "stroke", "marker-start", "marker-end"})
+_CONTENT_SERVERS: frozenset[str] = frozenset({"pattern", "marker", "mask", "clipPath", "filter"})
+"""Elements whose content is drawn again for every element that references them."""
+_NESTING_SERVERS: frozenset[str] = frozenset({"pattern", "marker"})
+
 FUNCTIONS: frozenset[str] = frozenset(
     {
         "url", "rgb", "rgba", "hsl", "hsla", "hwb", "lab", "lch", "oklab", "oklch",
@@ -177,6 +253,10 @@ _DATA_RASTER_RE = re.compile(
 _DECL_RE = re.compile(rb"<!\s*(DOCTYPE|ENTITY|ATTLIST|ELEMENT|NOTATION)", re.IGNORECASE)
 _SELECTOR_RE = re.compile(r"""[\w\s.#,>+~:*\[\]="'()|^$-]+""")
 _NUMBER_RE = re.compile(r"[-+]?(?:\d+\.?\d*|\.\d+)(?:[eE][-+]?\d+)?")
+_URL_ID_RE = re.compile(r"""url\(\s*['"]?#([A-Za-z_][\w.:-]*)""")
+_SUBJECT_SPLIT_RE = re.compile(r"[\s>+~]+")
+_PSEUDO_RE = re.compile(r"::?[\w-]+(?:\([^)]*\))?")
+_COMPOUND_RE = re.compile(r"(\*|[A-Za-z][\w-]*)?((?:[.#][\w-]+)*)")
 _RASTER_MAGIC: dict[str, tuple[bytes, ...]] = {
     "png": (b"\x89PNG\r\n\x1a\n",),
     "jpeg": (b"\xff\xd8\xff",),
@@ -219,13 +299,17 @@ def sanitize_svg(data: bytes) -> bytes:
     _fix_root_size(root)
     by_id: dict[str, _Node] = {}
     xlink = False
-    for node in _walk(root):
+    nodes = _walk(root)
+    for node in nodes:
         for name, value in node.attrs:
             if name == "id" and value not in by_id:
                 by_id[value] = node
             elif name == "xlink:href":
                 xlink = True
-    _check_expansion(root, by_id)
+    primitives = sum(1 for node in nodes if node.tag in _FILTER_PRIMITIVES)
+    if primitives > MAX_FILTER_PRIMITIVES:
+        raise SvgRefused(f"SVG has more than {MAX_FILTER_PRIMITIVES} filter primitives")
+    _check_expansion(root, by_id, _SheetRefs(nodes, by_id))
     out: list[str] = []
     _write(root, out, xlink=xlink)
     return "".join(out).encode("utf-8")
@@ -367,8 +451,19 @@ def _element(tag: str, pairs: list[tuple[str, str]]) -> _Node | None:
             if style:
                 kept.append(("style", style))
             continue
+        if local in NUMERIC and not numbers_ok(value):
+            continue
+        if local == "viewBox" and not _viewbox_ok(value):
+            continue
         if safe_value(value):
             kept.append((local, value))
+    if tag in _FILTER_CAPS:
+        capped, limit = _FILTER_CAPS[tag]
+        kept = [(k, _cap(v, limit) if k == capped else v) for k, v in kept]
+    if tag == "feConvolveMatrix":
+        orders = [float(n) for k, v in kept if k == "order" for n in _NUMBER_RE.findall(v)]
+        if any(n > MAX_CONVOLVE_ORDER for n in orders):
+            return None
     target = href if href is not None else xlink_href
     if target is not None:
         target = target.strip()
@@ -396,6 +491,25 @@ def safe_value(value: str) -> bool:
     return True
 
 
+def numbers_ok(value: str) -> bool:
+    """Whether every number in ``value`` is finite and at most ``MAX_SVG_NUMBER``."""
+    # "not <=" so NaN fails too; float() of a too-long exponent is inf, never an error.
+    return all(abs(float(n)) <= MAX_SVG_NUMBER for n in _NUMBER_RE.findall(value))
+
+
+def _viewbox_ok(value: str) -> bool:
+    numbers = [float(n) for n in _NUMBER_RE.findall(value)]
+    return len(numbers) != 4 or not any(0 < v < MIN_SVG_VIEWBOX for v in numbers[2:])
+
+
+def _cap(value: str, limit: float) -> str:
+    """``value``'s numbers, each lowered to ``limit`` (``value`` itself when none is above)."""
+    numbers = [float(n) for n in _NUMBER_RE.findall(value)]
+    if all(n <= limit for n in numbers):
+        return value
+    return " ".join(_num(min(n, limit)) for n in numbers)
+
+
 def clean_style(value: str) -> str:
     """A ``style`` attribute with only allowed, safe declarations (maybe empty)."""
     decls: list[str] = []
@@ -403,7 +517,13 @@ def clean_style(value: str) -> str:
         name, sep, val = chunk.partition(":")
         name = name.strip().lower()
         val = val.strip()
-        if sep and val and name in CSS_PROPERTIES and safe_value(val):
+        if (
+            sep
+            and val
+            and name in CSS_PROPERTIES
+            and safe_value(val)
+            and (name not in NUMERIC or numbers_ok(val))
+        ):
             decls.append(f"{name}:{val}")
     return ";".join(decls)
 
@@ -502,9 +622,10 @@ def _px(value: str) -> str | None:
         return None
     factor = _PX_PER_UNIT.get(match.group(2).lower())
     number = float(match.group(1))
-    if factor is None or number <= 0:
+    if factor is None or not 0 < number <= MAX_SVG_NUMBER:
         return None
-    return _num(number * factor)
+    size = _num(number * factor)
+    return None if size == "0" else size  # too small to show as a 4-decimal px size
 
 
 def _num(value: float) -> str:
@@ -512,38 +633,198 @@ def _num(value: float) -> str:
     return text or "0"
 
 
-def _check_expansion(root: _Node, by_id: dict[str, _Node]) -> None:
-    """Refuse ``<use>`` loops and pictures that expand past ``MAX_USE_EXPANSION``."""
-    cost: dict[int, int] = {}
-    entered: set[int] = set()
+class _SheetRefs:
+    """The ``url(#id)`` references of the document's ``<style>`` sheets, by what
+    they select.
+
+    A selector is read by its subject's id, else its first class, else its tag;
+    the rest of it is ignored, so a rule may be taken to reach more elements
+    than it does, never fewer. Only references to an element of
+    ``_CONTENT_SERVERS`` are kept (the others cost nothing to expand).
+    """
+
+    def __init__(self, nodes: list[_Node], by_id: dict[str, _Node]) -> None:
+        self.by_key: dict[tuple[str, str], set[tuple[str, int]]] = {}
+        self.nodes: dict[int, _Node] = {}
+        for node in nodes:
+            if node.tag != "style":
+                continue
+            sheet = "".join(c for c in node.children if isinstance(c, str))
+            for rule in sheet.split("}")[:-1]:
+                selectors, _, body = rule.partition("{")
+                refs = [
+                    (prop, target)
+                    for prop, ref in _decl_refs(body)
+                    if (target := by_id.get(ref)) is not None and target.tag in _CONTENT_SERVERS
+                ]
+                if not refs:
+                    continue
+                for selector in selectors.split(","):
+                    slot = self.by_key.setdefault(_selector_key(selector), set())
+                    for prop, target in refs:
+                        self.nodes[id(target)] = target
+                        slot.add((prop, id(target)))
+
+    def refs(self, node: _Node) -> list[tuple[str, _Node]]:
+        """``(property, target)`` for every sheet reference that may reach ``node``."""
+        if not self.by_key:
+            return []
+        keys = [("*", ""), ("tag", node.tag)]
+        for name, value in node.attrs:
+            if name == "id":
+                keys.append(("id", value))
+            elif name == "class":
+                keys.extend(("class", c) for c in value.split())
+        found: set[tuple[str, int]] = set()
+        for key in keys:
+            found |= self.by_key.get(key, set())
+        return [(prop, self.nodes[target]) for prop, target in sorted(found)]
+
+
+def _selector_key(selector: str) -> tuple[str, str]:
+    parts = _SUBJECT_SPLIT_RE.split(selector.strip())
+    subject = _PSEUDO_RE.sub("", parts[-1] if parts else "")
+    match = _COMPOUND_RE.fullmatch(subject)
+    if match is None:
+        return ("*", "")  # an attribute selector or anything else: every element
+    tag, rest = match.group(1), match.group(2)
+    if ids := re.findall(r"#([\w-]+)", rest):
+        return ("id", ids[0])
+    if classes := re.findall(r"\.([\w-]+)", rest):
+        return ("class", classes[0])
+    if tag and tag != "*":
+        return ("tag", tag)
+    return ("*", "")
+
+
+def _decl_refs(body: str) -> list[tuple[str, str]]:
+    """``(property, id)`` for each ``url(#id)`` of a reference property in ``body``."""
+    refs: list[tuple[str, str]] = []
+    for decl in body.split(";"):
+        prop, _, value = decl.partition(":")
+        prop = prop.strip()
+        if prop in _REF_PROPS:
+            refs.extend((prop, ref) for ref in _URL_ID_RE.findall(value))
+    return refs
+
+
+@dataclass(slots=True)
+class _Edges:
+    content: list[_Node]  # children, the <use> target, the href'd pattern or gradient
+    each_element: list[_Node]  # fill, stroke, marker-start / -end: once per element
+    each_vertex: list[_Node]  # marker-mid: once per vertex
+    once: list[_Node]  # clip-path, mask, filter: once
+
+    def all(self) -> list[_Node]:
+        return [*self.content, *self.each_element, *self.each_vertex, *self.once]
+
+
+@dataclass(slots=True)
+class _Cost:
+    drawn: int  # elements drawn, every reference expanded
+    elements: int  # elements under it (itself included), <use> expanded
+    vertices: int  # path, line and polygon vertices under it, at most
+    filters: int  # filter primitives run
+    nesting: int  # patterns / markers drawn inside one another
+
+
+def _check_expansion(root: _Node, by_id: dict[str, _Node], sheet: _SheetRefs) -> None:
+    """Refuse reference loops and pictures that expand past the limits."""
+    costs: dict[int, _Cost] = {}
+    pending: dict[int, _Edges] = {}
+    edge_count = 0
     stack: list[tuple[_Node, bool]] = [(root, False)]
     while stack:
         node, done = stack.pop()
         key = id(node)
-        edges = _edges(node, by_id)
         if done:
-            total = 1 + sum(cost[id(e)] for e in edges)
-            if total > MAX_USE_EXPANSION:
+            cost = _cost(node, pending.pop(key), costs)
+            if cost.drawn > MAX_USE_EXPANSION:
                 raise SvgRefused(
-                    f"SVG expands to more than {MAX_USE_EXPANSION} elements through <use>"
+                    f"SVG expands to more than {MAX_USE_EXPANSION} elements through "
+                    "<use> and pattern, marker, mask, clip or filter references"
                 )
-            cost[key] = total
+            if cost.filters > MAX_FILTER_WORK:
+                raise SvgRefused(
+                    f"SVG runs more than {MAX_FILTER_WORK} filter primitives once expanded"
+                )
+            if cost.nesting > MAX_PAINT_NESTING:
+                raise SvgRefused(
+                    f"SVG nests patterns or markers more than {MAX_PAINT_NESTING} deep"
+                )
+            costs[key] = cost
             continue
-        if key in cost:
+        if key in costs:
             continue
-        if key in entered:
-            raise SvgRefused("SVG <use> references form a loop")
-        entered.add(key)
+        if key in pending:
+            raise SvgRefused("SVG references form a loop")
+        edges = _edges(node, by_id, sheet)
+        pending[key] = edges
+        targets = edges.all()
+        # Each edge draws at least one element: their count is bounded by the same limit.
+        edge_count += len(targets)
+        if edge_count > MAX_USE_EXPANSION:
+            raise SvgRefused(
+                f"SVG expands to more than {MAX_USE_EXPANSION} elements through references"
+            )
         stack.append((node, True))
-        stack.extend((e, False) for e in edges if id(e) not in cost)
+        stack.extend((t, False) for t in targets if id(t) not in costs)
 
 
-def _edges(node: _Node, by_id: dict[str, _Node]) -> list[_Node]:
-    edges = [c for c in node.children if isinstance(c, _Node)]
-    if node.tag == "use":
-        for name, value in node.attrs:
-            if name == "xlink:href" and (target := by_id.get(value[1:])) is not None:
-                edges.append(target)
+def _cost(node: _Node, edges: _Edges, costs: dict[int, _Cost]) -> _Cost:
+    content = [costs[id(t)] for t in edges.content]
+    elements = 1 + sum(c.elements for c in content)
+    vertices = _vertices(node) + sum(c.vertices for c in content)
+    drawn = 1 + sum(c.drawn for c in content)
+    filters = sum(c.filters for c in content)
+    if node.tag == "filter":
+        filters += sum(1 for c in node.children if isinstance(c, _Node))
+    nesting = max((c.nesting for c in content), default=0)
+    for targets, times in (
+        (edges.each_element, elements),
+        (edges.each_vertex, max(1, vertices)),
+        (edges.once, 1),
+    ):
+        for target in targets:
+            ref = costs[id(target)]
+            drawn += times * ref.drawn
+            filters += times * ref.filters
+            nesting = max(nesting, ref.nesting + (target.tag in _NESTING_SERVERS))
+    return _Cost(drawn, elements, vertices, filters, nesting)
+
+
+def _vertices(node: _Node) -> int:
+    if node.tag == "line":
+        return 2
+    if node.tag not in ("path", "polyline", "polygon"):
+        return 0
+    data = next((v for k, v in node.attrs if k in ("d", "points")), "")
+    count = len(_NUMBER_RE.findall(data))  # a vertex has at least one number
+    return count if node.tag == "path" else count // 2
+
+
+def _edges(node: _Node, by_id: dict[str, _Node], sheet: _SheetRefs) -> _Edges:
+    edges = _Edges([c for c in node.children if isinstance(c, _Node)], [], [], [])
+    named: list[tuple[str, str]] = []
+    for name, value in node.attrs:
+        if name == "xlink:href" and node.tag in FRAGMENT_HREF and node.tag != "textPath":
+            if (target := by_id.get(value[1:])) is not None:
+                edges.content.append(target)
+        elif name == "style":
+            named.extend(_decl_refs(value))
+        elif name in _REF_PROPS:
+            named.extend((name, ref) for ref in _URL_ID_RE.findall(value))
+    refs = [(prop, t) for prop, ref in named if (t := by_id.get(ref)) is not None]
+    refs.extend(sheet.refs(node))
+    for prop, target in refs:
+        if target.tag not in _CONTENT_SERVERS:
+            continue  # a gradient, or nothing a renderer would draw
+        if prop == "marker-mid":
+            edges.each_vertex.append(target)
+        elif prop in _INHERITED_REFS:
+            edges.each_element.append(target)
+        else:
+            edges.once.append(target)
     return edges
 
 

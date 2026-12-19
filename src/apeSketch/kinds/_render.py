@@ -45,13 +45,16 @@ class PdfOut:
 
     ``utils`` is ``reportlab.lib.utils``; ``assets`` may provide ``get(asset_id)``.
     ``scale`` is the export's scale (output size per page px, 1 = 0.75 pt): a
-    picture drawn as pixels sizes them from it.
+    picture drawn as pixels sizes them from it. ``raster_deadline`` is the
+    ``time.monotonic()`` by which every picture drawn as pixels must be done
+    (``None``: no page budget); one that would end later is drawn as a box.
     """
 
     pdf: Any
     utils: Any
     assets: Any | None = None
     scale: float = 1.0
+    raster_deadline: float | None = None
 
 
 def num(value: float) -> str:

@@ -4,12 +4,14 @@ A raster or a sanitised SVG (``svgsafe``). SVG export embeds an SVG picture as
 a ``data:image/svg+xml`` ``<image>``: still vector, and its ids and any
 ``<style>`` stay inside it, so two pictures can never collide. PNG rasterises
 that. PDF draws it as vector paths (``svgpdf``) when it can, else as pixels at
-print density.
+print density, else (resvg failed or ran past ``svgpdf.RASTER_TIMEOUT``) as a
+placeholder box: one picture never fails the page.
 """
 
 from __future__ import annotations
 
 import io
+import time
 from collections.abc import Mapping
 from dataclasses import dataclass, replace
 from typing import Any, ClassVar
@@ -143,8 +145,12 @@ def image_pdf(image: ImageObject, out: PdfOut) -> None:
             return
         # Not drawable as paths here: pixels at print density for this export.
         px = 0.75 * out.scale * svgpdf.PDF_RASTER_PX_PER_PT
-        png = svgpdf.rasterise_svg(data, image.width * px, image.height * px)
-        if png is None:
+        timeout = svgpdf.RASTER_TIMEOUT
+        if out.raster_deadline is not None:
+            timeout = min(timeout, out.raster_deadline - time.monotonic())
+        png = svgpdf.rasterise_svg(data, image.width * px, image.height * px, timeout=timeout)
+        if png is None:  # resvg failed, ran out of time, or is missing: a placeholder box
+            svgpdf.draw_placeholder(out.pdf, image.x, image.y, image.width, image.height)
             return
         data = png
     try:

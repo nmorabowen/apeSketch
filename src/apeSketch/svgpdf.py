@@ -12,7 +12,13 @@ opacity, rule, width, caps, joins and dashes.
 It returns ``False``, having drawn nothing, when the picture uses anything else
 (text, gradients, patterns, clips, masks, filters, markers, embedded rasters, a
 ``<style>`` sheet, group opacity, a nested viewport, relative units, an unknown
-colour name). The caller then rasterises the picture instead.
+colour name), or a number it cannot draw: one that is not finite, a value above
+``MAX_VALUE``, a transform entry above ``MAX_MATRIX``, arithmetic that
+overflows. Every coordinate and matrix is checked while planning, before
+anything is drawn; drawing is guarded too and, should reportlab still fail, the
+canvas is put back as it was (state and content). The caller then rasterises
+the picture instead (``rasterise_svg``, in a child process stopped after
+``RASTER_TIMEOUT`` seconds), and draws ``draw_placeholder`` when that fails too.
 
 Nothing here imports reportlab: the canvas is handed in.
 """
@@ -21,10 +27,13 @@ from __future__ import annotations
 
 import base64
 import importlib
+import json
 import math
 import re
+import subprocess
+import sys
 from dataclasses import dataclass
-from typing import Any
+from typing import Any, cast
 from xml.etree import ElementTree as ET
 
 _SVG = "{http://www.w3.org/2000/svg}"
@@ -67,21 +76,97 @@ _TRANSFORM_RE = re.compile(
 )
 _LENGTH_RE = re.compile(rf"({_NUM})\s*(px)?")
 _MAX_ITEMS = 100_000
+MAX_VALUE = 1e9
+"""Largest magnitude of a number read from the picture (``svgsafe.MAX_SVG_NUMBER``)."""
+MAX_MATRIX = 1e12
+"""Largest magnitude of a composed transform entry, or of a planned coordinate."""
+MIN_VIEWBOX = 1e-4
+"""Smallest ``viewBox`` side drawn (``svgsafe.MIN_SVG_VIEWBOX``)."""
 
 
 PDF_RASTER_PX_PER_PT = 4.0
 """Pixels per PDF point when a picture is drawn as pixels (288 dpi)."""
 MAX_RASTER_SIDE = 4096
+RASTER_TIMEOUT = 20.0
+"""Seconds one export rasterisation may run before it is stopped (see also
+``RASTER_BUDGET``).
+
+resvg holds the GIL and cannot be interrupted, so a thread is no guard: the
+work runs in a child Python (``run_resvg``), about 60 ms to start, killed at
+the deadline."""
 
 
-def rasterise_svg(data: bytes, width: float, height: float) -> bytes | None:
+RASTER_BUDGET = 60.0
+"""Seconds all the pictures of one export may spend being rasterised; past it the
+rest are drawn as placeholder boxes."""
+
+
+class RasterTimeout(Exception):
+    """resvg did not finish within the deadline; the child was stopped."""
+
+
+class RasterFailed(Exception):
+    """resvg failed (or crashed) in the child process."""
+
+
+# The child imports nothing of apeSketch (``-I``: no cwd, no PYTHONPATH on its path).
+_WORKER = """\
+import json, sys
+try:
+    import resvg_py
+except ImportError:
+    sys.exit(3)
+args = json.loads(sys.stdin.buffer.read())
+sys.stdout.buffer.write(bytes(resvg_py.svg_to_bytes(**args)))
+"""
+_NO_RESVG_IN_CHILD = 3
+
+
+def run_resvg(resvg: Any, timeout: float | None = RASTER_TIMEOUT, **args: Any) -> bytes:
+    """``resvg.svg_to_bytes(**args)`` in a child Python stopped after ``timeout`` s.
+
+    ``RasterTimeout`` when it was stopped, ``RasterFailed`` when resvg failed.
+    Runs in this process (unguarded) when no child can be started or the child
+    cannot import resvg; ``timeout=None`` always does.
+    """
+    if timeout is None or not sys.executable:
+        return bytes(resvg.svg_to_bytes(**args))
+    try:
+        done = subprocess.run(
+            [sys.executable, "-I", "-c", _WORKER],
+            input=json.dumps(args).encode("utf-8"),
+            capture_output=True,
+            timeout=timeout,
+            check=False,
+            creationflags=getattr(subprocess, "CREATE_NO_WINDOW", 0),
+        )
+    except subprocess.TimeoutExpired:
+        raise RasterTimeout(f"resvg took longer than {timeout:g} s") from None
+    except OSError:
+        return bytes(resvg.svg_to_bytes(**args))
+    if done.returncode == _NO_RESVG_IN_CHILD:
+        return bytes(resvg.svg_to_bytes(**args))
+    if done.returncode != 0:
+        tail = done.stderr.decode("utf-8", errors="replace").strip().splitlines()[-1:]
+        raise RasterFailed(tail[0] if tail else f"resvg exited with {done.returncode}")
+    return done.stdout
+
+
+def rasterise_svg(
+    data: bytes, width: float, height: float, *, timeout: float | None = RASTER_TIMEOUT
+) -> bytes | None:
     """``data`` as a PNG ``width`` x ``height`` px (each side at most
     ``MAX_RASTER_SIDE``), stretched like the board draws it; ``None`` without
-    resvg (the ``[render]`` extra) or when resvg cannot draw it."""
+    resvg (the ``[render]`` extra), when resvg cannot draw it, or when it takes
+    longer than ``timeout`` seconds (see ``run_resvg``)."""
     try:
         resvg: Any = importlib.import_module("resvg_py")  # optional: the [render] extra
     except ImportError:
         return None
+    if not (math.isfinite(width) and math.isfinite(height)):
+        return None
+    if timeout is not None and timeout <= 0:
+        return None  # the export's time is spent
     shrink = min(1.0, MAX_RASTER_SIDE / max(width, height, 1.0))
     w = max(1, round(width * shrink))
     h = max(1, round(height * shrink))
@@ -92,9 +177,29 @@ def rasterise_svg(data: bytes, width: float, height: float) -> bytes | None:
         f'preserveAspectRatio="none"/></svg>'
     )
     try:
-        return bytes(resvg.svg_to_bytes(svg_string=page, skip_system_fonts=True))
+        return run_resvg(resvg, timeout, svg_string=page, skip_system_fonts=True)
     except Exception:  # noqa: BLE001 - a picture resvg refuses is left out, not fatal
         return None
+
+
+PLACEHOLDER_FILL = (0.93, 0.93, 0.93)
+PLACEHOLDER_INK = (0.6, 0.6, 0.6)
+
+
+def draw_placeholder(pdf: Any, x: float, y: float, width: float, height: float) -> None:
+    """A grey box with a cross where a picture that could not be drawn goes."""
+    if not all(math.isfinite(v) for v in (x, y, width, height)) or width <= 0 or height <= 0:
+        return
+    pdf.saveState()
+    try:
+        pdf.setFillColorRGB(*PLACEHOLDER_FILL)
+        pdf.setStrokeColorRGB(*PLACEHOLDER_INK)
+        pdf.setLineWidth(max(0.5, min(width, height) / 100))
+        pdf.rect(x, y, width, height, stroke=1, fill=1)
+        pdf.line(x, y, x + width, y + height)
+        pdf.line(x + width, y, x, y + height)
+    finally:
+        pdf.restoreState()
 
 
 class Unsupported(Exception):
@@ -116,32 +221,81 @@ class _Item:
     dash_offset: float
 
 
+_PLAN_ERRORS = (Unsupported, ET.ParseError, RecursionError, ValueError, ArithmeticError)
+_DRAW_ERRORS = (ArithmeticError, ValueError, TypeError)
+
+
 def draw_svg(pdf: Any, data: bytes, x: float, y: float, width: float, height: float) -> bool:
     """Draw ``data`` stretched into the box; ``False`` (nothing drawn) if unsupported."""
     try:
-        items = plan_svg(data)
-    except (Unsupported, ET.ParseError, RecursionError, ValueError, ZeroDivisionError):
+        items, (vx, vy, vw, vh) = _plan(data)
+        box = (_finite(x), _finite(y), _finite(width), _finite(height))
+        sx, sy = width / vw, height / vh
+        place = _matrix((sx, 0.0, 0.0, sy, x - vx * sx, y - vy * sy))
+    except _PLAN_ERRORS:
         return False
-    root_box = _root_box(ET.fromstring(data))
-    vx, vy, vw, vh = root_box
-    sx, sy = width / vw, height / vh
-    pdf.saveState()
-    clip = pdf.beginPath()
-    clip.rect(x, y, width, height)
-    pdf.clipPath(clip, stroke=0, fill=0)
-    pdf.transform(sx, 0, 0, sy, x - vx * sx, y - vy * sy)
-    for item in items:
-        _draw_item(pdf, item)
-    pdf.restoreState()
+    return _draw_items(pdf, items, box, place)
+
+
+def _draw_items(
+    pdf: Any, items: list[_Item], box: tuple[float, float, float, float], place: Matrix
+) -> bool:
+    """Draw the planned ``items``; on a failure undo everything and return ``False``.
+
+    Undoing restores every graphics state saved here and, on a reportlab canvas,
+    drops the content written since the start, so a fallback draws on a clean page.
+    """
+    code = _content(pdf)
+    mark = None if code is None else len(code)
+    saved = 0
+    try:
+        pdf.saveState()
+        saved += 1
+        clip = pdf.beginPath()
+        clip.rect(*box)
+        pdf.clipPath(clip, stroke=0, fill=0)
+        pdf.transform(*place)
+        for item in items:
+            pdf.saveState()
+            saved += 1
+            _draw_item(pdf, item)
+            pdf.restoreState()
+            saved -= 1
+        pdf.restoreState()
+        saved -= 1
+    except _DRAW_ERRORS:
+        for _ in range(saved):
+            pdf.restoreState()
+        code = _content(pdf)
+        if mark is not None and code is not None:
+            del code[mark:]
+        return False
     return True
+
+
+def _content(pdf: Any) -> list[str] | None:
+    """A reportlab canvas's page content so far (its ``_code``), else ``None``."""
+    code: object = getattr(pdf, "_code", None)
+    return cast("list[str]", code) if isinstance(code, list) else None
 
 
 def plan_svg(data: bytes) -> list[_Item]:
     """Every painted shape of ``data`` with its transform and paint, or ``Unsupported``."""
+    return _plan(data)[0]
+
+
+def _plan(data: bytes) -> tuple[list[_Item], tuple[float, float, float, float]]:
+    try:
+        return _plan_unguarded(data)
+    except ArithmeticError as exc:  # overflow, division by zero: not drawable as paths
+        raise Unsupported(f"arithmetic: {exc}") from None
+
+
+def _plan_unguarded(data: bytes) -> tuple[list[_Item], tuple[float, float, float, float]]:
     root = ET.fromstring(data)
     if root.tag != f"{_SVG}svg":
         raise Unsupported("root is not <svg>")
-    _root_box(root)
+    box = _root_box(root)
     by_id: dict[str, ET.Element] = {}
     for el in root.iter():
         el_id = el.get("id")
@@ -150,7 +304,7 @@ def plan_svg(data: bytes) -> list[_Item]:
     items: list[_Item] = []
     style = {"fill": "black", "stroke": "none"}
     _children(root, IDENTITY, style, by_id, items, depth=0)
-    return items
+    return items, box
 
 
 # ------------------------------------------------------------------ walking
@@ -159,10 +313,15 @@ def plan_svg(data: bytes) -> list[_Item]:
 def _root_box(root: ET.Element) -> tuple[float, float, float, float]:
     numbers = _NUM_RE.findall(root.get("viewBox", ""))
     if len(numbers) == 4:
-        box = tuple(float(n) for n in numbers)
-        if box[2] > 0 and box[3] > 0:
+        box = tuple(_finite(float(n)) for n in numbers)
+        if box[2] >= MIN_VIEWBOX and box[3] >= MIN_VIEWBOX:
             return (box[0], box[1], box[2], box[3])
-    return (0.0, 0.0, _length(root.get("width", "300")), _length(root.get("height", "150")))
+        if box[2] > 0 and box[3] > 0:
+            raise Unsupported("viewBox too small")
+    width, height = _length(root.get("width", "300")), _length(root.get("height", "150"))
+    if width < MIN_VIEWBOX or height < MIN_VIEWBOX:
+        raise Unsupported("picture too small")
+    return (0.0, 0.0, width, height)
 
 
 def _children(
@@ -199,7 +358,7 @@ def _element(
     style = {**parent_style, **{k: v for k, v in own.items() if k in _INHERITED}}
     opacity = _number(own.get("opacity", "1"))
     if "transform" in own:
-        ctm = _mul(ctm, _transform(own["transform"]))
+        ctm = _matrix(_mul(ctm, _transform(own["transform"])))
     if tag == "g":
         if opacity < 1:
             raise Unsupported("group opacity")
@@ -210,7 +369,9 @@ def _element(
             return
         if opacity < 1:
             raise Unsupported("use opacity")
-        ctm = _mul(ctm, (1, 0, 0, 1, _length(el.get("x", "0")), _length(el.get("y", "0"))))
+        ctm = _matrix(
+            _mul(ctm, (1, 0, 0, 1, _length(el.get("x", "0")), _length(el.get("y", "0"))))
+        )
         if target.tag == f"{_SVG}symbol":
             if target.get("viewBox") is not None:
                 raise Unsupported("symbol with a viewBox")
@@ -270,6 +431,10 @@ def _shape(
     segments = _geometry(el, tag)
     if not segments:
         return
+    for seg in segments:
+        for v in seg[1:]:
+            if not abs(v) <= MAX_MATRIX:  # "not <=": NaN fails too
+                raise Unsupported("coordinate out of range")
     if len(items) >= _MAX_ITEMS:
         raise Unsupported("too many shapes")
     dash_raw = style.get("stroke-dasharray", "none").strip()
@@ -278,6 +443,8 @@ def _shape(
         dash = dash * 2
     if any(v < 0 for v in dash) or (dash and sum(dash) == 0):
         dash = []
+    if not abs(sum(dash)) <= MAX_MATRIX:
+        raise Unsupported("dash pattern out of range")
     items.append(
         _Item(
             ctm=ctm,
@@ -332,7 +499,7 @@ def _geometry(el: ET.Element, tag: str) -> list[Segment]:
         )
     if tag == "line":
         return [(0, g("x1"), g("y1")), (1, g("x2"), g("y2"))]
-    numbers = [float(n) for n in _NUM_RE.findall(el.get("points", ""))]
+    numbers = [_finite(float(n)) for n in _NUM_RE.findall(el.get("points", ""))]
     pairs = list(zip(numbers[0::2], numbers[1::2], strict=False))
     if len(pairs) < 2:
         return []
@@ -357,7 +524,7 @@ def path_segments(d: str) -> list[Segment]:
         if pos >= len(tokens) or tokens[pos].isalpha():
             raise Unsupported("path data ends early")
         pos += 1
-        return float(tokens[pos - 1])
+        return _finite(float(tokens[pos - 1]))
 
     def flag() -> float:
         nonlocal pos
@@ -514,8 +681,8 @@ def _transform(value: str) -> Matrix:
                 break
             raise Unsupported("bad transform")
         name = match.group(1)
-        args = [float(n) for n in _NUM_RE.findall(match.group(2))]
-        m = _mul(m, _one_transform(name, args))
+        args = [_finite(float(n)) for n in _NUM_RE.findall(match.group(2))]
+        m = _matrix(_mul(m, _matrix(_one_transform(name, args))))
         pos = match.end()
     return m
 
@@ -554,18 +721,32 @@ def _mul(m: Matrix, n: Matrix) -> Matrix:
     )
 
 
+def _finite(value: float) -> float:
+    """``value`` when finite and at most ``MAX_VALUE`` in magnitude, else ``Unsupported``."""
+    if not abs(value) <= MAX_VALUE:  # "not <=": NaN fails too
+        raise Unsupported(f"number out of range: {value!r}")
+    return value
+
+
+def _matrix(m: Matrix) -> Matrix:
+    """``m`` when every entry is finite and at most ``MAX_MATRIX``, else ``Unsupported``."""
+    if not all(abs(v) <= MAX_MATRIX for v in m):
+        raise Unsupported("transform out of range")
+    return m
+
+
 def _number(value: str) -> float:
     match = _LENGTH_RE.fullmatch(value.strip())
     if match is None or match.group(2):
         raise Unsupported(f"not a number: {value!r}")
-    return float(match.group(1))
+    return _finite(float(match.group(1)))
 
 
 def _length(value: str) -> float:
     match = _LENGTH_RE.fullmatch(value.strip())
     if match is None:
         raise Unsupported(f"not a px length: {value!r}")
-    return float(match.group(1))
+    return _finite(float(match.group(1)))
 
 
 def _paint(value: str, style: dict[str, str], opacity_prop: str) -> Rgba | None:
@@ -597,8 +778,8 @@ def _color(value: str) -> Rgba:
             rgb = [_channel(p) for p in parts[:3]]
             alpha = 1.0
             if len(parts) == 4:
-                alpha = float(parts[3][:-1]) / 100 if parts[3].endswith("%") else float(parts[3])
-            return (rgb[0], rgb[1], rgb[2], max(0.0, min(1.0, alpha)))
+                alpha = _channel(parts[3], 1.0)
+            return (rgb[0], rgb[1], rgb[2], alpha)
         raise Unsupported(f"colour {value!r}")
     named = _NAMED.get(v)
     if named is None:
@@ -606,8 +787,12 @@ def _color(value: str) -> Rgba:
     return (named[0] / 255, named[1] / 255, named[2] / 255, 1.0)
 
 
-def _channel(part: str) -> float:
-    value = float(part[:-1]) / 100 if part.endswith("%") else float(part) / 255
+def _channel(part: str, full: float = 255.0) -> float:
+    """A colour channel or alpha in 0..1 (``full`` is 100 %); only plain numbers."""
+    number = part[:-1] if part.endswith("%") else part
+    if _NUM_RE.fullmatch(number) is None:  # float() would take "nan" and "inf"
+        raise Unsupported(f"colour channel {part!r}")
+    value = float(number) / 100 if part.endswith("%") else float(number) / full
     return max(0.0, min(1.0, value))
 
 
@@ -615,7 +800,7 @@ def _channel(part: str) -> float:
 
 
 def _draw_item(pdf: Any, item: _Item) -> None:
-    pdf.saveState()
+    """One planned shape; the caller saves and restores the graphics state around it."""
     pdf.transform(*item.ctm)
     path = pdf.beginPath()
     for seg in item.segments:
@@ -646,4 +831,3 @@ def _draw_item(pdf: Any, item: _Item) -> None:
         fill=int(item.fill is not None),
         fillMode=0 if item.even_odd else 1,
     )
-    pdf.restoreState()
