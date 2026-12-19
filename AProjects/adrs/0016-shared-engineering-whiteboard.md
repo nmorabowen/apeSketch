@@ -223,7 +223,7 @@ suggestion) follow, each stopping for review. Detail:
 - New dependencies, each needing the ADR 0005 license check: `mcp` (MIT,
   extra), a font-metrics reader (`fonttools`, MIT), a PNG rasteriser for
   `render` and export (candidate: `resvg`-based wheel or Pillow, extra),
-  and vendored KaTeX (MIT) for math in Phase 1.
+  and Typst for math in Phase 1 (see Amendment A1; KaTeX is not used).
 - `memory/intent.md`, `memory/coupling.md`, the README tagline and
   `AGENTS.md`'s one-line summary follow this ADR.
 - Launchers (Workbench, Habitat, the desktop app) that pair a tablet
@@ -239,3 +239,30 @@ suggestion) follow, each stopping for review. Detail:
   `APESKETCH_REAL_BOARD`) is the acceptance fixture for Phase 0.
 - Scope creep is now the main risk. The test in "What changes" §1 is the
   gate; anything that fails it needs its own ADR.
+
+## Amendments
+
+### A1 — math is rendered by Typst on the host (2026-12-18, owner)
+
+Phase 1 item 11 first planned LaTeX source drawn by vendored KaTeX in the
+board. KaTeX runs only in a browser, so the host could neither measure an
+equation for text layout nor export one when no board had drawn it, and an
+agent working alone would get no math in SVG or PDF. The owner chose
+instead:
+
+- **The stored source is Typst math** (`$ ... $` syntax), the language the
+  office already writes memorias in. LaTeX is not accepted in Phase 1.
+- **The host renders it** to SVG with Typst, using Typst's bundled math
+  fonts only (no system fonts, so every machine renders alike), and caches
+  the result as a content-hashed asset. The board draws that SVG; export
+  embeds the same vector paths. One renderer for board, layout and export.
+- **Python knows the size**, so inline math takes part in the wrap rule and
+  auto-grow exactly like text.
+- **Dependency:** the `typst` Python package (typst-py, Apache-2.0, wraps
+  the Typst compiler, Apache-2.0) as part of a `[math]` extra, after the
+  ADR 0005 license check. Without it the host refuses math ops with
+  `UNAVAILABLE` and existing equations draw as their source text.
+- Checked 2026-12-18 with the Typst 0.15.1 CLI: an equation renders to
+  pure vector SVG (glyph paths, no `<text>`, no script, no external
+  reference) in about 0.14 s cold with system fonts ignored; the host keeps
+  one compiler warm and caches by source, so repeat renders are free.
