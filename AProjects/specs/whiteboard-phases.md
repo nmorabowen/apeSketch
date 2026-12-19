@@ -1,7 +1,7 @@
 # Spec — shared engineering whiteboard, Phases 0–2
 
-**Status:** Planned (2026-12-18; [ADR 0016](../adrs/0016-shared-engineering-whiteboard.md)
-accepted by the owner). Next: Phase 0.  
+**Status:** Phases 0 and 1 built (2026-12-19; [ADR 0016](../adrs/0016-shared-engineering-whiteboard.md)
+accepted by the owner). Next: Phase 2.  
 **ADRs:** 0003, 0005, 0006, 0007, 0008, 0011, 0012, 0013, 0014, 0016 (amends 0002, 0004 §3, 0013 §5)  
 **Layout:** ADR 0011. An op is a registered class in `ops/<domain>.py` plus a
 `Document._<kind>` handler ([guides/adding-an-op.md](../guides/adding-an-op.md));
@@ -247,6 +247,33 @@ live stroke p95 0.2 ms (gate 4), input to glass p95 4.1 ms (gate 25).
 Phase 1 acceptance: the project board's card, arrow, table and equation
 workarounds rebuilt with native objects in one batch, exported to SVG and
 PDF with vector math and text that wraps as on the board.
+
+### Phase 1 acceptance
+
+Checked 2026-12-19 on `feature/whiteboard-phase1` (b188444 + this note), on
+a loopback host with a fresh root, by an attached agent over HTTP:
+
+- [x] The card, the arrow, the table and the equation rebuilt natively in
+      one batch: a rounded card with inline math in its body, a 4 x 3 table
+      with a header row, right-aligned columns and math cells, an elbow
+      connector from card to table with a label, a display equation, and a
+      second connector with a math label. (5 ops, one revision, 0.19 s.)
+- [x] Exported to SVG and PDF with vector math: the SVG carries every math
+      render as an embedded vector SVG (5 math runs, no raster); the PDF has
+      no image objects (glyphs as paths).
+- [x] Text wraps as on the board: the open board and the PNG export break
+      every line of the card, the table cells and the labels at the same
+      words. Board console clean under its CSP.
+- [x] Ink stays smooth next to the new kinds: a 600-point pen stroke drawn
+      beside them had no frame over 50 ms (in-app browser, pane hidden, so
+      frames were capped near 30 fps; the Playwright benches,
+      `scripts/bench_*.mjs`, were not run).
+- [x] The private copy of the project board loads, saves and exports
+      unchanged (`APESKETCH_REAL_BOARD`: 2062 passed, 1 xfailed).
+
+Found while checking: `$...$` in an agent's plain `content` stays literal
+text (only the board's editor turns it into math); `agent/SKILL.md` said
+otherwise and now says to use `blocks`.
 
 ---
 

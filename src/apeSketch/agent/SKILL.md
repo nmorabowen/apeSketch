@@ -206,8 +206,10 @@ sizes it) places a display equation; `set_equation_source` (`equation_id`,
 any of `source`, `font_size`, `color`, `x`, `y`, `width`/`height`) changes it,
 and a new source without a box takes its natural size. Inside text (a text
 box, a shape's body, a table cell), a run `{"text": "<source>", "math": true}` in `blocks`
-is inline math: it wraps as one piece and sits on the line's baseline (in
-`content` write it `$source$`). A connector's `label_blocks` take it too. Move, erase, lock, group and frame it like
+is inline math: it wraps as one piece and sits on the line's baseline. Use
+`blocks` for it: `$...$` in plain `content` (or a `label`) stays literal text,
+dollars included (only a person typing in the board's editor gets `$...$`
+turned into math). A connector's `label_blocks` take it too. Move, erase, lock, group and frame it like
 anything else. Three engineering examples:
 
 | Meaning | Source |

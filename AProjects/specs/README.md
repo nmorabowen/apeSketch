@@ -10,6 +10,6 @@ Slice specifications live here once an ADR has locked the decision.
 | Session host (HTTP + WS) | Covered inside prototype P1 | ADR 0004, 0007 |
 | Android capture client | Post-prototype (P4) | ADR 0003, 0004 |
 | Agent bundle export | Covered inside prototype P3 | ADR 0002 |
-| [whiteboard-phases.md](whiteboard-phases.md) | Planned (Phase 0 next) | ADR 0016 |
+| [whiteboard-phases.md](whiteboard-phases.md) | Phases 0–1 built; Phase 2 next | ADR 0016 |
 
 Do not put undecided architecture here — write an ADR first.
