@@ -8,6 +8,10 @@ console script and older callers.
 Every POST but ``/api/measure`` needs a token; loopback peers read freely,
 LAN peers read with a token and only while pairing is on (ADR 0016 §6).
 
+``POST /api/revert {rev, author?, note?, allow_foreign?}`` rolls one revision
+back as a new revision (ADR 0016 A2; ``SketchSession.revert``, which also says
+what the boards are sent).
+
 For agents (spec 0.7): ``GET /api/changes?since=N`` (the revision journal),
 ``GET /api/wait?rev=N&timeout=s`` (long-poll until the revision moves),
 ``GET /api/claims``, and ``POST /api/claims`` / ``/api/claims/release`` (an
@@ -782,6 +786,20 @@ class SessionHttpHandler(BaseHTTPRequestHandler):
                     caller, self._read_json_object(), self.server.session.document.may_restore
                 )
                 self._send_json(200, self.server.session.apply_batch_payload(payload))
+            except json.JSONDecodeError:
+                self._send_json(400, {"error": "invalid JSON"})
+            except AuthError as exc:
+                self._send_auth_error(exc)
+            except DocumentError as exc:
+                self._send_json(*error_response(exc))
+            return
+        if parsed.path == "/api/revert":
+            # Roll one revision back as a new revision (ADR 0016 A2): 200 {rev, reverted,
+            # applied, touched}; 409 revert_refused (conflict, no_records, reverted); 404
+            # for a revision that does not exist; 400 + foreign for allow_foreign.
+            try:
+                payload = self.server.auth.stamp_batch(caller, self._read_json_object())
+                self._send_json(200, self.server.session.revert_payload(payload))
             except json.JSONDecodeError:
                 self._send_json(400, {"error": "invalid JSON"})
             except AuthError as exc:

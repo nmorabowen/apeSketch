@@ -6,6 +6,12 @@ restores pages and the journal. A v1 file of the 0.1/0.2 era that still
 carries ``ops`` loads (the ops are ignored) and its next save drops them. v0
 JSON is replayed (or its pages read) and restacked into one z-order.
 
+It also carries ``records``: the recorded revisions (every one but live ink)
+with, for the newest of them, each object as the revision found it and left
+it (ADR 0016 A2; the bounds are in ``apeSketch.history``). ``revert_batch``
+reads them to roll one revision back as a new revision, so a rollback still
+works after the host restarts. A file without ``records`` loads with none.
+
 Each op kind ``<kind>`` is handled by a ``_<kind>`` method on Document;
 ``_dispatch`` finds it by that naming convention. Adding an op means
 one op class (in ``apeSketch.ops``) plus one handler method here, or an
@@ -31,11 +37,25 @@ import threading
 from collections.abc import Collection, Iterable, Mapping, Sequence
 from dataclasses import dataclass, replace
 from pathlib import Path
+from types import MappingProxyType
 from typing import Any, cast
 
 from apeSketch import limits, mathrender, structure
-from apeSketch.errors import BatchError, DocumentError, StaleError
-from apeSketch.history import Changes, History, Revision, make_revision
+from apeSketch.errors import BatchError, DocumentError, RevertError, StaleError
+from apeSketch.history import (
+    RECORD_LOG_LIMIT,
+    RECORDS_SAVE_BYTES,
+    Changes,
+    History,
+    ObjectRecord,
+    RecordedLog,
+    Revision,
+    RevisionRecords,
+    load_records,
+    make_revision,
+    record_copy,
+    save_records,
+)
 from apeSketch.ops import (
     SCHEMA_ID,
     SCHEMA_V0,
@@ -65,6 +85,7 @@ from apeSketch.ops import (
     op_to_dict,
 )
 from apeSketch.ops._base import (
+    PART_SEP,
     REGISTRY,
     Footprint,
     OpIds,
@@ -79,11 +100,22 @@ from apeSketch.ops._base import (
     part_tag,
     resolve_batch,
 )
+from apeSketch.revert import (
+    InverseOp,
+    RemoveObject,
+    RestoreBackground,
+    RestoreObject,
+    inverse_ops,
+    same_state,
+    state_conflicts,
+    wire_ops,
+)
 from apeSketch.substrate import canonical_json, write_text_atomic
 from apeSketch.types import (
     ImageObject,
     InkPoint,
     Page,
+    PageObject,
     Stroke,
     StrokeStyle,
     TextObject,
@@ -134,6 +166,139 @@ def _str_keyed(value: object) -> dict[str, Any] | None:
     return {str(k): v for k, v in cast("dict[object, Any]", value).items()}
 
 
+_State = tuple[PageObject | None, str | None]
+"""An object as a record keeps it (a private copy, ``None`` when not on the page) and the
+id it sits directly above (``None`` at the bottom)."""
+
+_FEW = 8
+"""Up to this many objects are found in ``z_order`` one by one; more share one index."""
+
+
+def _states(page: Page | None, ids: Collection[str]) -> dict[str, _State]:
+    """Each of ``ids`` as ``page`` holds it now, for a revision's records."""
+    if page is None:
+        return {obj_id: (None, None) for obj_id in ids}
+    order = page.z_order
+    where = {oid: n for n, oid in enumerate(order)} if len(ids) > _FEW else None
+    out: dict[str, _State] = {}
+    for obj_id in ids:
+        obj = page.get(obj_id)
+        if obj is None:
+            out[obj_id] = (None, None)
+            continue
+        at = where[obj_id] if where is not None else order.index(obj_id)
+        out[obj_id] = (record_copy(obj), order[at - 1] if at > 0 else None)
+    return out
+
+
+def _moved(before: Sequence[str], after: Sequence[str], ids: Collection[str]) -> set[str]:
+    """Which of ``ids`` changed place among the objects on the page before and after.
+
+    Read on the two orders cut down to the ids in both: an object moved when
+    its neighbour below or above there is another one.
+    """
+    in_after, in_before = set(after), set(before)
+    was = [oid for oid in before if oid in in_after]
+    now = [oid for oid in after if oid in in_before]
+    if was == now:
+        return set()
+
+    def neighbours(order: list[str]) -> dict[str, tuple[str | None, str | None]]:
+        below = [None, *order[:-1]]
+        above = [*order[1:], None]
+        return {oid: (below[n], above[n]) for n, oid in enumerate(order)}
+
+    old, new = neighbours(was), neighbours(now)
+    return {oid for oid in ids if oid in old and old[oid] != new[oid]}
+
+
+@dataclass(slots=True)
+class _Before:
+    """One page as a revision is about to change it: what its records start from."""
+
+    page_id: str
+    states: dict[str, _State]
+    order: Sequence[str]
+    shuffles: int
+    background: str | None
+    ended: Collection[str] = ()
+    """Strokes the revision ends: one still open is recorded as made by it (live ink)."""
+
+    def records(self, after: Page | None) -> tuple[dict[str, ObjectRecord], tuple[str, str] | None]:
+        """The page's records now the revision ran: every watched object that changed."""
+        moved: set[str] = set()
+        if after is not None and after.shuffles != self.shuffles:
+            moved = _moved(self.order, after.z_order, self.states)
+        out: dict[str, ObjectRecord] = {}
+        for obj_id, (was, above) in self.states.items():
+            now = after.get(obj_id) if after is not None else None
+            if was is not None and obj_id in self.ended and getattr(was, "open", False):
+                was, above = None, None
+            if now is None:
+                if was is not None:
+                    out[obj_id] = ObjectRecord(before=was, after=None, above=above)
+                continue
+            if was is None:
+                out[obj_id] = ObjectRecord(before=None, after=record_copy(now))
+            elif obj_id in moved or not same_state(now, was):
+                out[obj_id] = ObjectRecord(
+                    before=was, after=record_copy(now), above=above, moved=obj_id in moved
+                )
+        background: tuple[str, str] | None = None
+        if after is not None and self.background is not None:
+            if after.background != self.background:
+                background = (self.background, after.background)
+        return out, background
+
+
+def _before(
+    page_id: str, page: Page | None, ids: Collection[str], ended: Collection[str] = ()
+) -> _Before:
+    return _Before(
+        page_id=page_id,
+        states=_states(page, ids),
+        order=list(page.z_order) if page is not None else (),
+        shuffles=page.shuffles if page is not None else 0,
+        background=page.background if page is not None else None,
+        ended=ended,
+    )
+
+
+def _revision_records(found: Iterable[tuple[_Before, Page | None]]) -> RevisionRecords:
+    objects: dict[str, Mapping[str, ObjectRecord]] = {}
+    backgrounds: dict[str, tuple[str, str]] = {}
+    for before, after in found:
+        records, background = before.records(after)
+        if records:
+            objects[before.page_id] = MappingProxyType(records)
+        if background is not None:
+            backgrounds[before.page_id] = background
+    return RevisionRecords(
+        objects=MappingProxyType(objects), backgrounds=MappingProxyType(backgrounds)
+    )
+
+
+def _watched(op: object, ids: OpIds, page: Page | None) -> list[str]:
+    """The objects whose state a revision of ``op`` may change: what its records watch.
+
+    Everything its footprint names (a part id stands for the object it is a
+    part of), and the frames holding what it erases, which let it go. Ids
+    that are no object (a group) are watched and found on no page.
+    """
+    names: dict[str, None] = {}
+    for name in (*ids.touched(), *ids.within):
+        names[name.split(PART_SEP, 1)[0] if PART_SEP in name else name] = None
+    footprint = getattr(type(op), "footprint", None)
+    erases = isinstance(footprint, Footprint) and footprint.erases
+    if page is not None and (erases or callable(getattr(op, "erased", None))):
+        try:
+            erased = erased_ids(op, page)
+        except DocumentError:
+            erased = ()  # the op refuses when it runs
+        names.update(dict.fromkeys(structure.holders_of(page, erased)))
+    return list(names)
+
+
 NOTE_MAX = 200
 """Longest batch note, in characters. A note is one line."""
 
@@ -158,6 +323,8 @@ class DocumentSnapshot:
     active_page_id: str
     pages: Mapping[str, Page]
     history: tuple[Revision, ...]
+    records: RecordedLog = ()
+    records_save_bytes: int = RECORDS_SAVE_BYTES
 
     def to_dict(self, *, history: bool = True) -> dict[str, Any]:
         data: dict[str, Any] = {
@@ -169,6 +336,11 @@ class DocumentSnapshot:
         }
         if history:
             data["history"] = [record.to_dict() for record in self.history]
+            if self.records:
+                # Absent when empty: a board no recorded revision touched re-saves as it was.
+                data["records"] = save_records(
+                    self.records, self.pages, max_bytes=self.records_save_bytes
+                )
         return data
 
 
@@ -193,6 +365,25 @@ class BatchResult:
         return self.revision.rev
 
 
+@dataclass(frozen=True, slots=True)
+class RevertResult:
+    """What ``Document.revert_batch`` committed: the new revision and the inverse ops it ran.
+
+    ``wire`` is the same change as registered ops, proved equal on a copy of the
+    pages, for a client that only knows the wire vocabulary (a board); ``None``
+    when the rollback has no such form (``revert.wire_ops``): send a snapshot.
+    """
+
+    revision: Revision
+    reverted: int
+    ops: tuple[InverseOp, ...]
+    wire: tuple[Op, ...] | None = None
+
+    @property
+    def rev(self) -> int:
+        return self.revision.rev
+
+
 class Document:
     """In-memory ink scratchpad. Ops are the only writer."""
 
@@ -207,6 +398,8 @@ class Document:
         self._history_save_limit = (
             default_history_save_limit() if history_save_limit is None else history_save_limit
         )
+        # Recorded revisions that keep their records, and the bytes of them a save writes.
+        self._records_save_bytes = RECORDS_SAVE_BYTES
         self._pages: dict[str, Page] = {
             "p0": Page(page_id="p0", width=page_width, height=page_height),
         }
@@ -231,6 +424,25 @@ class Document:
     @history_save_limit.setter
     def history_save_limit(self, value: int) -> None:
         self._history_save_limit = max(0, value)
+
+    @property
+    def records_limit(self) -> int:
+        """Recorded revisions that keep their before and after records (the newest)."""
+        return self._history.records_limit
+
+    @records_limit.setter
+    def records_limit(self, value: int) -> None:
+        with self._lock:
+            self._history.records_limit = value
+
+    @property
+    def records_save_bytes(self) -> int:
+        """Most bytes of records a save writes (``history.RECORDS_SAVE_BYTES``)."""
+        return self._records_save_bytes
+
+    @records_save_bytes.setter
+    def records_save_bytes(self, value: int) -> None:
+        self._records_save_bytes = max(0, value)
 
     @property
     def active_page_id(self) -> str:
@@ -275,7 +487,14 @@ class Document:
     def apply(self, op: Op) -> None:
         """Apply one op as one revision. Never refused as stale."""
         with self.prepare_math((op,)), self._lock, mathrender.locked():
-            ids = op_ids(op, self._peek_page(getattr(op, "page_id", None)))
+            page = self._peek_page(getattr(op, "page_id", None))
+            ids = op_ids(op, page)
+            # Live ink records nothing until its stroke ends (ADR 0016 A2).
+            before: _Before | None = None
+            if not ids.pen:
+                before = _before(ids.page_id, page, _watched(op, ids, page))
+            elif isinstance(op, EndStroke):
+                before = _before(ids.page_id, page, ids.targets, ended=ids.targets)
             self._dispatch(op)
             self._revision += 1
             author: object = getattr(op, "author", None)
@@ -283,13 +502,17 @@ class Document:
                 # Live ink continues a stroke: the actor is whoever began it.
                 stroke = self._pages[ids.page_id].get(ids.targets[0])
                 author = stroke.author if stroke is not None else ""
+            records: RevisionRecords | None = None
+            if before is not None:
+                records = _revision_records([(before, self._pages.get(ids.page_id))])
             self._history.record(
                 make_revision(
                     self._revision,
                     "op",
                     (ids,),
                     author=author if isinstance(author, str) else "",
-                )
+                ),
+                records,
             )
 
     def apply_dict(self, data: dict[str, Any]) -> None:
@@ -407,6 +630,10 @@ class Document:
             self._staged = staged
             recorded: list[OpIds] = []
             made: set[tuple[str, str]] = set()
+            # What the batch's records watch, per page; live ink only where a stroke ends.
+            watched: dict[str, dict[str, None]] = {}
+            ended: dict[str, set[str]] = {}
+            inked = True
             try:
                 for index, op in enumerate(resolved):
                     # ...and again on the page as the batch left it for this op:
@@ -419,7 +646,19 @@ class Document:
                         [now], author, allow_foreign, made=made, offset=index
                     )
                     # The journal names both.
-                    recorded.append(_merged(footprints[index], now))
+                    merged = _merged(footprints[index], now)
+                    recorded.append(merged)
+                    if not merged.pen:
+                        inked = False
+                        watched.setdefault(merged.page_id, {}).update(
+                            dict.fromkeys(_watched(op, merged, self._peek_page(merged.page_id)))
+                        )
+                    elif isinstance(op, EndStroke):
+                        inked = False
+                        watched.setdefault(merged.page_id, {}).update(
+                            dict.fromkeys(merged.targets)
+                        )
+                        ended.setdefault(merged.page_id, set()).update(merged.targets)
                     if now.created is not None:
                         made.add((now.page_id, now.created))
                     try:
@@ -431,6 +670,18 @@ class Document:
             finally:
                 self._staged = None
 
+            # The live pages still hold what the batch found: its records start there.
+            records: RevisionRecords | None = None
+            if not inked:
+                records = _revision_records(
+                    (
+                        _before(
+                            page_id, self._pages.get(page_id), names, ended.get(page_id, ())
+                        ),
+                        staged.get(page_id, self._pages.get(page_id)),
+                    )
+                    for page_id, names in watched.items()
+                )
             self._pages.update(staged)
             self._id_counters.update(counters)
             rebased = base_revision is not None and base_revision < self._revision
@@ -438,10 +689,301 @@ class Document:
             revision = make_revision(
                 self._revision, "batch", recorded, author=author, note=note
             )
-            self._history.record(revision)
+            self._history.record(revision, records)
             return BatchResult(
                 revision=revision, ops=tuple(resolved), ids=assigned, rebased=rebased
             )
+
+    # ---- rolling a revision back (ADR 0016 A2, spec item 2.0)
+
+    def recorded_revisions(self) -> tuple[Revision, ...]:
+        """The log of recorded revisions, oldest first: every revision but live ink.
+
+        A stroke drawn live appears once, as its ``end_stroke``. The log keeps
+        the newest ``history.RECORD_LOG_LIMIT`` entries and survives a save;
+        ``revision_records`` says which of them can still be rolled back.
+        """
+        with self._lock:
+            return tuple(revision for revision, _ in self._history.recorded_log())
+
+    def revision_records(self, rev: int) -> RevisionRecords | None:
+        """Each object revision ``rev`` created, edited or erased, before and after.
+
+        ``None`` when the revision has no records: it is live ink, it is not
+        in the log, or its records are past the bounds (``apeSketch.history``).
+        The records are shared, not copied: read them, never change them.
+        """
+        with self._lock:
+            return self._history.records_of(rev)
+
+    def inverse_ops(self, rev: int) -> tuple[InverseOp, ...]:
+        """The ops that would undo revision ``rev`` (``apeSketch.revert``), in order.
+
+        Whether they still fit the page is ``revert_batch``'s to judge; this
+        only reads the records. :class:`RevertError` when the revision is not
+        in the log or has no records left.
+        """
+        with self._lock:
+            revision, records = self._revertible(rev)
+            return inverse_ops(revision, records)
+
+    def _revertible(self, rev: object) -> tuple[Revision, RevisionRecords]:
+        """The log entry and records of ``rev``, or the :class:`RevertError` saying why not.
+
+        ``rev`` is whatever the caller sent: anything but a revision number is ``unknown``.
+        """
+        if isinstance(rev, bool) or not isinstance(rev, int) or not 0 < rev <= self._revision:
+            raise RevertError(
+                f"no revision {rev!r}: the board is at revision {self._revision}",
+                reason="unknown",
+                rev=rev if isinstance(rev, int) else 0,
+                revision=self._revision,
+            )
+        revision = self._history.revision(rev)
+        if revision is None:
+            raise RevertError(
+                f"revision {rev} has no records: it is live ink (roll back the revision "
+                f"that ended the stroke) or older than the {RECORD_LOG_LIMIT} recorded "
+                "revisions the log keeps",
+                reason="no_records",
+                rev=rev,
+                revision=self._revision,
+            )
+        records = self._history.records_of(rev)
+        if records is None:
+            raise RevertError(
+                f"the records of revision {rev} are gone: a board keeps those of its newest "
+                f"{self._history.records_limit} recorded revisions (and, in a saved file, "
+                f"at most {self._records_save_bytes} bytes of them), so it cannot be "
+                "rolled back",
+                reason="no_records",
+                rev=rev,
+                revision=self._revision,
+            )
+        return revision, records
+
+    def _refuse_reverted(self, rev: int) -> None:
+        """A revision already rolled back is not rolled back twice."""
+        by = self._history.reverted_by(rev)
+        if by is None:
+            return
+        chain = [by]
+        while (later := self._history.reverted_by(chain[-1])) is not None:
+            chain.append(later)
+        if len(chain) % 2:
+            message = f"revision {rev} was already rolled back by revision {by}"
+            if len(chain) > 1:
+                message += f" (last by revision {chain[-1]})"
+        else:
+            message = (
+                f"revision {rev} was rolled back by revision {by} and brought back since: "
+                f"roll back revision {chain[-1]} to undo it again"
+            )
+        raise RevertError(
+            message, reason="reverted", rev=rev, revision=self._revision, reverted_by=by
+        )
+
+    def _refuse_foreign_revert(
+        self,
+        revision: Revision,
+        ops: Sequence[InverseOp],
+        author: str,
+        allow_foreign: Collection[str],
+    ) -> None:
+        """An agent rolls back its own revisions; another actor's needs ``allow_foreign``.
+
+        As for any batch: each object the rollback would change that the agent
+        did not create must be listed. A person may roll back any revision.
+        """
+        if not is_agent(author) or revision.author == author:
+            return
+        allowed = frozenset(allow_foreign)
+        foreign: dict[str, None] = {}
+        for op in ops:
+            if isinstance(op, RestoreBackground) or op.object_id in allowed:
+                continue
+            page = self._pages.get(op.page_id)
+            now = page.get(op.object_id) if page is not None else None
+            if now is not None:
+                owner = now.author
+            else:
+                owner = op.state.author if isinstance(op, RestoreObject) else ""
+            if owner != author:
+                foreign[op.object_id] = None
+        if foreign:
+            raise BatchError(
+                f"revision {revision.rev} is {revision.author or 'another actor'}'s and "
+                f"{author} did not create {', '.join(foreign)}; "
+                "name them in allow_foreign to roll it back",
+                foreign=foreign,
+            )
+
+    def revert_batch(
+        self,
+        rev: int,
+        *,
+        author: str = "",
+        note: str = "",
+        allow_foreign: Collection[str] = (),
+    ) -> RevertResult:
+        """Roll revision ``rev`` back as one new revision, all or nothing.
+
+        ``rev`` is a recorded revision: a batch, a single op, or the
+        ``end_stroke`` of a stroke drawn live. What it created goes, what it
+        edited is as before, what it erased is back where it was in the stack,
+        with the author it had. Nothing else on the board is touched: ink and
+        objects of later revisions stay. The new revision's author is
+        ``author``, its note ``revert r<rev>`` (then ``note``), and its
+        ``reverts`` field names ``rev``. History is never rewritten: rolling
+        the new revision back brings ``rev`` back.
+
+        Refused with :class:`RevertError`, nothing changed, when
+
+        - ``rev`` is not in the log (``unknown``) or its records are gone
+          (``no_records``: past the bounds of ``apeSketch.history``);
+        - ``rev`` was already rolled back (``reverted``);
+        - a later revision changed anything ``rev`` created, edited or erased
+          (``conflict``, naming the ids). The journal decides, part ids
+          nesting as for a stale batch, so another cell of a table ``rev``
+          wrote in is no conflict; and each object must still be as ``rev``
+          left it;
+        - ``rev`` changed nothing (``empty``).
+
+        An agent may roll back its own revisions. For another actor's, every
+        object the rollback changes that the agent did not create must be in
+        ``allow_foreign``, or a :class:`BatchError` lists them (``foreign``).
+        A person may roll back any revision. An object brought back keeps its
+        recorded author, an agent's included: the host restores the state it
+        recorded itself, the caller sends no content (compare ``may_restore``).
+        """
+        with self._lock:
+            if self._staged is not None:
+                raise DocumentError("a batch is already being applied")
+            note = note.strip()
+            label = f"revert r{rev}" if not note else f"revert r{rev}: {note}"
+            if "\n" in label or "\r" in label or len(label) > NOTE_MAX:
+                raise BatchError(f"note must be one line of at most {NOTE_MAX} characters")
+            revision, records = self._revertible(rev)
+            self._refuse_reverted(rev)
+            ops = inverse_ops(revision, records)
+            if not ops:
+                raise RevertError(
+                    f"revision {rev} changed nothing: there is nothing to roll back",
+                    reason="empty",
+                    rev=rev,
+                    revision=self._revision,
+                )
+            self._refuse_foreign_revert(revision, ops, author, allow_foreign)
+
+            later = self._history.touched_after(revision)
+            changed = dict.fromkeys(oid for ids in later.values() for oid in ids)
+            unfit, pages = state_conflicts(ops, self._pages)
+            changed.update(dict.fromkeys(unfit))
+            if changed or pages:
+                what = ", ".join([*changed, *(f"the background of page {pid}" for pid in pages)])
+                raise RevertError(
+                    f"revision {rev} cannot be rolled back: changed since by a later "
+                    f"revision: {what}",
+                    reason="conflict",
+                    rev=rev,
+                    revision=self._revision,
+                    changed=changed,
+                    pages=pages,
+                )
+
+            by_page: dict[str, list[InverseOp]] = {}
+            for op in ops:
+                by_page.setdefault(op.page_id, []).append(op)
+            staged: dict[str, Page] = {}
+            self._staged = staged
+            watched: dict[str, list[str]] = {}
+            touched: dict[str, tuple[str, ...]] = {}
+            try:
+                for page_id, page_ops in by_page.items():
+                    page = self._ensure_page(page_id)
+                    own = [op.object_id for op in page_ops if not isinstance(op, RestoreBackground)]
+                    gone = [op.object_id for op in page_ops if isinstance(op, RemoveObject)]
+                    # What changes with it, as for an erase: the connectors bound to
+                    # what goes are freed where they were, and frames let it go.
+                    carried = [
+                        oid
+                        for oid in (*bound_to(page, gone), *structure.holders_of(page, gone))
+                        if oid not in own
+                    ]
+                    pins = structure.pin_bindings(page, only=carried)
+                    for op in page_ops:
+                        try:
+                            op.apply(page)
+                        except DocumentError as exc:
+                            named = () if isinstance(op, RestoreBackground) else (op.object_id,)
+                            raise RevertError(
+                                f"revision {rev} cannot be rolled back: {exc}",
+                                reason="conflict",
+                                rev=rev,
+                                revision=self._revision,
+                                changed=named,
+                            ) from exc
+                    structure.release_bindings(page, pins)
+                    watched[page_id] = list(dict.fromkeys((*own, *carried)))
+                    # Touched as the revision touched it (an object rolled back in part
+                    # by its parts only), plus what changed whole and what came along.
+                    whole = [
+                        op.object_id
+                        for op in page_ops
+                        if isinstance(op, (RemoveObject, RestoreObject))
+                    ]
+                    touched[page_id] = tuple(
+                        dict.fromkeys((*revision.touched.get(page_id, ()), *whole, *carried))
+                    )
+            finally:
+                self._staged = None
+
+            own_records = _revision_records(
+                (_before(page_id, self._pages.get(page_id), names), staged[page_id])
+                for page_id, names in watched.items()
+            )
+            wire = self._wire_equivalent(ops, staged)
+            self._pages.update(staged)
+            self._revision += 1
+            made = Revision(
+                rev=self._revision,
+                kind="batch",
+                author=author,
+                note=label,
+                ops=len(ops),
+                touched=MappingProxyType(touched),
+                pages=revision.pages,
+                reverts=rev,
+            )
+            self._history.record(made, own_records)
+            return RevertResult(revision=made, reverted=rev, ops=ops, wire=wire)
+
+    def _wire_equivalent(
+        self, ops: tuple[InverseOp, ...], staged: Mapping[str, Page]
+    ) -> tuple[Op, ...] | None:
+        """Registered ops that leave the pages exactly as the rollback in ``staged`` did.
+
+        Run on a second copy of the pages as they still are, and compared:
+        ``None`` unless every page comes out the same, so a board that applies
+        them ends where the host did.
+        """
+        candidate = wire_ops(ops)
+        if candidate is None:
+            return None
+        scratch: dict[str, Page] = {}
+        self._staged = scratch
+        try:
+            for op in candidate:
+                self._dispatch(op)
+        except DocumentError:
+            return None
+        finally:
+            self._staged = None
+        if scratch.keys() != staged.keys():
+            return None
+        if any(scratch[page_id].to_dict() != page.to_dict() for page_id, page in staged.items()):
+            return None
+        return candidate
 
     def changes_since(self, rev: int) -> Changes:
         """The revisions committed after ``rev``, oldest first, and the current revision.
@@ -901,6 +1443,8 @@ class Document:
                 active_page_id=self._active_page_id,
                 pages={pid: page.copy() for pid, page in self._pages.items()},
                 history=self._history.records(self._history_save_limit),
+                records=self._history.recorded_log(),
+                records_save_bytes=self._records_save_bytes,
             )
 
     def page_snapshot(self, page_id: str | None = None) -> tuple[int, Page]:
@@ -912,7 +1456,9 @@ class Document:
         """The saved form. Built from a snapshot: the lock is held for the copy only.
 
         ``history`` is the compact journal (the newest ``history_save_limit``
-        revisions); a snapshot message for a board client leaves it out.
+        revisions) and, with it, ``records``: the recorded revisions and the
+        before and after records of the newest (``history.save_records``). A
+        snapshot message for a board client leaves both out.
         """
         return self.snapshot().to_dict(history=history)
 
@@ -921,7 +1467,9 @@ class Document:
         """Load a saved Document. Accepts schema v1 and v0 (and no schema, read as v0).
 
         v1: ``pages`` is the state and ``history`` the compact journal, both
-        restored. A v1 file that still carries ``ops`` loads the same way and
+        restored, with the ``records`` a rollback reads (dropped, never
+        refused, where they do not read: ``history.load_records``). A v1 file
+        that still carries ``ops`` loads the same way and
         the ops are dropped; with ops but no pages it is rebuilt by replaying
         them. After a reload ``changes_since`` and the rebase check are exact
         for a base at or after the oldest saved record's predecessor; an
@@ -991,6 +1539,8 @@ class Document:
         doc._revision = rev
         # The saved ops (0.1/0.2 era) are not kept: the pages are the state.
         doc._history = History.restore(_history_records(data.get("history")), revision=rev)
+        # A file from before the records (ADR 0016 A2) has none: nothing to roll back.
+        doc._history.restore_recorded(load_records(data.get("records"), doc._pages, revision=rev))
         return doc
 
     def to_json(self, *, indent: int | None = 2) -> str:

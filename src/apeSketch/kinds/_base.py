@@ -187,6 +187,15 @@ class KindSpec:
         at the noted point (``structure.pin_bindings`` / ``release_bindings``).
         Pinning routes the object, which measures what it is bound to, so it
         never runs for an op that erases nothing.
+    ``restore_parts``
+        For a kind whose ops change it *in part* (a table's cells, rows and
+        columns; ``ops._base.part_id``): ``restore_parts(obj, before, parts)``
+        puts the named parts of ``obj`` back as they are in ``before`` (the
+        object as a revision found it) and leaves every other part alone, so
+        rolling one revision back keeps what later revisions wrote elsewhere
+        in the object (``apeSketch.revert``). ``parts`` are the part names
+        without the object id (``"r1/c2"``). ``None``: the object is only
+        ever rolled back whole.
     """
 
     name: ObjectKind
@@ -209,6 +218,7 @@ class KindSpec:
     binds: Callable[[Any], tuple[str, ...]] | None = None
     pin: Callable[[Any], Any] | None = None
     release: Callable[[Any, Any], None] | None = None
+    restore_parts: Callable[[Any, Any, tuple[str, ...]], None] | None = None
 
 
 _KINDS: dict[str, KindSpec] = {}

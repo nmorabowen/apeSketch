@@ -167,6 +167,10 @@ class Page:
     erased: dict[str, dict[str, object]] = field(
         default_factory=dict[str, dict[str, object]], compare=False, repr=False
     )
+    # How many times the draw order was permuted (``restack`` with another
+    # order). A revision's record reads it to know whether anything changed
+    # place (``Document``); kept in memory only: never saved, not compared.
+    shuffles: int = field(default=0, compare=False, repr=False)
 
     def __post_init__(self) -> None:
         for name in kind_names():
@@ -281,6 +285,7 @@ class Page:
                 for name, objs in self.by_kind.items()
             },
             erased=dict(self.erased),
+            shuffles=self.shuffles,
         )
 
     # ---- mutation (the Document calls these; ops are the only writer)
@@ -339,12 +344,62 @@ class Page:
         if spec.attach is not None:
             spec.attach(obj, self)
 
-    def remove(self, obj_id: str) -> PageObject:
-        """Take ``obj_id`` off the page. A locked frame holding it refuses, before any change."""
+    def place(self, obj: PageObject, index: int) -> None:
+        """Put ``obj`` back in the stack at ``index`` of ``z_order``, as it is (a rollback).
+
+        Refuses an id already on the page. ``obj.z`` is kept when it still
+        fits between its new neighbours, so an object erased and put back
+        saves byte for byte; otherwise every z is renumbered (``restack``).
+        """
+        self._refuse_known_id(obj.id)
+        index = max(0, min(index, len(self.z_order)))
+        self._store(obj)
+        self.z_order.insert(index, obj.id)
+        self._settle_z(index)
+
+    def swap(self, obj: PageObject) -> None:
+        """Replace the object whose id is ``obj.id`` with ``obj``, where it is in the stack."""
+        old = self.get(obj.id)
+        if old is None:
+            raise DocumentError(f"unknown object {obj.id!r} on page {self.page_id!r}")
+        if old.kind != obj.kind:
+            del self.by_kind[old.kind][obj.id]
+        obj.z = old.z
+        self._store(obj)
+
+    def shift(self, obj_id: str, index: int) -> None:
+        """Move ``obj_id`` to ``index`` of ``z_order`` (counted without it); z follows."""
+        if obj_id not in self.z_order:
+            raise DocumentError(f"unknown object {obj_id!r} on page {self.page_id!r}")
+        at = self.z_order.index(obj_id)
+        index = max(0, min(index, len(self.z_order) - 1))
+        if at == index:
+            return
+        self.z_order.pop(at)
+        self.z_order.insert(index, obj_id)
+        self.shuffles += 1
+        self._settle_z(index)
+
+    def _settle_z(self, index: int) -> None:
+        """Renumber every z unless the object at ``index`` already sits between its neighbours."""
+        obj = self.get(self.z_order[index])
+        assert obj is not None
+        below = self.get(self.z_order[index - 1]) if index > 0 else None
+        above = self.get(self.z_order[index + 1]) if index + 1 < len(self.z_order) else None
+        if (below is None or below.z < obj.z) and (above is None or obj.z < above.z):
+            return
+        for z, oid in enumerate(self.z_order):
+            item = self.get(oid)
+            assert item is not None
+            item.z = z
+
+    def remove(self, obj_id: str, *, force: bool = False) -> PageObject:
+        """Take ``obj_id`` off the page. A locked frame holding it refuses, before any change
+        (not with ``force``: a rollback takes back what its revision put there)."""
         obj = self.get(obj_id)
         if obj is None:
             raise DocumentError(f"unknown object {obj_id!r} on page {self.page_id!r}")
-        holder = self.holder_of(obj_id)
+        holder = None if force else self.holder_of(obj_id)
         if holder is not None and holder.locked:
             raise DocumentError(
                 f"{holder.kind} {holder.id!r} is locked and holds {obj_id!r} "
@@ -399,6 +454,8 @@ class Page:
         """Replace the draw order with ``order`` (a permutation) and renumber z 0..n-1."""
         if sorted(order) != sorted(self.z_order):
             raise DocumentError("restack needs a permutation of the page's ids")
+        if order != self.z_order:
+            self.shuffles += 1
         self.z_order = list(order)
         for z, oid in enumerate(self.z_order):
             obj = self.get(oid)

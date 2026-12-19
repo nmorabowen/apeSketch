@@ -27,6 +27,7 @@ SPEC_TOOLS = {
     "page_get",
     "render",
     "apply",
+    "revert",
     "find",
     "changes_since",
     "wait_for_change",

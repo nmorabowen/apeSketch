@@ -331,3 +331,5 @@ reach back across a host restart, rather than only for the current host run:
   empty rollback history.
 - Rollback and restore are new revisions; history is never rewritten
   (decision 7 holds).
+
+The bounds, as built in spec item 2.0, are named constants in `history.py`: `RECORDS_LIMIT` = 500 revisions keep their records (a stroke drawn live counts as one), `RECORDS_SAVE_BYTES` = 1,000,000 bytes of object states counted as compact JSON (two to five times that on disk, where the file is indented) is the most a saved file holds of them, and `RECORD_LOG_LIMIT` = 2000 revisions keep their log entry.

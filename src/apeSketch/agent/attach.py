@@ -30,7 +30,13 @@ from collections.abc import Callable, Mapping
 from pathlib import Path
 from typing import Any, Final, cast
 
-from apeSketch.agent.bodies import DEFAULT_CLIENT, Detached, PageView, ToolError
+from apeSketch.agent.bodies import (
+    DEFAULT_CLIENT,
+    Detached,
+    PageView,
+    ToolError,
+    revert_refusal,
+)
 from apeSketch.agent.local import read_board
 from apeSketch.host.instance import InstancePaths, read_stamp, resolve_instance, same_root
 from apeSketch.types import Page
@@ -104,6 +110,8 @@ def http_error(status: int, body: dict[str, Any] | None, what: str) -> ToolError
             changed=data.get("changed", []),
             pages=data.get("pages", []),
         )
+    if data.get("error") == "revert_refused":
+        return revert_refusal(data, message)
     if status in (401, 403):
         return ToolError("REFUSED", f"{what}: the host refused ({status}): {message}")
     if status == 501:
@@ -371,6 +379,9 @@ class AttachBackend:
 
     def apply(self, body: dict[str, Any]) -> dict[str, Any]:
         return self._call_json("POST", "/api/ops", body)
+
+    def revert(self, body: dict[str, Any]) -> dict[str, Any]:
+        return self._call_json("POST", "/api/revert", body)
 
     def changes_since(self, rev: int) -> dict[str, Any]:
         return self._call_json("GET", f"/api/changes?since={rev}")

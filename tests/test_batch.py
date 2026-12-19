@@ -893,7 +893,9 @@ def test_the_journal_starts_at_load_without_a_saved_log() -> None:
     doc = _board()
     doc.apply_batch([_text("n-1")], author=A, note="one")
     saved = doc.to_dict()
-    assert sorted(saved) == ["active_page_id", "history", "pages", "revision", "schema", "units"]
+    assert sorted(saved) == [
+        "active_page_id", "history", "pages", "records", "revision", "schema", "units"
+    ]
     assert len(saved["history"]) == 7  # the batch is one record like any other
     del saved["history"]
     loaded = Document.from_dict(json.loads(json.dumps(saved)))
@@ -1528,5 +1530,7 @@ def test_real_board_takes_a_forty_object_agent_batch_or_none_of_it(real_board: P
     assert doc.page().get(theirs) is None
     # Saved again, it is still a v1 document: state plus the revision log.
     saved = json.loads(doc.to_json())
-    assert sorted(saved) == ["active_page_id", "history", "pages", "revision", "schema", "units"]
+    assert sorted(saved) == [
+        "active_page_id", "history", "pages", "records", "revision", "schema", "units"
+    ]
     assert Document.from_dict(saved).to_dict() == doc.to_dict()

@@ -14,7 +14,9 @@ shell over :func:`call`.
 ``REFUSED``
     The state said no: a local write while a host holds the board, another
     actor's object without ``allow_foreign`` (``error.foreign``), another
-    actor's claim, a credential the host refused.
+    actor's claim, a credential the host refused, a rollback the board cannot
+    do (``revert``: ``error.reason`` is ``conflict`` with ``error.changed``,
+    ``no_records``, ``reverted`` with ``error.reverted_by``, or ``empty``).
 ``STALE``
     ``base_revision`` is behind a change to something the batch touches.
     ``error.changed`` lists those ids and ``error.pages`` the pages changed as a
@@ -101,6 +103,25 @@ def failure(code: str, message: str, **detail: Any) -> Envelope:
     return envelope
 
 
+def revert_refusal(data: Mapping[str, Any], message: str) -> ToolError:
+    """A refused rollback (``session.error_response``'s ``revert_refused`` body) as a tool error.
+
+    ``INVALID_ARGUMENT`` for a revision that does not exist; otherwise
+    ``REFUSED`` with the reason and what it names (``changed``, ``reverted_by``).
+    """
+    reason = str(data.get("reason") or "")
+    if reason == "unknown":
+        return ToolError("INVALID_ARGUMENT", message, revision=data.get("revision"))
+    detail: dict[str, Any] = {"reason": reason, "revision": data.get("revision")}
+    if data.get("changed"):
+        detail["changed"] = data["changed"]
+    if data.get("pages"):
+        detail["pages"] = data["pages"]
+    if data.get("reverted_by") is not None:
+        detail["reverted_by"] = data["reverted_by"]
+    return ToolError("REFUSED", message, **detail)
+
+
 @dataclass(frozen=True, slots=True)
 class PageView:
     """One page as a backend read it: a private copy, its text layout and claims."""
@@ -142,6 +163,8 @@ class Backend(Protocol):
     ) -> tuple[bytes, int]: ...
 
     def apply(self, body: dict[str, Any]) -> dict[str, Any]: ...
+
+    def revert(self, body: dict[str, Any]) -> dict[str, Any]: ...
 
     def changes_since(self, rev: int) -> dict[str, Any]: ...
 
@@ -607,6 +630,20 @@ def _apply(backend: Backend, args: _Args) -> Envelope:
     return _ok({**result, "revision": result.get("rev"), "idempotency_key": key})
 
 
+def _revert(backend: Backend, args: _Args) -> Envelope:
+    rev = args.int_("rev", required=True)
+    note = args.text("note")
+    if "\n" in note or "\r" in note:
+        raise ToolError("INVALID_ARGUMENT", "revert: note must be one line")
+    body: dict[str, Any] = {
+        "rev": rev,
+        "note": note,
+        "allow_foreign": args.str_list("allow_foreign") or [],
+    }
+    result = backend.revert(body)
+    return _ok({**result, "revision": result.get("rev")})
+
+
 def _changes_since(backend: Backend, args: _Args) -> Envelope:
     rev = args.int_("rev", required=True)
     assert rev is not None
@@ -764,6 +801,23 @@ TOOLS: Final[tuple[ToolSpec, ...]] = (
             ["ops", "base_revision"],
         ),
         _apply,
+    ),
+    ToolSpec(
+        "revert",
+        "Roll one revision back as a new revision (rev: from apply's result or "
+        "changes_since). What it created goes, what it edited or erased is as before; "
+        "later ink and objects stay. Your own revisions need nothing more; another "
+        "actor's needs the changed ids in allow_foreign. REFUSED with reason conflict "
+        "names the ids a later revision changed; no_records: too old to roll back.",
+        _schema(
+            {
+                "rev": {"type": "integer", "minimum": 1},
+                "note": {"type": "string", "maxLength": 180},
+                "allow_foreign": {"type": "array", "items": {"type": "string"}},
+            },
+            ["rev"],
+        ),
+        _revert,
     ),
     ToolSpec(
         "find",

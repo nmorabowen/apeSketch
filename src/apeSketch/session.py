@@ -34,6 +34,7 @@ from apeSketch.errors import (
     DocumentError,
     IdempotencyConflict,
     RenderUnavailableError,
+    RevertError,
     StaleError,
 )
 from apeSketch.mathrender import Pins
@@ -55,6 +56,8 @@ _BATCH_FIELDS = frozenset(
     {"base_revision", "ops", "idempotency_key", "author", "note", "allow_foreign"}
 )
 
+_REVERT_FIELDS = frozenset({"rev", "author", "note", "allow_foreign"})
+
 
 def error_response(exc: DocumentError) -> tuple[int, dict[str, Any]]:
     """The HTTP status and JSON body for a refused write, the same on every transport.
@@ -62,6 +65,11 @@ def error_response(exc: DocumentError) -> tuple[int, dict[str, Any]]:
     - ``409 {"error": "stale", "revision", "changed", "pages"}``: read again, retry.
     - ``409 {"error": "idempotency_conflict", "idempotency_key"}``: the key was
       used for another batch.
+    - ``409 {"error": "revert_refused", "reason", "rev", "revision", "changed",
+      "pages", "reverted_by"?}``: a rollback the board refused (``RevertError``:
+      ``conflict`` names what a later revision changed, ``no_records`` and
+      ``reverted`` say why it cannot be tried again); ``404`` with the same body
+      for a revision that does not exist (``unknown``).
     - ``400 {"error": <message>}``, with ``index`` when one op of a batch is at
       fault and ``foreign`` when the batch needs ``allow_foreign``.
     - ``501 {"error", "code": "UNAVAILABLE", "index"?}``: the op needs an extra
@@ -81,6 +89,19 @@ def error_response(exc: DocumentError) -> tuple[int, dict[str, Any]]:
             "idempotency_key": exc.key,
             "message": str(exc),
         }
+    if isinstance(exc, RevertError):
+        refusal: dict[str, Any] = {
+            "error": "revert_refused",
+            "reason": exc.reason,
+            "rev": exc.rev,
+            "revision": exc.revision,
+            "changed": list(exc.changed),
+            "pages": list(exc.pages),
+            "message": str(exc),
+        }
+        if exc.reverted_by is not None:
+            refusal["reverted_by"] = exc.reverted_by
+        return (404 if exc.reason == "unknown" else 409), refusal
     body: dict[str, Any] = {"error": str(exc)}
     if isinstance(exc, BatchError):
         if exc.index is not None:
@@ -423,6 +444,91 @@ class SketchSession:
             "applied": len(result.ops),
         }
         return message, response
+
+    # ---- rolling a revision back (ADR 0016 A2)
+
+    def revert(
+        self,
+        rev: int,
+        *,
+        author: str = "",
+        note: str = "",
+        allow_foreign: Collection[str] = (),
+    ) -> dict[str, Any]:
+        """Roll revision ``rev`` back as one new revision (``Document.revert_batch``).
+
+        Returns ``{"rev", "reverted", "applied", "touched"}``: the new revision,
+        the one it rolled back, how many inverse ops ran and the ids they
+        touched per page. Refusals are ``RevertError`` and ``BatchError``
+        (``foreign``); nothing is changed or broadcast then.
+
+        Boards hear of it in one of two ways. A rollback that only takes away
+        what its revision created (the usual agent batch) goes out as an
+        ordinary ``batch`` of registered ops (``RevertResult.wire``: an
+        ``erase``), which a board applies without disturbing a stroke in
+        progress. Any other rollback puts object states back, which no wire op
+        can say (``apeSketch.revert``), so it goes out as one ``snapshot``:
+        every board redraws from the state, and today's board drops a stroke
+        or text edit in progress and its local undo history when it does.
+        """
+        with self._lock:
+            result = self.document.revert_batch(
+                rev, author=author, note=note, allow_foreign=allow_foreign
+            )
+            # As for a batch, the actor's claims on the pages it changed end with
+            # the commit (ADR 0016 §9).
+            touched = {*result.revision.touched, *result.revision.pages}
+            released = self.claim_store.release_committed(result.revision.author, touched)
+            if result.wire is None:
+                self.broadcast_snapshot()  # carries the claims that remain
+            else:
+                self._broadcast(
+                    {
+                        "type": "batch",
+                        "rev": result.rev,
+                        "author": result.revision.author,
+                        "note": result.revision.note,
+                        "ops": [op_to_dict(op) for op in result.wire],
+                    }
+                )
+                if released:
+                    self._broadcast_claims()
+            response: dict[str, Any] = {
+                "rev": result.rev,
+                "reverted": result.reverted,
+                "applied": len(result.ops),
+                "touched": {
+                    page_id: list(ids) for page_id, ids in result.revision.touched.items()
+                },
+            }
+        self._notify_change()
+        return response
+
+    def revert_payload(self, payload: Mapping[str, Any]) -> dict[str, Any]:
+        """Apply a ``POST /api/revert`` body: ``{rev, author?, note?, allow_foreign?}``."""
+        unknown = sorted(set(payload) - _REVERT_FIELDS)
+        if unknown:
+            raise BatchError(f"unknown revert field(s): {', '.join(unknown)}")
+        rev: object = payload.get("rev")
+        if not isinstance(rev, int) or isinstance(rev, bool):
+            raise BatchError("rev must be an int: the revision to roll back")
+        author: object = payload.get("author", "")
+        note: object = payload.get("note", "")
+        if not isinstance(author, str) or not isinstance(note, str):
+            raise BatchError("author and note must be strings")
+        if len(author) > AUTHOR_MAX:
+            raise BatchError(f"author must be at most {AUTHOR_MAX} characters")
+        allow_raw: object = payload.get("allow_foreign", [])
+        if not isinstance(allow_raw, list):
+            raise BatchError("allow_foreign must be a list of ids")
+        allow_foreign: list[str] = []
+        for item in cast("list[object]", allow_raw):
+            if not isinstance(item, str):
+                raise BatchError("allow_foreign must be a list of ids")
+            allow_foreign.append(item)
+        return self.revert(
+            rev, author=author.strip(), note=note, allow_foreign=allow_foreign
+        )
 
     # ---- claims (display only; ADR 0016 §9)
 

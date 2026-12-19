@@ -3,10 +3,11 @@ name: apesketch-board
 description: >
   How to work on an apeSketch board as an agent, beside a person drawing on a
   tablet and other agents: through the MCP server `python -m apeSketch.agent`
-  (tools session_list/open/new/save/rename, page_get, render, apply, find,
-  changes_since, wait_for_change, measure, claim, release, reattach). Use it to
-  read a board, place text, ink and pictures without overlap, answer the
-  person, wait for their ink, and handle STALE, REFUSED and DETACHED. Not for
+  (tools session_list/open/new/save/rename, page_get, render, apply, revert,
+  find, changes_since, wait_for_change, measure, claim, release, reattach). Use
+  it to read a board, place text, ink and pictures without overlap, answer the
+  person, wait for their ink, undo a batch, and handle STALE, REFUSED and
+  DETACHED. Not for
   changing apeSketch's own code: that is the repo's AGENTS.md and the
   apesketch-board-feature skill.
 ---
@@ -63,9 +64,38 @@ python -m apeSketch.agent --file <board.ape> --client <your name>
 | `STALE` | Someone changed what your batch touches since `base_revision`. `error.changed` names the ids (a part of a table as `table/row/col`), `error.pages` whole pages | `page_get(ids=changed)` only, re-plan around them, apply again on the new revision. **At most 3 retries**, backing off a moment each time; then stop and report what kept changing |
 | `REFUSED` with `foreign` | Those ids are another actor's | Leave them. Change one only when the person asked, naming it in `allow_foreign` and saying why in `note` |
 | `REFUSED` | Local mode while a host holds the board; another's claim; a credential refused | Read the message. Local mode: restart the server so it attaches |
+| `REFUSED` with `reason` | A `revert` the board cannot do: `conflict` (`error.changed`: someone changed those since), `no_records` (too old), `reverted` (already undone, by `error.reverted_by`), `empty` | Do not retry. See "Undoing a batch" |
 | `DETACHED` | The host stopped or restarted; your actor died with it | `reattach` (a new actor), then read again before writing. Never write blind |
 | `INVALID_ARGUMENT` | Your call or an op is wrong; `error.index` names the op | Fix it. Nothing was applied |
 | `UNAVAILABLE` | Renderer missing (math needs the `[math]` extra), or a save failed | Report it; write math as plain text instead |
+
+## Undoing a batch
+
+`revert(rev)` rolls one revision back as a **new** revision: what it created
+goes, what it edited or erased is as it was, each object back at its place in
+the stack. Nothing else changes, so ink drawn since stays. `rev` is the `rev`
+your `apply` returned, or one from `changes_since`. Use it when the person
+says "undo that" or when `render` shows your batch came out wrong; do not
+erase by hand what a `revert` puts back exactly.
+
+- **Your own revisions** need nothing more. **Another actor's** (a person's,
+  another agent's, your own from before a `reattach`) needs every id it would
+  change that you did not create in `allow_foreign`: the refusal's
+  `error.foreign` lists them. Only when the person asked.
+- `reason: conflict`: a later revision changed something that revision
+  touched; `error.changed` names it (a table cell as `table/row/col`; other
+  cells of the same table are no conflict). Roll the later revision back
+  first if it is yours, newest first, or fix the page with a normal `apply`.
+- `reason: no_records`: the board keeps before and after states for its
+  newest 500 revisions (fewer after a restart when they are large); older
+  ones, and boards saved by an older version, cannot be rolled back.
+- `reason: reverted`: it was already rolled back. To bring it back, `revert`
+  the rollback (`error.reverted_by`).
+- A stroke drawn live is one revision: the one that ended it.
+- Undoing a batch that only added objects is quiet on the boards. One that
+  edited or erased makes every board reload the page, which cuts a stroke the
+  person is drawing at that moment: say so first, or wait until they pause.
+- Add a `note` saying why; history shows `revert r<rev>: <note>`.
 
 ## Working beside people and agents
 

@@ -35,7 +35,7 @@ from pathlib import Path
 from typing import Any, cast
 
 from apeSketch import export
-from apeSketch.agent.bodies import DEFAULT_CLIENT, PageView, ToolError
+from apeSketch.agent.bodies import DEFAULT_CLIENT, PageView, ToolError, revert_refusal
 from apeSketch.assets import AssetStore
 from apeSketch.claims import ClaimError
 from apeSketch.document import Document
@@ -185,6 +185,8 @@ def _authors(document: Document) -> list[str]:
 def document_error(exc: DocumentError) -> ToolError:
     """A Document refusal as a tool error, with the same detail as the host's answer."""
     status, body = error_response(exc)
+    if body.get("error") == "revert_refused":
+        return revert_refusal(body, str(exc))
     if status == 409 and body.get("error") == "stale":
         return ToolError(
             "STALE",
@@ -443,6 +445,15 @@ class LocalBackend:
         self._writable()
         try:
             result = self.session.apply_batch_payload({**body, "author": self.actor})
+        except DocumentError as exc:
+            raise document_error(exc) from None
+        saved = self._save()
+        return {**result, "saved": saved}
+
+    def revert(self, body: dict[str, Any]) -> dict[str, Any]:
+        self._writable()
+        try:
+            result = self.session.revert_payload({**body, "author": self.actor})
         except DocumentError as exc:
             raise document_error(exc) from None
         saved = self._save()

@@ -2,7 +2,7 @@
   "$schema": "https://json-schema.org/draft/2020-12/schema",
   "$id": "https://nmorabowen.github.io/apeSketch/schema/batch.v1.json",
   "title": "apeSketch batch, schema v1",
-  "description": "An atomic batch of ops (ADR 0016 decisions 3 and 9). The root is the request: the body of POST /api/ops, and of the WebSocket message {\"type\": \"batch\", ...}. The batch commits as one revision with one broadcast, or not at all. $defs hold the other shapes: result (200), stale and idempotency_conflict (409), refusal (400), broadcast (what every client receives), ws_result and ws_error (what the WebSocket sender receives), and revision / changes (Document.changes_since). Ops inside a batch are ops.v1.json ops plus two id forms that exist only in a batch: \"\" for a new object's id (the host assigns one) and \"$<k>\" for the id op k of the same batch created.",
+  "description": "An atomic batch of ops (ADR 0016 decisions 3 and 9). The root is the request: the body of POST /api/ops, and of the WebSocket message {\"type\": \"batch\", ...}. The batch commits as one revision with one broadcast, or not at all. $defs hold the other shapes: result (200), stale and idempotency_conflict (409), refusal (400), broadcast (what every client receives), ws_result and ws_error (what the WebSocket sender receives), revision / changes (Document.changes_since), and revert_request / revert_result / revert_refused (POST /api/revert, which rolls one revision back). Ops inside a batch are ops.v1.json ops plus two id forms that exist only in a batch: \"\" for a new object's id (the host assigns one) and \"$<k>\" for the id op k of the same batch created.",
   "$ref": "#/$defs/request",
   "$defs": {
     "revision_number": {
@@ -242,7 +242,7 @@
       "properties": {
         "error": {
           "type": "string",
-          "not": { "enum": ["stale", "idempotency_conflict"] }
+          "not": { "enum": ["stale", "idempotency_conflict", "revert_refused"] }
         },
         "index": { "type": "integer", "minimum": 0 },
         "foreign": { "type": "array", "items": { "type": "string" }, "minItems": 1 },
@@ -324,9 +324,58 @@
             "uniqueItems": true
           }
         },
-        "pages": { "type": "array", "items": { "type": "string" }, "uniqueItems": true }
+        "pages": { "type": "array", "items": { "type": "string" }, "uniqueItems": true },
+        "reverts": {
+          "description": "Present on a rollback: the revision this one rolled back (POST /api/revert).",
+          "type": "integer",
+          "minimum": 1
+        }
       },
       "required": ["rev", "kind", "author", "note", "ops", "touched", "pages"],
+      "additionalProperties": false
+    },
+    "revert_request": {
+      "description": "The body of POST /api/revert (ADR 0016 A2): roll revision rev back as one new revision. What rev created goes, what it edited or erased is as before; nothing else is touched. An agent rolls back its own revisions; for another actor's, allow_foreign lists each object the rollback changes that the agent did not create. A person may roll back any revision. Clients then receive a broadcast (a rollback that only removes what rev created, as an erase) or, when object states are put back, a snapshot.",
+      "type": "object",
+      "properties": {
+        "rev": { "type": "integer", "minimum": 1 },
+        "author": { "type": "string", "maxLength": 120 },
+        "note": { "type": "string", "maxLength": 180 },
+        "allow_foreign": { "type": "array", "items": { "type": "string" } }
+      },
+      "required": ["rev"],
+      "additionalProperties": false,
+      "examples": [{ "rev": 42 }]
+    },
+    "revert_result": {
+      "description": "200: the rollback committed as revision rev (its journal record has reverts: reverted, and the note \"revert r<reverted>\"). applied counts the inverse ops; touched maps a page id to the ids it changed.",
+      "type": "object",
+      "properties": {
+        "rev": { "$ref": "#/$defs/revision_number" },
+        "reverted": { "type": "integer", "minimum": 1 },
+        "applied": { "type": "integer", "minimum": 1 },
+        "touched": {
+          "type": "object",
+          "additionalProperties": { "type": "array", "items": { "type": "string" } }
+        }
+      },
+      "required": ["rev", "reverted", "applied", "touched"],
+      "additionalProperties": false
+    },
+    "revert_refused": {
+      "description": "409 (404 when reason is unknown): the rollback was refused and nothing changed. reason: conflict (a later revision changed something rev created, edited or erased: changed names the ids, pages the pages whose background changed again), no_records (rev is live ink, or its records are past the bounds a board keeps), reverted (already rolled back, by reverted_by), empty (rev changed nothing), unknown (no such revision). revision is the current revision. A rollback that needs allow_foreign is a refusal (400) with foreign.",
+      "type": "object",
+      "properties": {
+        "error": { "const": "revert_refused" },
+        "reason": { "enum": ["conflict", "no_records", "reverted", "empty", "unknown"] },
+        "rev": { "type": "integer" },
+        "revision": { "$ref": "#/$defs/revision_number" },
+        "changed": { "type": "array", "items": { "type": "string" } },
+        "pages": { "type": "array", "items": { "type": "string" } },
+        "reverted_by": { "type": "integer", "minimum": 1 },
+        "message": { "type": "string" }
+      },
+      "required": ["error", "reason", "rev", "revision", "changed", "pages"],
       "additionalProperties": false
     },
     "changes": {

@@ -162,6 +162,14 @@ actor tag is cut and hashed (`ops._base.part_tag`) so `<tag>-<n>` stays
 within the 64 characters of `PART_ID_RE`. Position is given by `before` (the id the new row
 or column goes in front of; none appends), never by a number.
 
+**Rolling parts back.** A rollback (`Document.revert_batch`, ADR 0016 A2)
+puts a whole object back as its revision found it. A kind whose parts are
+written by several writers gives `KindSpec.restore_parts(obj, before, parts)`
+instead (`kinds/table.py`, `table_restore_parts`): it puts back only the
+parts the revision touched, from the recorded `before`, so the cells others
+wrote since stay. Without the hook, a later write anywhere in the object
+would be lost by the rollback of an earlier one.
+
 **Part ids.** A footprint names a part of an object with a path under the
 object's id (`ops._base.part_id`, separator `/`, which no id may contain:
 `require_id` refuses `/` in every object and group id an op names, since the
