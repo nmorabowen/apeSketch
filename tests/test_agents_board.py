@@ -18,10 +18,14 @@ from typing import Any
 import pytest
 
 import apeSketch.host
+from livehost import LiveHost
+from revkit import HUMAN, A, text
+from revkit import board as a_board
 
 NODE = shutil.which("node")
 STATIC = Path(apeSketch.host.__file__).parent / "static"
 SCRIPT = Path(__file__).parent / "js" / "agents_board.mjs"
+ROWS = Path(__file__).parent / "js" / "agent_rows.mjs"
 
 pytestmark = pytest.mark.skipif(NODE is None, reason="node is not installed")
 
@@ -71,13 +75,38 @@ def test_the_panel_lists_agent_batches_that_can_still_be_undone(board: dict[str,
     assert board["ago"] == ["just now", "30 s ago", "5 min ago", "3 h ago", "", ""]
 
 
+def test_a_chain_of_rollbacks_is_read_to_where_the_batch_is_now(board: dict[str, Any]) -> None:
+    # [rev, the revision Undo sends, the rollback that brought the batch back]
+    chain = board["chain"]
+    assert chain["plain"] == [[5, 5, None]]
+    assert chain["gone"] == []  # r6 took it back
+    assert chain["back"] == [[5, 7, 7]]  # r7 took r6 back: on the board, undone by rolling r7 back
+    assert chain["gone_again"] == []  # r8 took r7 back: it is off the board, whatever r7 says
+    assert chain["back_again"] == [[5, 9, 9]]
+    assert "rolls r7 back" in chain["title"] and chain["title"].startswith("Undo r5 again")
+    assert chain["title_plain"].startswith("Undo r9: take back")
+    assert chain["done"] == "undid r5 again (rolled back r7): a#1: note 5"
+
+
+def test_undo_of_a_batch_brought_back_rolls_back_its_last_rollback(board: dict[str, Any]) -> None:
+    chained = board["chained"]
+    assert chained["when"] == "r5 · back since r7 · 2 objects"
+    assert "rolls r7 back" in chained["title"]
+    # The refusal names the revision the host was asked for, as the host's own message does.
+    assert chained["refused"].startswith("Can't undo r7: object o5 was changed afterwards")
+    assert chained["asked"] == [7, 7]  # never r5: the host refuses it as already rolled back
+    assert chained["status"] == "undid r5 again (rolled back r7): a#1: note 5"
+    assert chained["rows_after"] == []  # r5 is off the board again
+
+
 def test_a_refusal_is_said_in_plain_words_naming_the_object(board: dict[str, Any]) -> None:
     said = board["refusal"]
     assert said["conflict"] == (
         "Can't undo r7: text t1 \"Dead load second line i…\", gone (not on the page now) "
         "was changed afterwards by a later edit. Undo that edit first, or fix it by hand."
     )
-    assert "the background of page p0" in said["background"]
+    # Its background or the page itself (its name, its place): the host names the page.
+    assert said["background"].startswith("Can't undo r7: page p0 was changed afterwards")
     assert said["many"].count("and 2 more") == 1
     assert "too old" in said["old"] and "r12" in said["reverted"]
     assert "nothing to undo" in said["empty"] and "not in this board's history" in said["unknown"]
@@ -101,3 +130,62 @@ def test_the_panel_undoes_a_batch_and_reports_a_refusal(board: dict[str, Any]) -
     assert "Can't undo r2" in refused["note"] and "(selected on the page)" in refused["note"]
     assert panel["failed"].startswith("Can't undo r2")
     assert panel["still_rows"] >= 1
+
+
+def _rows(host: LiveHost) -> list[dict[str, Any]]:
+    """The panel's rows for the host's journal, as ``board.js`` reads it."""
+    assert NODE is not None
+    status, changes = host.get("/api/changes?since=0")
+    assert status == 200, changes
+    done = subprocess.run(
+        [NODE, str(ROWS), str(STATIC)],
+        input=json.dumps(changes["revisions"]),
+        capture_output=True,
+        encoding="utf-8",
+        timeout=60,
+        check=False,
+    )
+    assert done.returncode == 0, done.stderr
+    rows: list[dict[str, Any]] = json.loads(done.stdout)
+    return rows
+
+
+def test_the_panel_and_the_host_agree_along_a_chain_of_rollbacks(tmp_path: Path) -> None:
+    """r is rolled back, brought back, rolled back again: at each step the panel lists
+    what is on the board and sends the revision the host accepts."""
+    with LiveHost(tmp_path / "root", document=a_board()) as host:
+        document = host.session.document
+
+        def revert(rev: int) -> tuple[int, dict[str, Any]]:
+            return host.post("/api/revert", {"rev": rev, "author": HUMAN})
+
+        batch = document.apply_batch([text("a-note", "by the agent", 700)], author=A).rev
+        assert [(row["rev"], row["target"], row["backBy"]) for row in _rows(host)][0] == (
+            batch,
+            batch,
+            None,
+        )
+        status, first = revert(batch)
+        assert status == 200 and document.page().get("a-note") is None
+        assert batch not in [row["rev"] for row in _rows(host)]  # off the board: not listed
+
+        status, second = revert(first["rev"])  # the person brings it back
+        assert status == 200 and document.page().get("a-note") is not None
+        row = next(row for row in _rows(host) if row["rev"] == batch)
+        assert (row["target"], row["backBy"]) == (second["rev"], second["rev"])
+        assert f"rolls r{second['rev']} back" in row["title"]
+        # The batch itself is refused, and the host names the same revision the panel sends.
+        status, refused = revert(batch)
+        assert status == 409 and refused["reason"] == "reverted"
+        assert f"roll back revision {second['rev']} to undo it again" in refused["message"]
+
+        status, third = revert(row["target"])
+        assert status == 200, third
+        assert document.page().get("a-note") is None
+        assert batch not in [row["rev"] for row in _rows(host)]
+        # And once more round: four rollbacks on it, so it is on the board again.
+        status, fourth = revert(third["rev"])
+        assert status == 200 and document.page().get("a-note") is not None
+        row = next(row for row in _rows(host) if row["rev"] == batch)
+        assert row["target"] == fourth["rev"]
+        assert revert(row["target"])[0] == 200 and document.page().get("a-note") is None

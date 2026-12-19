@@ -15,7 +15,10 @@ what the boards are sent).
 ``GET /api/history?page=&limit=&before=`` lists the recorded revisions newest
 first (``historylog.history_page``) and ``POST /api/history/restore {rev, page?,
 author?, note?, allow_foreign?}`` makes one page look as it did after a revision,
-as one new revision (``SketchSession.restore``).
+as one new revision (``SketchSession.restore``). ``POST /api/history/purge
+{"confirm": true}`` forgets the history for good, here and in the saved file; it
+takes the room token (a person at the board) and is refused to every agent.
+``GET /api/export/json`` leaves the recorded states out unless ``?history=1``.
 
 For agents (spec 0.7): ``GET /api/changes?since=N`` (the revision journal),
 ``GET /api/wait?rev=N&timeout=s`` (long-poll until the revision moves),
@@ -557,7 +560,12 @@ class SessionHttpHandler(BaseHTTPRequestHandler):
             self._send_render(path[len("/api/export/") :], parse_qs(parsed.query))
             return
         if path == "/api/export/json":
-            payload = self.server.session.document.to_dict()
+            # The board as it is. The recorded revisions hold what was erased from it
+            # (ADR 0016 A2), so an export carries them only when asked: ?history=1.
+            wants = parse_qs(parsed.query).get("history", [""])[-1].lower()
+            payload = self.server.session.document.to_dict(
+                records=wants in ("1", "true", "yes")
+            )
             raw = canonical_json(payload).encode("utf-8")
             self.send_response(200)
             self.send_header("Content-Type", "application/json; charset=utf-8")
@@ -829,6 +837,32 @@ class SessionHttpHandler(BaseHTTPRequestHandler):
             try:
                 payload = self.server.auth.stamp_batch(caller, self._read_json_object())
                 self._send_json(200, self.server.session.revert_payload(payload))
+            except json.JSONDecodeError:
+                self._send_json(400, {"error": "invalid JSON"})
+            except AuthError as exc:
+                self._send_auth_error(exc)
+            except DocumentError as exc:
+                self._send_json(*error_response(exc))
+            return
+        if parsed.path == "/api/history/purge":
+            # Forget the history for good: the journal, the log and every record, here
+            # and in the saved file (ADR 0016 A2). A person's call, never an agent's:
+            # 200 {purged, revision}; 403 for an agent; 400 without {"confirm": true}.
+            try:
+                payload = self._read_json_object()
+                if caller.kind != "room":
+                    raise AuthError(
+                        403,
+                        "only a person at the board may purge its history; "
+                        "an agent cannot (ask the person to do it from the history panel)",
+                    )
+                if payload.get("confirm") is not True or set(payload) - {"confirm"}:
+                    raise DocumentError(
+                        'purging the history cannot be undone: send {"confirm": true}'
+                    )
+                answer = self.server.session.purge_history()
+                self.server.flush_autosave()  # the saved journal and records go now
+                self._send_json(200, answer)
             except json.JSONDecodeError:
                 self._send_json(400, {"error": "invalid JSON"})
             except AuthError as exc:

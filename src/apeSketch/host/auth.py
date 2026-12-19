@@ -24,9 +24,9 @@ import ipaddress
 import re
 import secrets
 import threading
-from collections.abc import Callable, Iterable, Mapping
+from collections.abc import Iterable, Mapping, Sequence
 from dataclasses import dataclass
-from typing import Any, Literal, cast
+from typing import Any, Literal, Protocol, cast
 
 from apeSketch.errors import DocumentError
 from apeSketch.ops._base import AGENT_PREFIX, actor_tag, is_agent
@@ -73,6 +73,12 @@ class Caller:
 
     kind: CallerKind
     actor: str | None = None
+
+
+class MayRestore(Protocol):
+    """``Document.may_restore``: whether an op of ``batch`` only brings back what was erased."""
+
+    def __call__(self, data: Mapping[str, Any], batch: Sequence[object] | None = None) -> bool: ...
 
 
 def is_loopback(address: str) -> bool:
@@ -238,11 +244,10 @@ class HostAuth:
             return sorted(self._actors)
 
     def _board_authors(self) -> list[str]:
-        document = self.session.document
-        names: list[str] = [record.author for record in document.changes_since(0).revisions]
-        for page in document.pages():
-            names.extend(obj.author for obj in page.objects())
-        return names
+        # The recorded log and its records too, not only the journal and the page: an
+        # actor that still owns a revision which can be rolled back is never handed out
+        # again (the new agent would roll it back as its own).
+        return sorted(self.session.document.authors())
 
     # ---- authors
 
@@ -250,7 +255,7 @@ class HostAuth:
         self,
         caller: Caller,
         payload: Mapping[str, Any],
-        may_restore: Callable[[Mapping[str, Any]], bool] | None = None,
+        may_restore: MayRestore | None = None,
     ) -> dict[str, Any]:
         """A batch body with the verified author: the actor's, or a checked claim."""
         body = dict(payload)
@@ -279,21 +284,24 @@ class HostAuth:
         self,
         caller: Caller,
         ops: Iterable[object],
-        may_restore: Callable[[Mapping[str, Any]], bool] | None = None,
+        may_restore: MayRestore | None = None,
     ) -> None:
         """Refuse an op that names an ``agent:`` author it was not verified as.
 
         One exception, ``may_restore``: an op that only re-creates an object the
         document erased, with the id and the author it had (a person's undo of
-        erasing an agent's object).
+        erasing an agent's object). It is handed the whole message too: an undo
+        brings an object back and then its group, frame and lock, and the
+        objects of a deleted page after the ``add_page`` that makes it again.
         """
-        for op in ops:
+        batch = list(ops)
+        for op in batch:
             if not isinstance(op, dict):
                 continue
             data = cast("dict[str, Any]", op)
             author: object = data.get("author")
             if isinstance(author, str) and is_agent(author) and author != caller.actor:
-                if may_restore is not None and may_restore(data):
+                if may_restore is not None and may_restore(data, batch):
                     continue
                 raise _claim(author)
 

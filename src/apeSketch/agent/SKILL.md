@@ -88,14 +88,31 @@ erase by hand what a `revert` puts back exactly.
   `error.foreign` lists them. Only when the person asked.
 - `reason: conflict`: a later revision changed something that revision
   touched; `error.changed` names it (a table cell as `table/row/col`; other
-  cells of the same table are no conflict). Roll the later revision back
+  cells of the same table are no conflict), `error.pages` a page whose
+  background, name or place changed again. Roll the later revision back
   first if it is yours, newest first, or fix the page with a normal `apply`.
+  A later batch that changed nothing (it set a value the object already had)
+  is no conflict.
+- A rollback never brings back a reference that no longer holds. It is a
+  `conflict` too when an object it would put back names one that is gone or
+  taken since: a frame whose child was erased or is in another frame now, a
+  connector, dimension or scale bound to an erased object. `error.changed`
+  names the object referred to and `error.message` says which reference.
+  Put that object back first (roll back what erased it), or redraw by hand.
 - `reason: no_records`: the board keeps before and after states for its
-  newest 500 revisions (fewer after a restart when they are large); older
-  ones, and boards saved by an older version, cannot be rolled back.
+  newest 500 revisions, fewer when they are large (about 128 MB of them in
+  memory, 1 MB in a saved file, so fewer still after a restart); older
+  ones, boards saved by an older version, and everything from before the
+  person purged the history, cannot be rolled back.
 - `reason: reverted`: it was already rolled back. To bring it back, `revert`
-  the rollback (`error.reverted_by`).
-- A stroke drawn live is one revision: the one that ended it.
+  the rollback (`error.reverted_by`). When it was rolled back and brought
+  back since, `error.message` names the revision to `revert` to undo it
+  again (the last rollback of the chain), not the batch itself.
+- A stroke drawn live is one revision: the one that ended it. Your batch must
+  end every stroke it draws live (`begin_stroke` / `append_points` then
+  `end_stroke`), or it is refused (`INVALID_ARGUMENT`, `error.index`): an
+  open stroke belongs to no revision and could not be rolled back. Draw with
+  `add_stroke` instead.
 - A rollback never makes a board reload. A board applies it in place, like any
   other change by someone else: a stroke or text the person is writing at that
   moment, and their own undo history, stay as they are. (A person can also
@@ -108,7 +125,10 @@ erase by hand what a `revert` puts back exactly.
 `history(page?, limit?, before?)` lists the recorded revisions, newest first:
 `rev`, `author`, `note`, `time` (epoch seconds, `null` for a revision the host
 did not see made: the time is not saved), `touched` ids per page,
-`revertible` (records kept, not already rolled back) and `restorable`.
+`revertible` (a `revert` of it would go through now: records kept, something
+to undo, not rolled back, nothing changed or re-parented since; you may still
+need `allow_foreign`) and `restorable`. An entry of a reloaded board may list
+only some ids, with `touched_more` counting the rest per page.
 `page` keeps the revisions that touched that page; `before` (a `rev`, the
 answer's `next_before`) pages back. A stroke drawn live is one entry.
 
@@ -121,16 +141,24 @@ not cover adding or removing pages).
 
 - It undoes **everyone's** work on the page since `rev`, the person's ink
   included, so it needs every object it would change that you did not create
-  in `allow_foreign` (the refusal's `error.foreign` lists them). Do it only
-  when the person asked, and tell them which `rev` and why.
+  in `allow_foreign` (the refusal's `error.foreign` lists them), those it
+  only moves in the draw order too. Do it only when the person asked, and
+  tell them which `rev` and why.
 - `REFUSED` `no_records`: a revision that changed the page has lost its
   records; `error.message` names it and the oldest `rev` the page can still be
   restored to. `empty`: nothing changed since `rev`. `INVALID_ARGUMENT`: `rev`
   is not in the log (live ink is one entry, the revision that ended it).
-- Like an undo that edits, a restore that is not only removal makes every board
-  reload the page and cuts a stroke in progress: say so first.
+- Like a rollback, a restore never makes a board reload: boards apply it in
+  place.
 - Prefer `revert(rev)` for "undo my last batch"; use `restore` for "put the
   page back as it was after r12".
+- **The history holds what was erased.** Each recorded revision keeps the
+  objects it changed as they were, and the saved file carries them. A person
+  can drop all of it from the board's history panel ("Forget history", or
+  `POST /api/history/purge` with the room token); the host refuses an agent
+  that asks, so never try: tell the person where the button is. An export
+  (`GET /api/export/json`) leaves those states out unless it is asked for
+  them (`?history=1`).
 
 ## Working beside people and agents
 

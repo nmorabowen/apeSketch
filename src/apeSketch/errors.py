@@ -77,9 +77,13 @@ class RevertError(DocumentError):
     ``reverted``
         The revision was already rolled back, by revision ``reverted_by``.
     ``conflict``
-        A later revision changed something this one created, edited or erased.
-        ``changed`` names those ids and ``pages`` the pages whose background
-        changed again; ``revision`` is the Document's current revision.
+        A later revision changed something this one created, edited or erased,
+        or what the rollback would bring back refers to something that no
+        longer holds (a frame's child that is gone or in another frame, an end
+        bound to an erased object: ``apeSketch.revert``, "References").
+        ``changed`` names those ids (for a reference, the object referred to)
+        and ``pages`` the pages whose background, name or place changed again;
+        ``revision`` is the Document's current revision.
     """
 
     def __init__(

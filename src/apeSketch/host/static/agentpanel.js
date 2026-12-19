@@ -30,11 +30,33 @@ export function shortActor(author) {
 }
 
 /**
+ * The rollbacks stacked on revision `rev`, oldest first: the revision that
+ * rolled it back, the one that rolled that one back, and so on.
+ * `revertedBy` maps a revision to the revision that rolled it back.
+ */
+export function revertChain(revertedBy, rev) {
+  const chain = [];
+  const seen = new Set([rev]);
+  let at = revertedBy.get(rev);
+  while (at !== undefined && !seen.has(at)) {
+    chain.push(at);
+    seen.add(at);
+    at = revertedBy.get(at);
+  }
+  return chain;
+}
+
+/**
  * The agent batches that can still be undone, newest first.
  *
- * `revisions` is `GET /api/changes`'s list. A rollback is not listed, and a
- * batch a rollback took back is not either, unless that rollback was itself
- * rolled back (the batch is on the board again).
+ * `revisions` is `GET /api/changes`'s list. A rollback is not listed. A batch
+ * that was rolled back is read through the whole chain of rollbacks on it
+ * (r5 rolled back by r6, r6 by r7, r7 by r8...): an odd number of them and
+ * its work is off the board, so it is not listed; an even number and it is
+ * on the board again. The host will not roll the batch itself back twice, so
+ * the way to undo it again is to roll back the last rollback of the chain:
+ * `target` is the revision to send (`rev` itself for a batch never rolled
+ * back), and `backBy` that last rollback, or null.
  */
 export function recentAgentBatches(revisions, limit = PANEL_LIMIT) {
   const revertedBy = new Map();
@@ -45,12 +67,15 @@ export function recentAgentBatches(revisions, limit = PANEL_LIMIT) {
   for (let i = (revisions || []).length - 1; i >= 0 && out.length < limit; i--) {
     const r = revisions[i];
     if (!r || !isAgent(r.author) || typeof r.reverts === "number") continue;
-    const by = revertedBy.get(r.rev);
-    if (by !== undefined && !revertedBy.has(by)) continue; // taken back and still gone
+    const chain = revertChain(revertedBy, r.rev);
+    if (chain.length % 2 === 1) continue; // taken back and still gone
+    const backBy = chain.length ? chain[chain.length - 1] : null;
     let objects = 0;
     for (const ids of Object.values(r.touched || {})) objects += ids.length;
     out.push({
       rev: r.rev,
+      target: backBy === null ? r.rev : backBy,
+      backBy,
       author: r.author,
       who: shortActor(r.author),
       note: r.note || "",
@@ -59,6 +84,24 @@ export function recentAgentBatches(revisions, limit = PANEL_LIMIT) {
     });
   }
   return out;
+}
+
+/** What the Undo button of `row` does, in words (its tooltip). */
+export function undoTitle(row) {
+  if (row.backBy === null || row.backBy === undefined) {
+    return `Undo r${row.rev}: take back what ${row.who} did in this batch`;
+  }
+  return (
+    `Undo r${row.rev} again: it was undone and brought back by r${row.backBy}, ` +
+    `so this rolls r${row.backBy} back`
+  );
+}
+
+/** What the panel says once the host rolled `row` back. */
+export function undoneText(row) {
+  const what = `${row.who}${row.note ? `: ${row.note}` : ""}`;
+  if (row.backBy === null || row.backBy === undefined) return `undid r${row.rev}: ${what}`;
+  return `undid r${row.rev} again (rolled back r${row.backBy}): ${what}`;
 }
 
 /** "just now", "3 min ago", "2 h ago" for `ms` milliseconds, or "" when it is unknown. */
@@ -102,7 +145,7 @@ export function refusalText(status, body, rev, labelOf) {
     switch (b.reason) {
       case "conflict": {
         const names = (b.changed || []).map(labelOf);
-        const pages = (b.pages || []).map((id) => `the background of page ${id}`);
+        const pages = (b.pages || []).map((id) => `page ${id}`);
         const what = nameList([...names, ...pages]) || "something it changed";
         return (
           `Can't undo r${rev}: ${what} was changed afterwards by a later edit. ` +
@@ -182,13 +225,14 @@ export function createAgentPanel(host) {
       when.className = "when";
       const age = arrived.has(row.rev) ? agoText(now - arrived.get(row.rev)) : "";
       const count = `${row.objects} object${row.objects === 1 ? "" : "s"}`;
-      when.textContent = [`r${row.rev}`, count, age].filter(Boolean).join(" · ");
+      const back = row.backBy == null ? "" : `back since r${row.backBy}`;
+      when.textContent = [`r${row.rev}`, back, count, age].filter(Boolean).join(" · ");
       meta.append(name, when);
       const button = document.createElement("button");
       button.type = "button";
       button.className = "agent-undo";
       button.textContent = index === 0 ? "Undo last" : "Undo";
-      button.title = `Undo r${row.rev}: take back what ${row.who} did in this batch`;
+      button.title = undoTitle(row);
       button.disabled = busy;
       button.addEventListener("click", () => undo(row));
       item.append(meta, button);
@@ -211,12 +255,15 @@ export function createAgentPanel(host) {
     busy = true;
     render();
     try {
-      const { status, body } = await host.revert(row.rev);
+      // The revision the host is asked to roll back: the batch, or the rollback
+      // that brought it back (the refusal names that one too, as the host does).
+      const target = row.target == null ? row.rev : row.target;
+      const { status, body } = await host.revert(target);
       if (status === 200) {
-        say(`undid r${row.rev}: ${row.who}${row.note ? `: ${row.note}` : ""}`, false);
+        say(undoneText(row), false);
       } else {
         const ids = refusalIds(body);
-        let text = refusalText(status, body, row.rev, host.labelOf);
+        let text = refusalText(status, body, target, host.labelOf);
         const found = ids.length ? host.selectIds(ids) : 0;
         if (found) text += ` (selected on the page)`;
         say(text, true);

@@ -19,16 +19,28 @@ keeps each object it created, edited or erased as it was before and after
 recorded once, by its ``end_stroke``; ``begin_stroke`` and ``append_points``
 record nothing. Such a revision is a *recorded* revision and has a second log
 of its own (``History.recorded_log``), so a batch stays in reach however much
-ink is drawn after it. Three bounds, oldest dropped first:
+ink is drawn after it. The bounds, oldest dropped first:
 
 - the newest ``RECORD_LOG_LIMIT`` recorded revisions keep their log entry
   (author, note, touched ids);
 - the newest ``RECORDS_LIMIT`` of them keep their records, in memory and in
   a save;
-- a save writes at most ``RECORDS_SAVE_BYTES`` of records (:func:`save_records`).
+- the records in memory weigh at most ``RECORDS_MEMORY_BYTES``, an estimate
+  (:func:`approx_bytes`), the newest revision's always kept;
+- a save writes at most ``RECORDS_SAVE_BYTES`` of records and
+  ``RECORD_LOG_SAVE_BYTES`` of touched ids in its log (:func:`save_records`).
 
 A revision past a bound keeps its log entry and loses its records: it can no
 longer be rolled back, and the host says so.
+
+**What stands in the way of a rollback.** :meth:`History.touched_after` and
+:meth:`History.pages_after` say what later revisions changed of what one
+revision touched. Only a revision that *changed* an object counts: one whose
+records do not hold the object (it named it and left it as it was, a no-op
+``set_lock`` say) is no obstacle, and neither is a revision rolled back since.
+
+A person may empty all of it (:meth:`History.purge`, ``Document.purge_history``):
+the states the records keep include what was erased from the board.
 """
 
 from __future__ import annotations
@@ -37,7 +49,7 @@ import json
 import logging
 import time
 from collections import deque
-from collections.abc import Iterable, Mapping, Sequence
+from collections.abc import Collection, Iterable, Iterator, Mapping, Sequence
 from dataclasses import dataclass, field
 from itertools import islice
 from types import MappingProxyType
@@ -69,12 +81,28 @@ page still holds it costs nothing: it is saved as a reference to the page
 RECORD_LOG_LIMIT = 2000
 """Recorded revisions whose log entry (author, note, touched ids) is kept at all."""
 
+RECORDS_MEMORY_BYTES = 128_000_000
+"""Most bytes the records may weigh in memory, as ``RevisionRecords.weight`` estimates
+them: one state per changed object (the other is shared with the page or with the next
+record), counted from its numbers, characters and points, never serialised. The oldest
+records go first; the newest recorded revision always keeps its own, however large.
+``Document.records_memory_bytes`` overrides it for one document. Without it 200 batches
+that each moved a thousand strokes of 200 points held 5 GB; with it about 100 MB."""
+
+RECORD_LOG_SAVE_BYTES = 1_000_000
+"""Most bytes of touched ids a save writes in its ``records`` log (each id counted as
+its length plus the quotes and comma). The newest entries are written whole; once the
+budget is spent an entry keeps the ids that still fit and counts the rest per page
+(``touched_more``), so the log entry itself, with its author and note, always stays."""
+
 _LIVE_COST = 18
 """What ``"after_live":true`` costs a save, in bytes."""
 
 _log = logging.getLogger(__name__)
 
 RevisionKind = Literal["op", "batch"]
+
+_NO_MORE: Mapping[str, int] = MappingProxyType({})
 
 
 @dataclass(frozen=True, slots=True)
@@ -95,6 +123,10 @@ class Revision:
     pages: tuple[str, ...] = ()
     reverts: int | None = None
     """The revision this one rolled back (``Document.revert_batch``), else ``None``."""
+    touched_more: Mapping[str, int] = _NO_MORE
+    """Per page, how many touched ids a save left out of ``touched`` (its log budget,
+    :func:`save_records`). Only a loaded log entry has any: such a revision may have
+    touched anything on that page."""
 
     def to_dict(self) -> dict[str, Any]:
         out: dict[str, Any] = {
@@ -108,6 +140,8 @@ class Revision:
         }
         if self.reverts is not None:
             out["reverts"] = self.reverts
+        if self.touched_more:
+            out["touched_more"] = dict(self.touched_more)
         return out
 
     @classmethod
@@ -142,6 +176,20 @@ class Revision:
             isinstance(reverts, bool) or not isinstance(reverts, int) or not 0 < reverts < rev
         ):
             raise ValueError("reverts must name an earlier revision")
+        more: dict[str, int] = {}
+        more_raw: object = data.get("touched_more")
+        if more_raw is not None:
+            if not isinstance(more_raw, dict):
+                raise ValueError("touched_more must map page ids to counts")
+            for page_id, count in cast("dict[object, object]", more_raw).items():
+                if (
+                    not isinstance(page_id, str)
+                    or isinstance(count, bool)
+                    or not isinstance(count, int)
+                    or count < 1
+                ):
+                    raise ValueError("touched_more must map page ids to counts")
+                more[page_id] = count
         return cls(
             rev=rev,
             kind=kind,
@@ -151,6 +199,7 @@ class Revision:
             touched=MappingProxyType(touched),
             pages=tuple(cast("list[str]", page_names)),
             reverts=reverts,
+            touched_more=MappingProxyType(more) if more else _NO_MORE,
         )
 
 
@@ -168,6 +217,73 @@ def record_copy(obj: PageObject) -> PageObject:
 
 def _json_size(value: object) -> int:
     return len(json.dumps(value, separators=(",", ":"), sort_keys=True))
+
+
+_SAMPLE = 8
+"""Items of a long list that :func:`approx_bytes` weighs; the rest are taken to be alike."""
+
+_WEIGHED = 96
+"""Records of one page that ``RevisionRecords.weight`` weighs; more are sampled."""
+
+
+def approx_bytes(value: object) -> int:
+    """About how many bytes ``value`` holds in memory: counted, never serialised.
+
+    Numbers, the characters of strings, and the items of lists, tuples and
+    mappings; an object by its dataclass fields. A list longer than twice
+    ``_SAMPLE`` is weighed from ``_SAMPLE`` items spread over it (a stroke's
+    points are all alike), so the cost does not grow with the number of points.
+    """
+    if value is None or isinstance(value, (bool, int, float)):
+        return 24
+    if isinstance(value, str):
+        return 49 + len(value)
+    if isinstance(value, (list, tuple)):
+        items = cast("Sequence[object]", value)
+        count = len(items)
+        if count <= 2 * _SAMPLE:
+            return 56 + 8 * count + sum(approx_bytes(item) for item in items)
+        step = count // _SAMPLE
+        sample = sum(approx_bytes(items[n * step]) for n in range(_SAMPLE))
+        return 56 + 8 * count + sample * count // _SAMPLE
+    if isinstance(value, Mapping):
+        entries = cast("Mapping[object, object]", value)
+        count = len(entries)
+        if count <= 2 * _SAMPLE:
+            return 64 + sum(72 + approx_bytes(item) for item in entries.values())
+        sample = sum(approx_bytes(item) for item in islice(entries.values(), _SAMPLE))
+        return 64 + 72 * count + sample * count // _SAMPLE
+    fields: object = getattr(type(value), "__dataclass_fields__", None)
+    if not isinstance(fields, dict):
+        return 56
+    return 56 + sum(
+        approx_bytes(getattr(value, name, None)) for name in cast("dict[str, object]", fields)
+    )
+
+
+def _shared_bytes(before: object, after: object) -> int:
+    """What :func:`approx_bytes` counts twice for two states of one object.
+
+    A copy shares what never changes with the object it was copied from: a
+    restyled stroke's two states hold the same points. Fields that are the
+    same object, and lists whose first and last items are, are counted once.
+    """
+    fields: object = getattr(type(before), "__dataclass_fields__", None)
+    if type(before) is not type(after) or not isinstance(fields, dict):
+        return 0
+    shared = 0
+    for name in cast("dict[str, object]", fields):
+        was: object = getattr(before, name, None)
+        now: object = getattr(after, name, None)
+        if was is None or isinstance(was, (bool, int, float, str)):
+            continue
+        if was is now:
+            shared += approx_bytes(was)
+        elif isinstance(was, (list, tuple)) and isinstance(now, (list, tuple)):
+            old, new = cast("Sequence[object]", was), cast("Sequence[object]", now)
+            if old and len(old) == len(new) and old[0] is new[0] and old[-1] is new[-1]:
+                shared += approx_bytes(old) - 56 - 8 * len(old)
+    return shared
 
 
 def _parse_state(raw: object) -> PageObject:
@@ -210,6 +326,22 @@ class ObjectRecord:
             )
             self._sizes = found
         return found
+
+    def weight(self) -> int:
+        """About how many bytes this record alone holds in memory (:func:`approx_bytes`).
+
+        One state, the larger, not two: a state is a copy that shares its
+        points and runs with the page it was copied from, so ``after`` is the
+        page's until the object changes again, and then it is the next
+        record's ``before``. What the two states share with each other (a
+        restyled stroke's points) is the page's as well and counts for nothing.
+        """
+        before = 0 if self.before is None else approx_bytes(self.before)
+        after = 0 if self.after is None else approx_bytes(self.after)
+        larger = max(before, after)
+        if self.before is not None and self.after is not None:
+            larger -= min(larger, _shared_bytes(self.before, self.after))
+        return 96 + larger
 
     def to_dict(self, live: PageObject | None = None) -> tuple[dict[str, Any], int]:
         """The saved form and its cost in bytes.
@@ -364,6 +496,28 @@ class RevisionRecords:
     def get(self, page_id: str, obj_id: str) -> ObjectRecord | None:
         return self.objects.get(page_id, {}).get(obj_id)
 
+    def empty(self) -> bool:
+        """Whether the revision changed nothing: no object, no background, no page."""
+        return not (self.objects or self.backgrounds or self.pages)
+
+    def weight(self) -> int:
+        """About how many bytes these records hold in memory (:func:`approx_bytes`).
+
+        A page with more than ``_WEIGHED`` records is weighed from that many
+        spread over it, so recording a batch that changed thousands of objects
+        does not walk every one of them twice more.
+        """
+        total = 160 * (len(self.backgrounds) + len(self.pages))
+        for records in self.objects.values():
+            count = len(records)
+            if count <= _WEIGHED:
+                total += sum(record.weight() for record in records.values())
+                continue
+            step = count // _WEIGHED
+            sample = sum(record.weight() for record in islice(records.values(), 0, None, step))
+            total += sample * count // len(range(0, count, step))
+        return total
+
     def to_dict(self, pages: Mapping[str, Page]) -> tuple[dict[str, Any], int]:
         """The saved form (``objects`` and, when any, ``backgrounds``) and its cost in bytes."""
         objects: dict[str, dict[str, Any]] = {}
@@ -444,21 +598,58 @@ RecordedLog = tuple[tuple[Revision, RevisionRecords | None], ...]
 """The recorded revisions, oldest first, each with its records (``None`` once dropped)."""
 
 
+def _log_entry(revision: Revision, room: int) -> tuple[dict[str, Any], int]:
+    """A log entry as saved, its touched ids cut to ``room`` bytes, and the bytes they took."""
+    entry = revision.to_dict()
+    cost = sum(len(obj_id) + 3 for ids in revision.touched.values() for obj_id in ids)
+    if cost <= room:
+        return entry, cost
+    spent = 0
+    touched: dict[str, list[str]] = {}
+    more: dict[str, int] = dict(revision.touched_more)
+    for page_id, ids in revision.touched.items():
+        kept: list[str] = []
+        for obj_id in ids:
+            if spent + len(obj_id) + 3 > room:
+                break
+            spent += len(obj_id) + 3
+            kept.append(obj_id)
+        touched[page_id] = kept
+        if len(kept) < len(ids):
+            more[page_id] = more.get(page_id, 0) + len(ids) - len(kept)
+    entry["touched"] = touched
+    entry["touched_more"] = more
+    return entry, spent
+
+
 def save_records(
-    log: RecordedLog, pages: Mapping[str, Page], *, max_bytes: int = RECORDS_SAVE_BYTES
+    log: RecordedLog,
+    pages: Mapping[str, Page],
+    *,
+    max_bytes: int = RECORDS_SAVE_BYTES,
+    max_log_bytes: int = RECORD_LOG_SAVE_BYTES,
 ) -> list[dict[str, Any]]:
     """The saved ``records`` of a document: every log entry, the newest with their records.
 
     Records are written newest first until ``max_bytes`` of object states is
     reached; the revision that would pass it, and every older one, is saved
-    with its log entry only. The result is oldest first and depends on nothing
-    but ``log`` and ``pages``, so saving twice gives the same bytes.
+    with its log entry only. The log entries themselves are bounded too: the
+    newest list every id they touched until ``max_log_bytes`` of ids is
+    written, the rest keep what still fits and count what does not
+    (``touched_more``; such an entry, and every older one, is saved without
+    records). The result is oldest first and depends on nothing but ``log``
+    and ``pages``, so saving twice gives the same bytes.
     """
     out: list[dict[str, Any]] = []
     spent = 0
+    log_spent = 0
     full = False
     for revision, records in reversed(log):
-        entry = revision.to_dict()
+        entry, cost = _log_entry(revision, max(0, max_log_bytes - log_spent))
+        log_spent += cost
+        if "touched_more" in entry:
+            full = True  # a revision is not rolled back from a list of some of its ids
+            max_log_bytes = log_spent  # and the older entries list none: the budget is spent
         if records is not None and not full:
             body, size = records.to_dict(pages)
             if spent + size > max_bytes:
@@ -570,13 +761,21 @@ def make_revision(
     author: str = "",
     note: str = "",
     reverts: int | None = None,
+    changed: bool = True,
 ) -> Revision:
-    """Fold the footprints of a revision's ops into its journal record."""
+    """Fold the footprints of a revision's ops into its journal record.
+
+    ``changed`` false is a revision that left everything as it was (its
+    records are empty): it is journaled, with its author, note and op count,
+    and touches nothing, so it makes no batch stale and blocks no rollback.
+    """
     touched: dict[str, dict[str, None]] = {}
     pages: dict[str, None] = {}
     count = 0
     for ids in footprints:
         count += 1
+        if not changed:
+            continue
         if ids.whole_page:
             pages[ids.page_id] = None
         names = ids.touched()
@@ -602,28 +801,52 @@ def _made(made: set[tuple[str, str]], page_id: str, obj_id: str) -> bool:
     return PART_SEP in obj_id and (page_id, obj_id.split(PART_SEP, 1)[0]) in made
 
 
-def _without(
-    rollback: Revision, target: Revision, records: RevisionRecords | None
-) -> Revision:
-    """``rollback`` without the ids ``target`` touched or changed: what it only put back."""
-    touched: dict[str, tuple[str, ...]] = {}
-    for page_id, ids in rollback.touched.items():
-        back = set(target.touched.get(page_id, ()))
-        if records is not None:
-            back.update(records.objects.get(page_id, ()))
-        rest = tuple(obj_id for obj_id in ids if obj_id not in back)
-        if rest:
-            touched[page_id] = rest
-    return Revision(
-        rev=rollback.rev,
-        kind=rollback.kind,
-        author=rollback.author,
-        note=rollback.note,
-        ops=rollback.ops,
-        touched=MappingProxyType(touched),
-        pages=(),
-        reverts=rollback.reverts,
-    )
+def _put_back(target: Revision, records: RevisionRecords | None, page_id: str) -> set[str]:
+    """The ids on ``page_id`` a rollback of ``target`` only put back: what it touched or changed."""
+    back = set(target.touched.get(page_id, ()))
+    if records is not None:
+        back.update(records.objects.get(page_id, ()))
+    return back
+
+
+def _owner(obj_id: str) -> str:
+    """The object a journaled id belongs to: itself, or what it is a part of."""
+    return obj_id.split(PART_SEP, 1)[0] if PART_SEP in obj_id else obj_id
+
+
+def _relinked(entries: Mapping[str, ObjectRecord]) -> frozenset[str]:
+    """The ids these records changed without a record of their own.
+
+    The objects taken into or out of a holder (``KindSpec.children``: their
+    own state is as it was, the frame's says where they are), and the groups
+    that gained or lost a member (a group is not an object: it is its
+    members' ``group_id``).
+    """
+    out: set[str] = set()
+    for record in entries.values():
+        before, after = record.before, record.after
+        was = before.group_id if before is not None else None
+        now = after.group_id if after is not None else None
+        if was != now:
+            out.update(group for group in (was, now) if group is not None)
+        held: list[set[str]] = []
+        for state in (before, after):
+            hook = spec_of(state).children if state is not None else None
+            held.append(set(hook(state)) if hook is not None and state is not None else set())
+        out |= held[0] ^ held[1]
+    return frozenset(out)
+
+
+@dataclass(frozen=True, slots=True)
+class _Later:
+    """One revision after another that still stands, as a rollback of the earlier one sees it."""
+
+    revision: Revision
+    records: RevisionRecords | None
+    """Its records (``None``: live ink, or dropped: then the journal alone decides)."""
+    target: Revision | None = None
+    """The revision it rolled back, when that one is later too: what it put back cancels."""
+    target_records: RevisionRecords | None = None
 
 
 class History:
@@ -635,6 +858,7 @@ class History:
         floor: int = 0,
         limit: int = JOURNAL_LIMIT,
         records_limit: int = RECORDS_LIMIT,
+        records_memory_bytes: int = RECORDS_MEMORY_BYTES,
     ) -> None:
         self.floor = floor
         self._journal: deque[Revision] = deque(maxlen=limit)
@@ -650,6 +874,16 @@ class History:
         # only: a save does not keep it, so a loaded revision has no time.
         self._times: dict[int, float] = {}
         self._records_limit = max(0, records_limit)
+        # What each revision's records weigh (``RevisionRecords.weight``), and the sum.
+        self._weights: dict[int, int] = {}
+        self._weight = 0
+        self._records_memory_bytes = max(0, records_memory_bytes)
+        # Per revision with records, the ids it changed that have no record of their own,
+        # per page (``_relinked``): a frame's children taken in or let go, a group.
+        self._relinked: dict[int, dict[str, frozenset[str]]] = {}
+        # Read from the recorded log on demand, dropped when it changes (``_log_changed``).
+        self._rollback_of: dict[int, int] | None = None
+        self._undone_now: set[int] | None = None
 
     @property
     def records_limit(self) -> int:
@@ -660,22 +894,105 @@ class History:
         self._records_limit = max(0, value)
         self._trim_records()
 
+    @property
+    def records_memory_bytes(self) -> int:
+        return self._records_memory_bytes
+
+    @records_memory_bytes.setter
+    def records_memory_bytes(self, value: int) -> None:
+        self._records_memory_bytes = max(0, value)
+        self._trim_records()
+
+    @property
+    def records_weight(self) -> int:
+        """What the records kept now weigh, in estimated bytes (``approx_bytes``)."""
+        return self._weight
+
+    def _keep_records(self, rev: int, records: RevisionRecords) -> None:
+        self._records[rev] = records
+        weight = records.weight()
+        self._weights[rev] = weight
+        self._weight += weight
+        relinked = {
+            page_id: ids
+            for page_id, entries in records.objects.items()
+            if (ids := _relinked(entries))
+        }
+        if relinked:
+            self._relinked[rev] = relinked
+
+    def _drop_records(self, rev: int) -> None:
+        if self._records.pop(rev, None) is not None:
+            self._weight -= self._weights.pop(rev, 0)
+            self._relinked.pop(rev, None)
+
     def _trim_records(self) -> None:
         while len(self._recorded) > RECORD_LOG_LIMIT:
             oldest = next(iter(self._recorded))
             del self._recorded[oldest]
-            self._records.pop(oldest, None)
+            self._log_changed()
+            self._drop_records(oldest)
             self._times.pop(oldest, None)
         while len(self._records) > self._records_limit:
-            del self._records[next(iter(self._records))]
+            self._drop_records(next(iter(self._records)))
+        # The newest revision keeps its records whatever they weigh: a batch can
+        # always be rolled back right after it was made.
+        while self._weight > self._records_memory_bytes and len(self._records) > 1:
+            self._drop_records(next(iter(self._records)))
 
     def restore_recorded(self, log: RecordedLog) -> None:
         """Take a loaded document's recorded revisions (``load_records``), oldest first."""
         self._recorded = {revision.rev: revision for revision, _ in log}
-        self._records = {
-            revision.rev: records for revision, records in log if records is not None
-        }
+        self._log_changed()
+        self._records = {}
+        self._weights = {}
+        self._weight = 0
+        self._relinked = {}
+        for revision, records in log:
+            if records is not None:
+                self._keep_records(revision.rev, records)
         self._trim_records()
+
+    def purge(self, *, revision: int) -> int:
+        """Forget every revision: the journal, the log and all records. Returns how many went.
+
+        For a person who wants what was erased from the board gone from its
+        history too (the records keep each erased object as it was). The
+        history starts again at ``revision``, as for a document just loaded
+        without a log: nothing before it can be rolled back or restored to,
+        and a batch based on an earlier revision is stale.
+        """
+        gone = len(self._recorded)
+        self.floor = revision
+        self._journal.clear()
+        self._object_rev = {}
+        self._page_rev = {}
+        self._inside_rev = {}
+        self._recorded = {}
+        self._log_changed()
+        self._records = {}
+        self._times = {}
+        self._weights = {}
+        self._weight = 0
+        self._relinked = {}
+        return gone
+
+    def authors(self) -> set[str]:
+        """Everyone the history names: the authors of its revisions and of every recorded state.
+
+        A new agent must not be given the actor of any of them: it would own
+        their revisions, and could roll them back as its own.
+        """
+        names = {revision.author for revision in self._journal}
+        names.update(revision.author for revision in self._recorded.values())
+        for records in self._records.values():
+            for entries in records.objects.values():
+                for record in entries.values():
+                    for state in (record.before, record.after):
+                        if state is not None:
+                            names.add(state.author)
+        names.discard("")
+        return names
 
     def recorded_log(self) -> RecordedLog:
         """Every recorded revision, oldest first, with its records (``None`` once dropped)."""
@@ -699,70 +1016,188 @@ class History:
 
     def reverted_by(self, rev: int) -> int | None:
         """The newest revision that rolled ``rev`` back, if any."""
-        found: int | None = None
-        for revision in self._recorded.values():
-            if revision.reverts == rev:
-                found = revision.rev
+        return self._rollbacks().get(rev)
+
+    def _rollbacks(self) -> dict[int, int]:
+        """``{revision: the newest revision that rolled it back}``, read from the log once."""
+        found = self._rollback_of
+        if found is None:
+            found = {r.reverts: r.rev for r in self._recorded.values() if r.reverts is not None}
+            self._rollback_of = found
         return found
 
-    def touched_after(self, revision: Revision) -> dict[str, tuple[str, ...]]:
-        """The ids ``revision`` touched that a later revision touched too, per page.
+    def touched_after(
+        self, revision: Revision, *, first: bool = False
+    ) -> dict[str, tuple[str, ...]]:
+        """The ids ``revision`` touched that a later revision changed too, per page.
 
-        Read from the index (part ids nest, as in :meth:`last_touched`; a
-        whole-page change such as a new background does not count). A later
-        revision that was itself rolled back does not count, and neither does
-        its rollback for what it put back: the two cancel, so revisions can be
-        rolled back newest first, one after the other. When the journal does
-        not reach back to ``revision`` (a document loaded since), the recorded
-        revisions after it are replayed instead: live ink in between is then
-        unknown, which the state check of a rollback covers.
+        Part ids nest as in :meth:`last_touched`; a whole-page change such as a
+        new background does not count (:meth:`pages_after` reads the pages).
+        What does not count either:
+
+        - a later revision that changed nothing of the object: its records do
+          not hold it (a ``set_lock`` to the value it had, a connector bound
+          to it). Naming an object is not changing it. Taking it into or out
+          of a frame is: the frame's record says so (``_relinked``);
+        - a later revision that was itself rolled back, and its rollback for
+          what it put back: the two cancel, so revisions can be rolled back
+          newest first, one after the other.
+
+        A later revision whose records are gone, and live ink, is judged by
+        the ids it named. When the journal does not reach back to ``revision``
+        (a document loaded since) the recorded revisions after it are read
+        instead: live ink in between is then unknown, which the state check of
+        a rollback covers.
+
+        With ``first`` the answer stops at the first later revision that
+        changed something: enough to say *whether* anything stands in the way
+        (``Document.history_page``), without reading the rest of the log.
         """
         rev = revision.rev
-        index = self
-        if rev < self.floor or any(
-            r.reverts is not None and r.rev > rev for r in self._recorded.values()
+        if not revision.touched:
+            return {}
+        if rev >= self.floor and not any(
+            self.last_touched(page_id, obj_id, whole_page=False) > rev
+            for page_id, ids in revision.touched.items()
+            for obj_id in ids
         ):
-            index = self._replayed_after(rev)
+            return {}  # the index names every later touch: none, so nothing changed
+        found: dict[str, dict[str, None]] = {}
+        wanted: dict[str, tuple[set[str], dict[str, list[str]], set[str]]] = {}
+        for page_id, ids in revision.touched.items():
+            holders: dict[str, list[str]] = {}
+            for obj_id in ids:
+                for holder in part_ancestors(obj_id):
+                    holders.setdefault(holder, []).append(obj_id)
+            wanted[page_id] = (set(ids), holders, {_owner(obj_id) for obj_id in ids})
+        for later in self._standing_after(rev):
+            entry = later.revision
+            for page_id in wanted.keys() & (entry.touched.keys() | entry.touched_more.keys()):
+                exact, holders, owners = wanted[page_id]
+                hit = found.setdefault(page_id, {})
+                if len(hit) == len(exact):
+                    continue
+                changed: Collection[str] | None = None
+                if later.records is not None:
+                    changed = later.records.objects.get(page_id, {})
+                    linked = self._relinked.get(entry.rev, {}).get(page_id)
+                    if linked:
+                        changed = {*changed, *linked}
+                    if not changed or (
+                        owners.isdisjoint(changed)
+                        if len(changed) <= len(owners)
+                        else not any(owner in changed for owner in owners)
+                    ):
+                        continue  # it named them and changed none of them
+                back: set[str] = set()
+                if later.target is not None:
+                    back = _put_back(later.target, later.target_records, page_id)
+                if page_id in entry.touched_more:
+                    # A loaded entry that lists only some of its ids: anything it changed.
+                    hit.update(
+                        dict.fromkeys(
+                            obj_id
+                            for obj_id in exact
+                            if obj_id not in back
+                            and (changed is None or _owner(obj_id) in changed)
+                        )
+                    )
+                    continue
+                for name in entry.touched.get(page_id, ()):
+                    if name in back or (changed is not None and _owner(name) not in changed):
+                        continue
+                    if name in exact:
+                        hit[name] = None
+                    inside = holders.get(name)
+                    if inside is not None:
+                        hit.update(dict.fromkeys(inside))  # it wrote what holds them
+                    if PART_SEP in name:
+                        for holder in part_ancestors(name):
+                            if holder in exact:
+                                hit[holder] = None  # it wrote a part of it
+            if first and any(found.values()):
+                break
         out: dict[str, tuple[str, ...]] = {}
         for page_id, ids in revision.touched.items():
-            later = tuple(
-                obj_id
-                for obj_id in ids
-                if index.last_touched(page_id, obj_id, whole_page=False) > rev
-            )
-            if later:
-                out[page_id] = later
+            hit = found.get(page_id)
+            if hit:
+                out[page_id] = tuple(obj_id for obj_id in ids if obj_id in hit)
         return out
 
-    def _undone(self) -> set[int]:
-        """The revisions rolled back and not brought back since."""
-        by = {r.reverts: r.rev for r in self._recorded.values() if r.reverts is not None}
-        undone: set[int] = set()
-        for target in sorted(by, reverse=True):  # a rollback is newer than what it rolls back
-            if by[target] not in undone:
-                undone.add(target)
-        return undone
+    def pages_after(self, revision: Revision, pages: Collection[str]) -> tuple[str, ...]:
+        """Which of ``pages`` a later revision added, renamed, moved or deleted.
 
-    def _replayed_after(self, rev: int) -> History:
-        """An index of the revisions after ``rev`` that still stand.
-
-        Left out: a revision rolled back since, and from its rollback the ids
-        it put back (what else the rollback changed, a connector it freed,
-        stays in).
+        ``pages`` are the pages ``revision`` did that to (its page records): a
+        rollback would put their name and place back over what the later
+        revision made of them. Read from the later revisions' own page records
+        (from the pages they changed as a whole when their records are gone);
+        a revision rolled back since does not count, nor its rollback.
         """
-        later = {r.rev: r for r in self._recorded.values() if r.rev > rev}
-        later.update({r.rev: r for r in self._journal if r.rev > rev})
+        if not pages:
+            return ()
+        found: dict[str, None] = {}
+        for later in self._standing_after(revision.rev):
+            entry = later.revision
+            if later.records is not None:
+                named: Collection[str] = later.records.pages
+            else:
+                named = entry.pages
+            if later.target is not None and later.target_records is not None:
+                named = [pid for pid in named if pid not in later.target_records.pages]
+            found.update(dict.fromkeys(pid for pid in named if pid in pages))
+        return tuple(pid for pid in pages if pid in found)
+
+    def _undone(self) -> set[int]:
+        """The revisions rolled back and not brought back since (read from the log once)."""
+        if self._undone_now is None:
+            by = self._rollbacks()
+            undone: set[int] = set()
+            for target in sorted(by, reverse=True):  # a rollback is newer than its target
+                if by[target] not in undone:
+                    undone.add(target)
+            self._undone_now = undone
+        return self._undone_now
+
+    def _log_changed(self) -> None:
+        """The recorded log gained or lost an entry: what was read from it is stale."""
+        self._rollback_of = None
+        self._undone_now = None
+
+    def _standing_after(self, rev: int) -> Iterator[_Later]:
+        """The revisions after ``rev`` that still stand, oldest first, read as they are asked for.
+
+        Left out: a revision rolled back since. Its rollback stays, with the
+        revision it rolled back when that one is after ``rev`` too (what it
+        put back cancels; what else it changed, a connector it freed, counts).
+        The journal is every revision since it began; before that (a document
+        loaded since) only the recorded revisions are known.
+        """
         undone = self._undone()
-        replay = History(floor=rev)
-        for number in sorted(later):
-            entry = later[number]
-            if number in undone:
-                continue
-            target = later.get(entry.reverts) if entry.reverts is not None else None
-            if target is not None:
-                entry = _without(entry, target, self._records.get(target.rev))
-            replay.record(entry)
-        return replay
+        journal = self._journal
+        begins = journal[0].rev if journal else None
+
+        def standing(entry: Revision) -> _Later:
+            target: Revision | None = None
+            if entry.reverts is not None and entry.reverts > rev:
+                target = self._recorded.get(entry.reverts)
+            return _Later(
+                revision=entry,
+                records=self._records.get(entry.rev),
+                target=target,
+                target_records=self._records.get(target.rev) if target is not None else None,
+            )
+
+        if begins is None or begins > rev + 1:
+            for number, entry in self._recorded.items():
+                if begins is not None and number >= begins:
+                    break
+                if number > rev and number not in undone:
+                    yield standing(entry)
+        if begins is not None:
+            # The journal is contiguous: skip straight to the first revision after rev.
+            for entry in islice(journal, max(0, rev - (begins - 1)), None):
+                if entry.rev not in undone:
+                    yield standing(self._recorded.get(entry.rev, entry))
 
     @classmethod
     def restore(cls, records: Sequence[Revision], *, revision: int) -> History:
@@ -804,7 +1239,8 @@ class History:
         self._journal.append(revision)
         if records is not None:
             self._recorded[revision.rev] = revision
-            self._records[revision.rev] = records
+            self._log_changed()
+            self._keep_records(revision.rev, records)
             self._times[revision.rev] = time.time()
             self._trim_records()
         for page_id, ids in revision.touched.items():

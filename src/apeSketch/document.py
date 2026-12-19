@@ -58,7 +58,7 @@ from apeSketch.history import (
     record_copy,
     save_records,
 )
-from apeSketch.historylog import history_page, restore_steps
+from apeSketch.historylog import history_page, restore_plan
 from apeSketch.kinds import question as question_kind
 from apeSketch.ops import (
     SCHEMA_ID,
@@ -130,6 +130,7 @@ from apeSketch.revert import (
     inverse_ops,
     page_conflicts,
     page_index,
+    reference_conflicts,
     rollback_patch,
     same_state,
     state_conflicts,
@@ -387,6 +388,24 @@ HISTORY_SAVE_LIMIT = 2000
 """Journal records a save keeps (the newest). ``APESKETCH_HISTORY_LIMIT`` overrides it."""
 
 
+HISTORY_SAVE_BYTES = 2_000_000
+"""Most bytes of touched ids a save writes in its journal (``history``), each id counted
+as its length plus the quotes and comma. The newest records are written; the first one
+that does not fit ends the saved journal, as ``history_save_limit`` does by count (a
+shorter journal only means an older base revision is stale after a reload)."""
+
+DELETED_PAGES_KEPT = 4
+"""Deleted pages a Document remembers, in memory, so a person's undo of ``delete_page``
+may bring an agent's objects back under their author (``Document.may_restore``)."""
+
+REVERTIBLE_CHECK_RECORDS = 5_000
+"""Object records ``history_page`` compares with the board to say which of the revisions
+it lists can be rolled back now (about 10 microseconds each, under the lock). Past it the
+journal's answer stands for the rest of that page of the log (records kept, not rolled
+back, no later revision changed what it touched): right but for a change no revision
+recorded, which the rollback itself still refuses."""
+
+
 def default_history_save_limit() -> int:
     raw = os.environ.get("APESKETCH_HISTORY_LIMIT", "").strip()
     try:
@@ -394,6 +413,19 @@ def default_history_save_limit() -> int:
     except ValueError:
         return HISTORY_SAVE_LIMIT
     return max(0, value)
+
+
+def _within_bytes(journal: Sequence[Revision], limit: int | None = None) -> Sequence[Revision]:
+    """The newest run of ``journal`` whose touched ids fit in ``limit`` bytes."""
+    if limit is None:
+        limit = HISTORY_SAVE_BYTES
+    spent = 0
+    for back, record in enumerate(reversed(journal)):
+        for ids in record.touched.values():
+            spent += sum(len(obj_id) + 3 for obj_id in ids)
+        if spent > limit:
+            return journal[len(journal) - back :]
+    return journal
 
 
 @dataclass(frozen=True, slots=True)
@@ -407,7 +439,11 @@ class DocumentSnapshot:
     records: RecordedLog = ()
     records_save_bytes: int = RECORDS_SAVE_BYTES
 
-    def to_dict(self, *, history: bool = True) -> dict[str, Any]:
+    def to_dict(self, *, history: bool = True, records: bool = True) -> dict[str, Any]:
+        """The saved form. ``history`` keeps the journal; ``records`` (with it) the recorded
+        revisions and their before and after states, which hold what was erased from the
+        board: an export leaves them out unless asked (``GET /api/export/json?history=1``).
+        """
         data: dict[str, Any] = {
             "schema": SCHEMA_ID,
             "units": UNITS,
@@ -420,8 +456,8 @@ class DocumentSnapshot:
             # Absent with one page, so a one-page board re-saves as it was.
             data["page_order"] = list(self.pages)
         if history:
-            data["history"] = [record.to_dict() for record in self.history]
-            if self.records:
+            data["history"] = [record.to_dict() for record in _within_bytes(self.history)]
+            if self.records and records:
                 # Absent when empty: a board no recorded revision touched re-saves as it was.
                 data["records"] = save_records(
                     self.records, self.pages, max_bytes=self.records_save_bytes
@@ -474,6 +510,68 @@ class RevertResult:
     @property
     def rev(self) -> int:
         return self.revision.rev
+
+
+def _as_erased(
+    made: Mapping[str, object], before: Mapping[str, object], *, loose: bool = False
+) -> bool:
+    """Whether an object re-created is the one erased: every saved field but ``z``.
+
+    ``loose`` reads a frame's ``children`` as a set: an undo puts them back in
+    draw order, not in the order they once joined.
+    """
+
+    def norm(data: Mapping[str, object]) -> dict[str, object]:
+        out = {key: value for key, value in data.items() if key != "z"}
+        children = out.get("children")
+        if loose and isinstance(children, list):
+            out["children"] = sorted(cast("list[str]", children))
+        return out
+
+    return norm(made) == norm(before)
+
+
+def _rewind(page: Page, ops: Sequence[ObjectInverse], order: Sequence[str]) -> None:
+    """Make ``page`` what a restore's net ops say, in the draw order ``order``.
+
+    What was made since goes, every other object the ops name is put back in
+    the state it had, and the page takes ``order``. Each ``z`` is the one the
+    object had then when those still rise along ``order`` (so a page restored
+    saves as it was saved then); otherwise they are numbered again.
+    ``DocumentError`` when ``order`` is not the page's objects: the records do
+    not describe this page.
+    """
+    then: dict[str, int] = {}
+    gone = {op.object_id for op in ops if isinstance(op, RemoveObject)}
+    if len(gone) > _FEW:
+        page.retain([obj_id for obj_id in page.z_order if obj_id not in gone])
+    else:
+        for obj_id in gone:
+            page.remove(obj_id, force=True)
+    back: list[PageObject] = []
+    for op in ops:
+        if isinstance(op, RestoreBackground):
+            page.background = op.color
+        elif isinstance(op, RestoreObject):
+            obj = record_copy(op.state)
+            then[obj.id] = obj.z
+            if page.get(obj.id) is None:
+                back.append(obj)  # on top for now; the order comes after
+            else:
+                page.swap(obj)
+    page.place_all(back)
+    zs: list[int] = []
+    for obj_id in order:
+        obj = page.get(obj_id)
+        if obj is None:
+            raise DocumentError(f"the records name {obj_id!r}, which is not on the page")
+        zs.append(then.get(obj_id, obj.z))
+    page.restack(list(order))
+    if all(low < high for low, high in zip(zs, zs[1:], strict=False)):
+        for obj_id, z in zip(order, zs, strict=True):
+            obj = page.get(obj_id)
+            if obj is not None:
+                obj.z = z
 
 
 def _page_header(page_id: str, page: Page) -> dict[str, Any]:
@@ -541,6 +639,10 @@ class Document:
         # Revisions that moved the default page (deleting it): rev -> (from, to),
         # so rolling one back makes the page default again (in memory only).
         self._default_moves: dict[int, tuple[str, str]] = {}
+        # The last pages deleted, as they were (memory only): ``may_restore``.
+        self._deleted_pages: dict[str, Page] = {}
+        # The last message ``may_restore`` judged as a whole, and the objects it may restore.
+        self._restore_check: tuple[object, frozenset[tuple[str, str]]] | None = None
 
     @property
     def revision(self) -> int:
@@ -563,6 +665,16 @@ class Document:
     def records_limit(self, value: int) -> None:
         with self._lock:
             self._history.records_limit = value
+
+    @property
+    def records_memory_bytes(self) -> int:
+        """Most estimated bytes of records kept in memory (``history.RECORDS_MEMORY_BYTES``)."""
+        return self._history.records_memory_bytes
+
+    @records_memory_bytes.setter
+    def records_memory_bytes(self, value: int) -> None:
+        with self._lock:
+            self._history.records_memory_bytes = value
 
     @property
     def records_save_bytes(self) -> int:
@@ -667,6 +779,9 @@ class Document:
                     "op",
                     (ids,),
                     author=author if isinstance(author, str) else "",
+                    # An op that left everything as it was touched nothing (pen ops
+                    # are not recorded one by one: they always count).
+                    changed=ids.pen or records is None or not records.empty(),
                 ),
                 records,
             )
@@ -674,7 +789,7 @@ class Document:
     def apply_dict(self, data: dict[str, Any]) -> None:
         self.apply(op_from_dict(data))
 
-    def may_restore(self, data: Mapping[str, Any]) -> bool:
+    def may_restore(self, data: Mapping[str, Any], batch: Sequence[object] | None = None) -> bool:
         """Whether ``data`` only brings back an object this document erased, as it was authored.
 
         A person's undo re-creates what they erased with its original author,
@@ -684,19 +799,52 @@ class Document:
         that page erased (same kind, content, geometry and author; ``z`` aside).
         So the exception restores an agent's work; it never puts new words
         under an agent's name. The record goes once the id is back.
+
+        ``batch`` is the whole message ``data`` came in, when it is one of
+        several ops. An undo often needs the others: the object comes back
+        first and its group, its frame, its bound ends and its lock after it,
+        and an object of a deleted page needs the ``add_page`` before it. So
+        when ``data`` alone does not make the erased object, the message is
+        applied as a whole to a scratch copy of the board, and ``data`` passes
+        when the object *as the message leaves it* is the erased one (a
+        frame's children in any order). The message is judged once, whatever
+        number of its ops ask.
         """
+        if self._restores_alone(data):
+            return True
+        if batch is None or len(batch) < 2:
+            return False
+        key = self._restore_key(data)
+        if key is None:
+            return False
+        check = self._restore_check
+        if check is None or check[0] is not batch:
+            check = (batch, self._restorable(batch))
+            self._restore_check = check
+        return key in check[1]
+
+    @staticmethod
+    def _restore_key(data: Mapping[str, Any]) -> tuple[str, str] | None:
+        """``(page id, object id)`` of the object a creating op with an author makes."""
         name: object = data.get("op")
         cls = REGISTRY.get(name) if isinstance(name, str) else None
         field_name = cls.footprint.creates if cls is not None else None
         if field_name is None:
-            return False
+            return None
         obj_id: object = data.get(field_name)
-        author: object = data.get("author")
         page_id: object = data.get("page_id")
-        if not isinstance(obj_id, str) or not obj_id or not isinstance(author, str):
+        if not isinstance(obj_id, str) or not obj_id or not isinstance(data.get("author"), str):
+            return None
+        return (page_id if isinstance(page_id, str) and page_id else "p0", obj_id)
+
+    def _restores_alone(self, data: Mapping[str, Any]) -> bool:
+        """``may_restore`` for one op by itself, on the page as it is."""
+        key = self._restore_key(data)
+        if key is None:
             return False
+        pid, obj_id = key
+        author: object = data.get("author")
         with self._lock:
-            pid = page_id if isinstance(page_id, str) and page_id else "p0"
             page = self._pages.get(pid)
             if page is None or page.get(obj_id) is not None:
                 return False
@@ -711,12 +859,46 @@ class Document:
         except Exception:  # noqa: BLE001 - any refusal means "not a restore"
             return False
         made = scratch._pages[pid].get(obj_id)
-        if made is None:
-            return False
-        after = made.to_dict()
-        return {k: v for k, v in after.items() if k != "z"} == {
-            k: v for k, v in before.items() if k != "z"
-        }
+        return made is not None and _as_erased(made.to_dict(), before)
+
+    def _restorable(self, batch: Sequence[object]) -> frozenset[tuple[str, str]]:
+        """The ``(page id, object id)`` that ``batch``, applied whole, brings back as erased.
+
+        Every object an op of ``batch`` re-creates that this document erased
+        (from a page, or with a page it deleted) and that the batch leaves
+        exactly as it was erased. Empty when the batch does not apply.
+        """
+        ops = [dict(cast("dict[str, Any]", op)) for op in batch if isinstance(op, dict)]
+        wanted = {key for key in (self._restore_key(op) for op in ops) if key is not None}
+        erased: dict[tuple[str, str], dict[str, object]] = {}
+        with self._lock:
+            for pid, obj_id in wanted:
+                page = self._pages.get(pid)
+                if page is not None:
+                    if page.get(obj_id) is None and obj_id in page.erased:
+                        erased[(pid, obj_id)] = page.erased[obj_id]
+                    continue
+                gone = self._deleted_pages.get(pid)
+                obj = gone.get(obj_id) if gone is not None else None
+                if obj is not None:
+                    erased[(pid, obj_id)] = obj.to_dict()
+            if not erased:
+                return frozenset()
+            scratch = Document()
+            scratch._pages = {pid: page.copy() for pid, page in self._pages.items()}
+            scratch._active_page_id = self._active_page_id
+            scratch._deleted_pages = dict(self._deleted_pages)
+        try:
+            scratch.apply_batch(ops)
+        except Exception:  # noqa: BLE001 - any refusal means "not a restore"
+            return frozenset()
+        out: set[tuple[str, str]] = set()
+        for (pid, obj_id), before in erased.items():
+            page = scratch._pages.get(pid)
+            made = page.get(obj_id) if page is not None else None
+            if made is not None and _as_erased(made.to_dict(), before, loose=True):
+                out.add((pid, obj_id))
+        return frozenset(out)
 
     def apply_batch(
         self,
@@ -795,6 +977,8 @@ class Document:
             watched: dict[str, dict[str, None]] = {}
             ended: dict[str, set[str]] = {}
             inked = True
+            # Strokes the batch drew live and has not ended yet: (page, id) -> op index.
+            begun: dict[tuple[str, str], int] = {}
             try:
                 for index, op in enumerate(resolved):
                     # ...and again on the page as the batch left it for this op:
@@ -823,6 +1007,10 @@ class Document:
                         ended.setdefault(merged.page_id, set()).update(merged.targets)
                     if now.created is not None:
                         made.add((now.page_id, now.created))
+                    if isinstance(op, (BeginStroke, AppendPoints)):
+                        begun.setdefault((op.page_id, op.stroke_id), index)
+                    elif isinstance(op, EndStroke):
+                        begun.pop((op.page_id, op.stroke_id), None)
                     if isinstance(op, PAGE_OPS):
                         paged[merged.page_id] = None
                     try:
@@ -831,6 +1019,16 @@ class Document:
                         raise
                     except DocumentError as exc:
                         raise BatchError(str(exc), index=index) from exc
+                if begun and is_agent(author):
+                    # Live ink is a pen's: a stroke left open is recorded by no
+                    # revision (its end_stroke records it), so the batch that made it
+                    # could not be rolled back. An agent ends what it begins.
+                    (_, stroke_id), index = next(iter(begun.items()))
+                    raise BatchError(
+                        f"stroke {stroke_id!r} is left open: an agent's batch ends the "
+                        "strokes it draws live (end_stroke), or draws with add_stroke",
+                        index=index,
+                    )
             finally:
                 staged_order = self._staged_order
                 self._staged = None
@@ -859,7 +1057,16 @@ class Document:
             rebased = base_revision is not None and base_revision < self._revision
             self._revision += 1
             revision = make_revision(
-                self._revision, "batch", recorded, author=author, note=note
+                self._revision,
+                "batch",
+                recorded,
+                author=author,
+                note=note,
+                # A batch that left everything as it was touched nothing: it makes no
+                # later batch stale and stands in the way of no rollback.
+                changed=records is None
+                or not records.empty()
+                or any(ids.pen for ids in recorded),
             )
             self._history.record(revision, records)
             return BatchResult(
@@ -915,8 +1122,8 @@ class Document:
         if revision is None:
             raise RevertError(
                 f"revision {rev} has no records: it is live ink (roll back the revision "
-                f"that ended the stroke) or older than the {RECORD_LOG_LIMIT} recorded "
-                "revisions the log keeps",
+                f"that ended the stroke), older than the {RECORD_LOG_LIMIT} recorded "
+                "revisions the log keeps, or from before the history was purged",
                 reason="no_records",
                 rev=rev,
                 revision=self._revision,
@@ -925,14 +1132,105 @@ class Document:
         if records is None:
             raise RevertError(
                 f"the records of revision {rev} are gone: a board keeps those of its newest "
-                f"{self._history.records_limit} recorded revisions (and, in a saved file, "
-                f"at most {self._records_save_bytes} bytes of them), so it cannot be "
-                "rolled back",
+                f"{self._history.records_limit} recorded revisions, at most about "
+                f"{self._history.records_memory_bytes} bytes of them in memory (and, in a "
+                f"saved file, {self._records_save_bytes}), so it cannot be rolled back",
                 reason="no_records",
                 rev=rev,
                 revision=self._revision,
             )
         return revision, records
+
+    def _revert_plan(self, rev: object) -> tuple[Revision, RevisionRecords, tuple[InverseOp, ...]]:
+        """The log entry, records and inverse ops of ``rev``, or why it has none to run."""
+        revision, records = self._revertible(rev)
+        self._refuse_reverted(revision.rev)
+        ops = inverse_ops(revision, records)
+        if not ops:
+            raise RevertError(
+                f"revision {revision.rev} changed nothing: there is nothing to roll back",
+                reason="empty",
+                rev=revision.rev,
+                revision=self._revision,
+            )
+        return revision, records, ops
+
+    def _refuse_conflicts(
+        self,
+        revision: Revision,
+        records: RevisionRecords,
+        ops: tuple[InverseOp, ...],
+        *,
+        journal: bool = True,
+    ) -> None:
+        """Refuse (``conflict``) a rollback whose inverse ops no longer fit the board.
+
+        Everything that can stand in the way is read here, before anything is
+        applied, so ``history_page`` can say truthfully whether a revision can
+        be rolled back: what a later revision changed of what this one touched
+        (the journal; skipped with ``journal=False`` by a caller that read it),
+        each object and page against what the revision left (the state), what
+        the objects it brings back refer to (``revert.reference_conflicts``),
+        and the parts of an object it puts back in part.
+        """
+        rev = revision.rev
+        changed: dict[str, None] = {}
+        if journal:
+            later = self._history.touched_after(revision)
+            changed = dict.fromkeys(oid for ids in later.values() for oid in ids)
+        unfit, pages = state_conflicts(ops, self._pages)
+        changed.update(dict.fromkeys(unfit))
+        left, whole = page_conflicts(ops, self._pages)
+        changed.update(dict.fromkeys(left))
+        if journal:
+            whole = (*whole, *self._history.pages_after(revision, tuple(records.pages)))
+        whole = tuple(dict.fromkeys(whole))
+        notes: list[str] = []
+        dangling = reference_conflicts(ops, self._pages)
+        changed.update(dict.fromkeys(dangling))
+        notes.extend(dangling.values())
+        for op in ops:
+            if isinstance(op, RestoreParts) and op.object_id not in changed:
+                why = self._parts_misfit(op)
+                if why:
+                    changed[op.object_id] = None
+                    notes.append(why)
+        last = [op.page_id for op in ops if isinstance(op, RemovePage)]
+        made = sum(1 for op in ops if isinstance(op, RestorePage))
+        if last and len(self._pages) + made - len(last) < 1:
+            whole = tuple(dict.fromkeys((*whole, *last)))
+            notes.append(f"page {last[0]!r} is the board's last page")
+        if not (changed or pages or whole):
+            return
+        what = ", ".join(
+            [
+                *changed,
+                *(f"the background of page {pid}" for pid in pages),
+                *(f"page {pid}" for pid in whole),
+            ]
+        )
+        because = f" ({'; '.join(notes)})" if notes else ""
+        raise RevertError(
+            f"revision {rev} cannot be rolled back: changed since by a later "
+            f"revision: {what}{because}",
+            reason="conflict",
+            rev=rev,
+            revision=self._revision,
+            changed=changed,
+            pages=tuple(dict.fromkeys((*pages, *whole))),
+        )
+
+    def _parts_misfit(self, op: RestoreParts) -> str:
+        """Why the parts ``op`` puts back no longer fit (tried on a copy), or ``""``."""
+        page = self._pages.get(op.page_id)
+        now = page.get(op.object_id) if page is not None else None
+        if now is None:
+            return ""  # state_conflicts names it
+        try:
+            op.apply_to(now.copy())
+        except DocumentError as exc:
+            return str(exc)
+        return ""
 
     def _refuse_reverted(self, rev: int) -> None:
         """A revision already rolled back is not rolled back twice."""
@@ -1037,42 +1335,9 @@ class Document:
             label = f"revert r{rev}" if not note else f"revert r{rev}: {note}"
             if "\n" in label or "\r" in label or len(label) > NOTE_MAX:
                 raise BatchError(f"note must be one line of at most {NOTE_MAX} characters")
-            revision, records = self._revertible(rev)
-            self._refuse_reverted(rev)
-            ops = inverse_ops(revision, records)
-            if not ops:
-                raise RevertError(
-                    f"revision {rev} changed nothing: there is nothing to roll back",
-                    reason="empty",
-                    rev=rev,
-                    revision=self._revision,
-                )
+            revision, records, ops = self._revert_plan(rev)
             self._refuse_foreign_revert(revision, ops, author, allow_foreign)
-
-            later = self._history.touched_after(revision)
-            changed = dict.fromkeys(oid for ids in later.values() for oid in ids)
-            unfit, pages = state_conflicts(ops, self._pages)
-            changed.update(dict.fromkeys(unfit))
-            left, whole = page_conflicts(ops, self._pages)
-            changed.update(dict.fromkeys(left))
-            if changed or pages or whole:
-                what = ", ".join(
-                    [
-                        *changed,
-                        *(f"the background of page {pid}" for pid in pages),
-                        *(f"page {pid}" for pid in whole),
-                    ]
-                )
-                pages = tuple(dict.fromkeys((*pages, *whole)))
-                raise RevertError(
-                    f"revision {rev} cannot be rolled back: changed since by a later "
-                    f"revision: {what}",
-                    reason="conflict",
-                    rev=rev,
-                    revision=self._revision,
-                    changed=changed,
-                    pages=pages,
-                )
+            self._refuse_conflicts(revision, records, ops)
 
             by_page: dict[str, list[ObjectInverse]] = {}
             for op in ops:
@@ -1139,15 +1404,6 @@ class Document:
                 for op in ops:
                     if isinstance(op, RemovePage):
                         gone = self._peek_page(op.page_id)
-                        if len(self._page_order()) == 1:
-                            raise RevertError(
-                                f"revision {rev} cannot be rolled back: page {op.page_id!r} "
-                                "is the board's last page",
-                                reason="conflict",
-                                rev=rev,
-                                revision=self._revision,
-                                pages=(op.page_id,),
-                            )
                         if gone is not None and gone.z_order:
                             raise RevertError(
                                 f"revision {rev} cannot be rolled back: page {op.page_id!r} "
@@ -1229,9 +1485,73 @@ class Document:
     ) -> dict[str, Any]:
         """The recorded revisions newest first, for ``GET /api/history`` (``history_page``)."""
         with self._lock:
+            budget = REVERTIBLE_CHECK_RECORDS
+            history = self._history
+
+            def revertible(rev: int) -> bool:
+                """What ``revert_batch(rev)`` would say, the cheap reasons first."""
+                nonlocal budget
+                revision = history.revision(rev)
+                records = history.records_of(rev)
+                if revision is None or records is None or history.reverted_by(rev) is not None:
+                    return False
+                # The journal: most old revisions end here, at the first later change.
+                if history.touched_after(revision, first=True):
+                    return False
+                if history.pages_after(revision, tuple(records.pages)):
+                    return False
+                cost = sum(len(entries) for entries in records.objects.values()) + 1
+                if cost > budget:
+                    return True  # too much to compare for one page of the log
+                budget -= cost
+                try:
+                    ops = inverse_ops(revision, records)
+                    if not ops:
+                        return False
+                    self._refuse_conflicts(revision, records, ops, journal=False)
+                except RevertError:
+                    return False
+                return True
+
             return history_page(
-                self._history, self._revision, page_id=page_id, limit=limit, before=before
+                self._history,
+                self._revision,
+                page_id=page_id,
+                limit=limit,
+                before=before,
+                revertible=revertible,
             )
+
+    def authors(self) -> set[str]:
+        """Every author this document knows: of its objects, its revisions and its records.
+
+        Who an agent's actor must not collide with (``host.auth``, ``agent.local``): an
+        actor handed out twice would own the first agent's objects and revisions.
+        """
+        with self._lock:
+            names = self._history.authors()
+            for page in self._pages.values():
+                names.update(obj.author for obj in page.objects())
+            names.discard("")
+            return names
+
+    def purge_history(self) -> int:
+        """Forget the history: the journal, the log and every before and after record.
+
+        The board itself is untouched and stays at its revision; what was
+        erased from it is gone for good (the records kept it, and a save
+        writes them), and nothing before now can be rolled back or restored
+        to. Returns how many recorded revisions were forgotten. For a person,
+        never an agent: the host decides who may call it.
+        """
+        with self._lock:
+            if self._staged is not None:
+                raise DocumentError("a batch is already being applied")
+            for page in self._pages.values():
+                page.erased.clear()
+            self._deleted_pages.clear()
+            self._restore_check = None
+            return self._history.purge(revision=self._revision)
 
     def restore_batch(
         self,
@@ -1246,20 +1566,24 @@ class Document:
 
         ``page_id`` defaults to the active page: the scope is one page, never
         the whole board (``apeSketch.historylog`` says why). Every recorded
-        revision after ``rev`` that changed the page is undone, newest first,
-        from its records, and all of it commits as one revision with note
-        ``restore to r<rev>`` (then ``note``) and the page in ``pages``.
-        Revisions on other pages, and the log, are untouched: history is never
-        rewritten, and the restore can itself be rolled back.
+        revision after ``rev`` that changed the page is undone, from its
+        records: what that comes to is computed per object
+        (``historylog.restore_plan``), not replayed revision by revision, so
+        the lock is held for about as long as one batch on those objects. All
+        of it commits as one revision with note ``restore to r<rev>`` (then
+        ``note``) and the page in ``pages``. Revisions on other pages, and the
+        log, are untouched: history is never rewritten, and the restore can
+        itself be rolled back.
 
         Refused with :class:`RevertError`, nothing changed, when ``rev`` is not
         in the log (``unknown``), a revision that changed the page has lost its
-        records (``no_records``, naming it), the page already looks as it did
-        (``empty``), or a record no longer fits the page (``conflict``: only a
-        change no revision recorded can cause it). An agent must name in
-        ``allow_foreign`` every object whose state changes that it did not
-        create (a :class:`BatchError`, ``foreign``); a person may restore any
-        page.
+        records (``no_records``, naming it), the page already looks as it did,
+        draw order included (``empty``), or a record no longer fits the page
+        (``conflict``: only a change no revision recorded can cause it). An
+        agent must name in ``allow_foreign`` every object whose state or place
+        in the draw order changes that it did not create (a
+        :class:`BatchError`, ``foreign``), as for a ``reorder``; a person may
+        restore any page.
         """
         with self._lock:
             if self._staged is not None:
@@ -1272,61 +1596,78 @@ class Document:
             label = f"restore to r{rev}" if not note else f"restore to r{rev}: {note}"
             if "\n" in label or "\r" in label or len(label) > NOTE_MAX:
                 raise BatchError(f"note must be one line of at most {NOTE_MAX} characters")
-            steps = restore_steps(self._history, rev, pid, current=self._revision)
-            all_ops = tuple(op for _, ops in steps for op in ops)
-            if not all_ops:
+            plan = restore_plan(self._history, rev, live, current=self._revision)
+            all_ops = plan.ops
+            if not all_ops and plan.order == tuple(live.z_order):
                 raise RevertError(
-                    f"page {pid!r} has not changed since revision {rev}: nothing to restore",
+                    f"page {pid!r} has not changed since revision {rev}: nothing to restore"
+                    if not plan.revisions
+                    else f"page {pid!r} already looks as it did after revision {rev}: "
+                    "the revisions since cancel out",
                     reason="empty",
                     rev=rev,
                     revision=self._revision,
                 )
+            # The page must still hold what the newest record of each object left.
+            unfit, _ = state_conflicts(all_ops, {pid: live})
+            if unfit:
+                rev_of = plan.last.get(unfit[0], rev)
+                raise RevertError(
+                    f"page {pid!r} cannot be restored to revision {rev}: "
+                    f"{', '.join(unfit)} no longer matches what revision {rev_of} left",
+                    reason="conflict",
+                    rev=rev,
+                    revision=self._revision,
+                    changed=unfit,
+                )
+            dangling = reference_conflicts(all_ops, {pid: live})
+            if dangling:
+                raise RevertError(
+                    f"page {pid!r} cannot be restored to revision {rev}: "
+                    f"{'; '.join(dangling.values())}",
+                    reason="conflict",
+                    rev=rev,
+                    revision=self._revision,
+                    changed=tuple(dangling),
+                )
+            gone = [op.object_id for op in all_ops if isinstance(op, RemoveObject)]
+            own = [op.object_id for op in all_ops if not isinstance(op, RestoreBackground)]
             staged: dict[str, Page] = {}
             self._staged = staged
-            watched: list[str] = []
             try:
                 page = self._ensure_page(pid)
-                for revision, ops in steps:
-                    unfit, _ = state_conflicts(ops, {pid: page})
-                    if unfit:
-                        raise RevertError(
-                            f"page {pid!r} cannot be restored to revision {rev}: "
-                            f"{', '.join(unfit)} no longer matches what revision "
-                            f"{revision.rev} left",
-                            reason="conflict",
-                            rev=rev,
-                            revision=self._revision,
-                            changed=unfit,
-                        )
-                    gone = [op.object_id for op in ops if isinstance(op, RemoveObject)]
-                    own = [op.object_id for op in ops if not isinstance(op, RestoreBackground)]
-                    # As a rollback: connectors bound to what goes are freed where they
-                    # were, and frames let it go.
-                    carried = [
-                        oid
-                        for oid in (*bound_to(page, gone), *structure.holders_of(page, gone))
-                        if oid not in own
-                    ]
-                    pins = structure.pin_bindings(page, only=carried)
-                    for op in ops:
-                        try:
-                            op.apply(page)
-                        except DocumentError as exc:
-                            named = () if isinstance(op, RestoreBackground) else (op.object_id,)
-                            raise RevertError(
-                                f"page {pid!r} cannot be restored to revision {rev}: {exc}",
-                                reason="conflict",
-                                rev=rev,
-                                revision=self._revision,
-                                changed=named,
-                            ) from exc
-                    structure.release_bindings(page, pins)
-                    watched.extend((*own, *carried))
+                # As a rollback: connectors bound to what goes are freed where they
+                # were, and frames let it go.
+                taken = set(own)
+                carried = [
+                    oid
+                    for oid in (*bound_to(page, gone), *structure.holders_of(page, gone))
+                    if oid not in taken
+                ]
+                pins = structure.pin_bindings(page, only=carried)
+                try:
+                    _rewind(page, all_ops, plan.order)
+                except DocumentError as exc:
+                    raise RevertError(
+                        f"page {pid!r} cannot be restored to revision {rev}: {exc}",
+                        reason="conflict",
+                        rev=rev,
+                        revision=self._revision,
+                    ) from exc
+                structure.release_bindings(page, pins)
             finally:
                 self._staged = None
 
-            changed = _changed_objects(live, staged[pid])
-            if not changed and live.background == staged[pid].background:
+            restored = staged[pid]
+            changed = _changed_objects(live, restored)
+            # What changed place counts too: a restore that only restacks is not empty,
+            # and an agent needs leave to restack another actor's object, as for a reorder.
+            placed = _moved(live.z_order, restored.z_order, own)
+            for obj_id in placed:
+                obj = live.get(obj_id)
+                if obj is not None:
+                    changed.setdefault(obj_id, obj.author)
+            if not changed and live.background == restored.background:
                 raise RevertError(
                     f"page {pid!r} already looks as it did after revision {rev}: "
                     "the revisions since cancel out",
@@ -1349,8 +1690,8 @@ class Document:
                         foreign=foreign,
                     )
 
-            names = list(dict.fromkeys(watched))
-            own_records = _revision_records([(_before(pid, live, names), staged[pid])])
+            names = list(dict.fromkeys((*own, *carried)))
+            own_records = _revision_records([(_before(pid, live, names), restored)])
             wire = self._wire_equivalent(all_ops, staged)
             patch = (
                 rollback_patch(self._pages, staged, {pid: names})
@@ -1457,8 +1798,22 @@ class Document:
         if removed is not None:
             pages.pop(removed, None)
         old = list(self._pages)
+        self._remember_deleted(order)
         self._pages = {pid: pages[pid] for pid in order}
         self._settle_active(old)
+
+    def _remember_deleted(self, order: Collection[str]) -> None:
+        """Keep the pages about to leave the board (those not in ``order``), the newest few.
+
+        Memory only, as ``Page.erased``: a person who deletes a page and undoes
+        it sends its objects back under their authors (``may_restore``).
+        """
+        for pid, page in self._pages.items():
+            if pid not in order:
+                self._deleted_pages.pop(pid, None)
+                self._deleted_pages[pid] = page
+        while len(self._deleted_pages) > DELETED_PAGES_KEPT:
+            del self._deleted_pages[next(iter(self._deleted_pages))]
 
     def _pages_after(
         self, staged: Mapping[str, Page], order: Sequence[str] | None
@@ -1475,6 +1830,7 @@ class Document:
             return
         old = list(self._pages)
         before = self._active_page_id
+        self._remember_deleted(order)
         self._pages = self._pages_after(staged, order)
         if moved is not None and moved in self._pages:
             self._active_page_id = moved
@@ -1515,6 +1871,11 @@ class Document:
         page = Page(page_id=op.page_id, name=op.name)
         if model is not None:
             page.width, page.height, page.background = model.width, model.height, model.background
+        gone = self._deleted_pages.get(op.page_id)
+        if gone is not None:
+            # A deleted page made again: what it held counts as erased from it, so a
+            # person's undo may bring an agent's objects back (``may_restore``).
+            page.erased = {**gone.erased, **{obj.id: obj.to_dict() for obj in gone.objects()}}
         at = len(order) if op.position is None else min(op.position, len(order))
         order.insert(at, op.page_id)
         self._put_order(order, added=page)
@@ -2092,15 +2453,17 @@ class Document:
         with self._lock:
             return self._revision, tuple(page.copy() for page in self._pages.values())
 
-    def to_dict(self, *, history: bool = True) -> dict[str, Any]:
+    def to_dict(self, *, history: bool = True, records: bool = True) -> dict[str, Any]:
         """The saved form. Built from a snapshot: the lock is held for the copy only.
 
         ``history`` is the compact journal (the newest ``history_save_limit``
         revisions) and, with it, ``records``: the recorded revisions and the
         before and after records of the newest (``history.save_records``). A
-        snapshot message for a board client leaves both out.
+        snapshot message for a board client leaves both out. ``records=False``
+        keeps the journal and leaves the records out: they hold what was
+        erased from the board, so an export carries them only when asked.
         """
-        return self.snapshot().to_dict(history=history)
+        return self.snapshot().to_dict(history=history, records=records)
 
     @classmethod
     def from_dict(cls, data: dict[str, Any]) -> Document:

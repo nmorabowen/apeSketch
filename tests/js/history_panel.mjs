@@ -128,6 +128,44 @@ out.helpers = {
   out.act = { armed, afterRestore, afterUndo, refused, posts };
 }
 
+// ---- purge: armed like the others, one POST with {confirm: true}, then the empty log
+{
+  let purged = false;
+  const h = host((method, url, body) => {
+    if (method === "POST" && url === "/api/history/purge") {
+      if (!body || body.confirm !== true) return { status: 400, body: { error: "confirm" } };
+      purged = true;
+      return { status: 200, body: { purged: 2, revision: 9 } };
+    }
+    return listing(purged ? [] : [entry(9), entry(8)], 9);
+  });
+  const model = mod.createHistoryModel({ request: h.request, getPageId: () => "p0", me: "web-x" });
+  await model.setOpen(true);
+  model.select(9);
+  model.arm("purge", 0);
+  const armed = [model.isArmed("purge", 0), model.isArmed("undo", 9)];
+  await model.purge();
+  out.purge = {
+    armed,
+    posts: h.calls.filter((c) => c.method === "POST"),
+    message: model.state.message,
+    error: model.state.error,
+    entries: model.state.entries.length,
+    selected: model.state.selected,
+    stillArmed: model.state.armed,
+  };
+  // An agent's token is refused by the host: the panel says so and keeps the list.
+  const refusing = host((method) =>
+    method === "POST"
+      ? { status: 403, body: { error: "forbidden", message: "only a person at the board may purge its history" } }
+      : listing([entry(9)], 9)
+  );
+  const other = mod.createHistoryModel({ request: refusing.request, getPageId: () => "p0", me: "web-x" });
+  await other.setOpen(true);
+  await other.purge();
+  out.purgeRefused = { message: other.state.message, error: other.state.error, entries: other.state.entries.length };
+}
+
 // ---- poll: one small request, a reload only when the revision moved
 {
   let revision = 5;
