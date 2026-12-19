@@ -232,18 +232,19 @@ def test_bounds_are_inclusive_and_what_they_allow_cannot_overflow() -> None:
         }
     )
     doc.apply_dict({"op": "add_frame", "frame_id": "f", "x": m, "y": m, "width": s, "height": s})
-    doc.apply_dict(
-        {
-            "op": "add_equation",
-            "equation_id": "e",
-            "source": "x",
-            "x": m,
-            "y": m,
-            "width": s,
-            "height": s,
-            "font_size": mathrender.MAX_FONT_SIZE,
-        }
-    )
+    if mathrender.available():  # without the [math] extra an equation is UNAVAILABLE
+        doc.apply_dict(
+            {
+                "op": "add_equation",
+                "equation_id": "e",
+                "source": "x",
+                "x": m,
+                "y": m,
+                "width": s,
+                "height": s,
+                "font_size": mathrender.MAX_FONT_SIZE,
+            }
+        )
     doc.apply_dict(
         _connector(
             start={"x": -m, "y": -m},
