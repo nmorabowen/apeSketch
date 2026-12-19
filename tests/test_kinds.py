@@ -494,7 +494,15 @@ def test_an_op_without_a_document_handler_runs_its_own_apply(retitle_op: None) -
 # ---------------------------------------------------------------- the board side
 
 STATIC = Path(apeSketch.host.__file__).resolve().parent / "static"
-PAGE_OPS = {"clear_page", "set_background"}  # board.js and history.js keep these
+# board.js (pages.js for the pages themselves) and history.js keep these
+PAGE_OPS = {
+    "clear_page",
+    "set_background",
+    "add_page",
+    "rename_page",
+    "move_page",
+    "delete_page",
+}
 
 
 def test_every_kind_has_a_board_module_in_the_board_registry() -> None:

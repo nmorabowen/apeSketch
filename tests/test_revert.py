@@ -26,7 +26,7 @@ from apeSketch.ops import AppendPoints, BeginStroke, EndStroke, op_from_dict, op
 from apeSketch.revert import RemoveObject, RestoreBackground, RestoreObject, RestoreParts
 from apeSketch.types import InkPoint
 from livehost import LiveHost
-from revkit import HUMAN, SCENARIOS, A, B, board, page_state, shape, stroke, text
+from revkit import HUMAN, SCENARIOS, A, B, board, board_state, page_state, shape, stroke, text
 
 INK = (InkPoint(1.0, 2.0, 0.0, 0.5), InkPoint(30.0, 40.0, 16.0, 0.5))
 
@@ -176,28 +176,28 @@ def test_rolling_back_takes_what_was_created_out_of_frames_and_frees_connectors(
 @pytest.mark.parametrize("name", list(SCENARIOS))
 def test_every_op_rolls_back_to_the_page_it_found_and_forth_again(name: str) -> None:
     doc = board()
-    before = page_state(doc.page())
+    before = board_state(doc)
     rev = doc.apply_batch(copy.deepcopy(SCENARIOS[name]), author=HUMAN).rev
-    after = page_state(doc.page())
+    after = board_state(doc)
     assert after != before
     _draw(doc, "later-ink")  # later ink never stands in the way
 
     undone = doc.revert_batch(rev, author=HUMAN)
-    page = doc.page().copy()
+    page = doc.page()
     if name != "clear_page":  # the cleared page comes back under the later ink too
         assert page.z_order[-1] == "later-ink"
-    page.remove("later-ink")
-    assert page_state(page) == before
+    assert board_state(doc, without="later-ink") == before
 
     doc.revert_batch(undone.rev, author=HUMAN)  # the rollback rolls back as well
-    page = doc.page().copy()
-    page.remove("later-ink")
-    assert page_state(page) == after
+    assert board_state(doc, without="later-ink") == after
 
 
 def test_a_batch_over_two_pages_rolls_back_on_both_or_on_neither() -> None:
     doc = board()
-    doc.apply_batch([text("q1", "on page two", page_id="p1")], author=HUMAN)
+    doc.apply_batch(
+        [{"op": "add_page", "page_id": "p1"}, text("q1", "on page two", page_id="p1")],
+        author=HUMAN,
+    )
     before = {pid: page_state(doc.page(pid)) for pid in ("p0", "p1")}
     rev = doc.apply_batch(
         [

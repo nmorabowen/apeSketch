@@ -48,6 +48,8 @@ from apeSketch.history import (
     Changes,
     History,
     ObjectRecord,
+    PageHeader,
+    PageRecord,
     RecordedLog,
     Revision,
     RevisionRecords,
@@ -100,12 +102,29 @@ from apeSketch.ops._base import (
     part_tag,
     resolve_batch,
 )
+from apeSketch.ops.page import (
+    MAX_PAGES,
+    PAGE_OPS,
+    AddPage,
+    DeletePage,
+    MovePage,
+    RenamePage,
+)
 from apeSketch.revert import (
+    OBJECT_INVERSES,
+    PAGE_INVERSES,
     InverseOp,
+    ObjectInverse,
     RemoveObject,
+    RemovePage,
     RestoreBackground,
     RestoreObject,
+    RestorePage,
+    RestorePageHeader,
+    RestoreParts,
     inverse_ops,
+    page_conflicts,
+    page_index,
     same_state,
     state_conflicts,
     wire_ops,
@@ -157,6 +176,19 @@ def _merged(first: OpIds, second: OpIds) -> OpIds:
         targets=(*first.targets, *extra),
         dependents=(*first.dependents, *more),
     )
+
+
+def _in_page_order(pages: dict[str, Page], raw: object) -> dict[str, Page]:
+    """``pages`` in the saved ``page_order``: the pages it names first, then the rest as read.
+
+    Lenient, so a board always opens: an id that names no page, or names one
+    twice, is skipped, and a missing or malformed list keeps the order read.
+    """
+    if not isinstance(raw, list):
+        return pages
+    named = [pid for pid in cast("list[object]", raw) if isinstance(pid, str) and pid in pages]
+    order = list(dict.fromkeys([*named, *pages]))
+    return {pid: pages[pid] for pid in order}
 
 
 def _str_keyed(value: object) -> dict[str, Any] | None:
@@ -264,7 +296,10 @@ def _before(
     )
 
 
-def _revision_records(found: Iterable[tuple[_Before, Page | None]]) -> RevisionRecords:
+def _revision_records(
+    found: Iterable[tuple[_Before, Page | None]],
+    pages: Mapping[str, PageRecord] | None = None,
+) -> RevisionRecords:
     objects: dict[str, Mapping[str, ObjectRecord]] = {}
     backgrounds: dict[str, tuple[str, str]] = {}
     for before, after in found:
@@ -274,8 +309,45 @@ def _revision_records(found: Iterable[tuple[_Before, Page | None]]) -> RevisionR
         if background is not None:
             backgrounds[before.page_id] = background
     return RevisionRecords(
-        objects=MappingProxyType(objects), backgrounds=MappingProxyType(backgrounds)
+        objects=MappingProxyType(objects),
+        backgrounds=MappingProxyType(backgrounds),
+        pages=MappingProxyType(dict(pages or {})),
     )
+
+
+def _headers(pages: Mapping[str, Page], ids: Iterable[str]) -> dict[str, PageHeader]:
+    """The header of each of ``ids`` that ``pages`` holds: what a page record starts from."""
+    return {pid: PageHeader.of(pages[pid]) for pid in ids if pid in pages}
+
+
+def _page_records(
+    ids: Iterable[str],
+    before_order: Sequence[str],
+    before: Mapping[str, PageHeader],
+    after_order: Sequence[str],
+    after: Mapping[str, Page],
+) -> dict[str, PageRecord]:
+    """The record of each page of ``ids`` a revision added, renamed, moved or deleted."""
+    wanted = list(dict.fromkeys(ids))
+    moved = _moved(before_order, after_order, wanted)
+    out: dict[str, PageRecord] = {}
+    for pid in wanted:
+        was = before.get(pid)
+        page = after.get(pid) if pid in after_order else None
+        now = PageHeader.of(page) if page is not None else None
+        if was is None and now is None:
+            continue
+        if was is not None and now is not None and was == now and pid not in moved:
+            continue
+        at = list(before_order).index(pid) if pid in before_order else 0
+        out[pid] = PageRecord(
+            before=was,
+            after=now,
+            after_page=before_order[at - 1] if at > 0 else None,
+            index=at,
+            moved=pid in moved,
+        )
+    return out
 
 
 def _watched(op: object, ids: OpIds, page: Page | None) -> list[str]:
@@ -334,6 +406,10 @@ class DocumentSnapshot:
             "active_page_id": self.active_page_id,
             "pages": {pid: page.to_dict() for pid, page in self.pages.items()},
         }
+        if len(self.pages) > 1:
+            # JSON objects keep no order (a save sorts its keys): the page order is a list.
+            # Absent with one page, so a one-page board re-saves as it was.
+            data["page_order"] = list(self.pages)
         if history:
             data["history"] = [record.to_dict() for record in self.history]
             if self.records:
@@ -410,6 +486,9 @@ class Document:
         self._history = History()
         # Pages a batch in progress works on (copies); None outside a batch.
         self._staged: dict[str, Page] | None = None
+        # The page order as a batch in progress left it, once it added, moved or
+        # deleted a page; None otherwise. ``_pages`` keeps its pages in order.
+        self._staged_order: list[str] | None = None
         # Last number handed out per actor tag for host-assigned ids.
         self._id_counters: dict[str, int] = {}
 
@@ -456,8 +535,21 @@ class Document:
             raise DocumentError(f"unknown page {pid!r}") from exc
 
     def pages(self) -> list[Page]:
-        """Every page, in the order they were created."""
+        """Every page, in the board's page order (``add_page``, ``move_page``)."""
         return list(self._pages.values())
+
+    def page_ids(self) -> tuple[str, ...]:
+        """The page ids, in the board's page order."""
+        with self._lock:
+            return tuple(self._pages)
+
+    def page_index(self) -> tuple[dict[str, Any], ...]:
+        """Each page in order: ``{page_id, name, objects}`` (how many objects it holds)."""
+        with self._lock:
+            return tuple(
+                {"page_id": pid, "name": page.name, "objects": len(page.z_order)}
+                for pid, page in self._pages.items()
+            )
 
     def strokes(self, page_id: str | None = None) -> list[Stroke]:
         page = self.page(page_id)
@@ -495,6 +587,10 @@ class Document:
                 before = _before(ids.page_id, page, _watched(op, ids, page))
             elif isinstance(op, EndStroke):
                 before = _before(ids.page_id, page, ids.targets, ended=ids.targets)
+            # A page op also records the page itself (spec item 17).
+            paged = isinstance(op, PAGE_OPS)
+            order_before = list(self._pages)
+            heads_before = _headers(self._pages, (ids.page_id,)) if paged else {}
             self._dispatch(op)
             self._revision += 1
             author: object = getattr(op, "author", None)
@@ -504,7 +600,14 @@ class Document:
                 author = stroke.author if stroke is not None else ""
             records: RevisionRecords | None = None
             if before is not None:
-                records = _revision_records([(before, self._pages.get(ids.page_id))])
+                page_records = None
+                if paged:
+                    page_records = _page_records(
+                        (ids.page_id,), order_before, heads_before, list(self._pages), self._pages
+                    )
+                records = _revision_records(
+                    [(before, self._pages.get(ids.page_id))], page_records
+                )
             self._history.record(
                 make_revision(
                     self._revision,
@@ -628,8 +731,12 @@ class Document:
 
             staged: dict[str, Page] = {}
             self._staged = staged
+            self._staged_order = None
+            staged_order: list[str] | None = None
             recorded: list[OpIds] = []
             made: set[tuple[str, str]] = set()
+            # Pages the batch's page ops name: their own records (spec item 17).
+            paged: dict[str, None] = {}
             # What the batch's records watch, per page; live ink only where a stroke ends.
             watched: dict[str, dict[str, None]] = {}
             ended: dict[str, set[str]] = {}
@@ -661,6 +768,8 @@ class Document:
                         ended.setdefault(merged.page_id, set()).update(merged.targets)
                     if now.created is not None:
                         made.add((now.page_id, now.created))
+                    if isinstance(op, PAGE_OPS):
+                        paged[merged.page_id] = None
                     try:
                         self._dispatch(op)
                     except BatchError:
@@ -668,21 +777,29 @@ class Document:
                     except DocumentError as exc:
                         raise BatchError(str(exc), index=index) from exc
             finally:
+                staged_order = self._staged_order
                 self._staged = None
+                self._staged_order = None
 
             # The live pages still hold what the batch found: its records start there.
+            after = self._pages_after(staged, staged_order)
             records: RevisionRecords | None = None
             if not inked:
                 records = _revision_records(
                     (
-                        _before(
-                            page_id, self._pages.get(page_id), names, ended.get(page_id, ())
-                        ),
-                        staged.get(page_id, self._pages.get(page_id)),
-                    )
-                    for page_id, names in watched.items()
+                        (
+                            _before(
+                                page_id, self._pages.get(page_id), names, ended.get(page_id, ())
+                            ),
+                            after.get(page_id),
+                        )
+                        for page_id, names in watched.items()
+                    ),
+                    _page_records(
+                        paged, list(self._pages), _headers(self._pages, paged), list(after), after
+                    ),
                 )
-            self._pages.update(staged)
+            self._swap_in(staged, staged_order)
             self._id_counters.update(counters)
             rebased = base_revision is not None and base_revision < self._revision
             self._revision += 1
@@ -800,7 +917,9 @@ class Document:
         allowed = frozenset(allow_foreign)
         foreign: dict[str, None] = {}
         for op in ops:
-            if isinstance(op, RestoreBackground) or op.object_id in allowed:
+            if not isinstance(op, (RemoveObject, RestoreObject, RestoreParts)):
+                continue  # a background or a page: no object of anyone's
+            if op.object_id in allowed:
                 continue
             page = self._pages.get(op.page_id)
             now = page.get(op.object_id) if page is not None else None
@@ -879,8 +998,17 @@ class Document:
             changed = dict.fromkeys(oid for ids in later.values() for oid in ids)
             unfit, pages = state_conflicts(ops, self._pages)
             changed.update(dict.fromkeys(unfit))
-            if changed or pages:
-                what = ", ".join([*changed, *(f"the background of page {pid}" for pid in pages)])
+            left, whole = page_conflicts(ops, self._pages)
+            changed.update(dict.fromkeys(left))
+            if changed or pages or whole:
+                what = ", ".join(
+                    [
+                        *changed,
+                        *(f"the background of page {pid}" for pid in pages),
+                        *(f"page {pid}" for pid in whole),
+                    ]
+                )
+                pages = tuple(dict.fromkeys((*pages, *whole)))
                 raise RevertError(
                     f"revision {rev} cannot be rolled back: changed since by a later "
                     f"revision: {what}",
@@ -891,14 +1019,24 @@ class Document:
                     pages=pages,
                 )
 
-            by_page: dict[str, list[InverseOp]] = {}
+            by_page: dict[str, list[ObjectInverse]] = {}
             for op in ops:
-                by_page.setdefault(op.page_id, []).append(op)
+                if isinstance(op, OBJECT_INVERSES):
+                    by_page.setdefault(op.page_id, []).append(op)
+            paged = [op.page_id for op in ops if isinstance(op, PAGE_INVERSES)]
             staged: dict[str, Page] = {}
             self._staged = staged
+            self._staged_order = None
+            staged_order: list[str] | None = None
             watched: dict[str, list[str]] = {}
             touched: dict[str, tuple[str, ...]] = {}
             try:
+                # A page the revision deleted is there again before its objects come back.
+                for op in ops:
+                    if isinstance(op, RestorePage):
+                        order = self._page_order()
+                        order.insert(page_index(order, op.after_page, op.index), op.page_id)
+                        self._put_order(order, added=op.make())
                 for page_id, page_ops in by_page.items():
                     page = self._ensure_page(page_id)
                     own = [op.object_id for op in page_ops if not isinstance(op, RestoreBackground)]
@@ -935,15 +1073,55 @@ class Document:
                     touched[page_id] = tuple(
                         dict.fromkeys((*revision.touched.get(page_id, ()), *whole, *carried))
                     )
+                for op in ops:
+                    if isinstance(op, RestorePageHeader):
+                        self._ensure_page(op.page_id).name = op.name
+                        if op.moved:
+                            order = [pid for pid in self._page_order() if pid != op.page_id]
+                            order.insert(page_index(order, op.after_page, op.index), op.page_id)
+                            self._put_order(order)
+                for op in ops:
+                    if isinstance(op, RemovePage):
+                        gone = self._peek_page(op.page_id)
+                        if len(self._page_order()) == 1:
+                            raise RevertError(
+                                f"revision {rev} cannot be rolled back: page {op.page_id!r} "
+                                "is the board's last page",
+                                reason="conflict",
+                                rev=rev,
+                                revision=self._revision,
+                                pages=(op.page_id,),
+                            )
+                        if gone is not None and gone.z_order:
+                            raise RevertError(
+                                f"revision {rev} cannot be rolled back: page {op.page_id!r} "
+                                "holds objects it did not add",
+                                reason="conflict",
+                                rev=rev,
+                                revision=self._revision,
+                                changed=tuple(gone.z_order),
+                            )
+                        self._put_order(
+                            [pid for pid in self._page_order() if pid != op.page_id],
+                            removed=op.page_id,
+                        )
             finally:
+                staged_order = self._staged_order
                 self._staged = None
+                self._staged_order = None
 
+            after = self._pages_after(staged, staged_order)
             own_records = _revision_records(
-                (_before(page_id, self._pages.get(page_id), names), staged[page_id])
-                for page_id, names in watched.items()
+                (
+                    (_before(page_id, self._pages.get(page_id), names), after.get(page_id))
+                    for page_id, names in watched.items()
+                ),
+                _page_records(
+                    paged, list(self._pages), _headers(self._pages, paged), list(after), after
+                ),
             )
-            wire = self._wire_equivalent(ops, staged)
-            self._pages.update(staged)
+            wire = self._wire_equivalent(ops, staged) if staged_order is None else None
+            self._swap_in(staged, staged_order)
             self._revision += 1
             made = Revision(
                 rev=self._revision,
@@ -1001,7 +1179,105 @@ class Document:
             return None
         if self._staged is not None and page_id in self._staged:
             return self._staged[page_id]
+        if self._staged_order is not None and page_id not in self._staged_order:
+            return None  # deleted earlier in the batch
         return self._pages.get(page_id)
+
+    # ---- the pages of the board (spec item 17)
+
+    def _page_order(self) -> list[str]:
+        """The page ids in order as the current op sees them: a list the caller may change."""
+        if self._staged_order is not None:
+            return list(self._staged_order)
+        return list(self._pages)
+
+    def _put_order(
+        self, order: list[str], *, added: Page | None = None, removed: str | None = None
+    ) -> None:
+        """Make ``order`` the page order, with the page ``added`` in it or ``removed`` gone.
+
+        Inside a batch it changes the batch's order and copies (``_swap_in`` commits them).
+        """
+        if self._staged is not None:
+            self._staged_order = order
+            if added is not None:
+                self._staged[added.page_id] = added
+            if removed is not None:
+                self._staged.pop(removed, None)
+            return
+        pages = dict(self._pages)
+        if added is not None:
+            pages[added.page_id] = added
+        if removed is not None:
+            pages.pop(removed, None)
+        old = list(self._pages)
+        self._pages = {pid: pages[pid] for pid in order}
+        self._settle_active(old)
+
+    def _pages_after(
+        self, staged: Mapping[str, Page], order: Sequence[str] | None
+    ) -> dict[str, Page]:
+        """Every page, in order, as committing ``staged`` and ``order`` would leave them."""
+        ids = list(self._pages) if order is None else order
+        return {pid: staged[pid] if pid in staged else self._pages[pid] for pid in ids}
+
+    def _swap_in(self, staged: Mapping[str, Page], order: list[str] | None) -> None:
+        """Commit a batch's copies of pages (and its page order, when it changed it)."""
+        if order is None:
+            self._pages.update(staged)
+            return
+        old = list(self._pages)
+        self._pages = self._pages_after(staged, order)
+        self._settle_active(old)
+
+    def _settle_active(self, old: Sequence[str]) -> None:
+        """The default page was deleted: the page that took its place is the default now."""
+        if self._active_page_id in self._pages:
+            return
+        at = list(old).index(self._active_page_id) if self._active_page_id in old else 0
+        order = list(self._pages)
+        self._active_page_id = order[min(at, len(order) - 1)]
+
+    def _add_page(self, op: AddPage) -> None:
+        order = self._page_order()
+        if op.page_id in order:
+            raise DocumentError(f"page {op.page_id!r} already exists")
+        if len(order) >= MAX_PAGES:
+            raise DocumentError(f"a board holds at most {MAX_PAGES} pages")
+        model = self._peek_page(self._active_page_id) or self._peek_page(order[0])
+        page = Page(page_id=op.page_id, name=op.name)
+        if model is not None:
+            page.width, page.height, page.background = model.width, model.height, model.background
+        at = len(order) if op.position is None else min(op.position, len(order))
+        order.insert(at, op.page_id)
+        self._put_order(order, added=page)
+
+    def _rename_page(self, op: RenamePage) -> None:
+        self._ensure_page(op.page_id).name = op.name
+
+    def _move_page(self, op: MovePage) -> None:
+        order = self._page_order()
+        if op.page_id not in order:
+            raise DocumentError(f"unknown page {op.page_id!r}")
+        order.remove(op.page_id)
+        order.insert(min(op.position, len(order)), op.page_id)
+        self._put_order(order)
+
+    def _delete_page(self, op: DeletePage) -> None:
+        # Locked objects refused a forced delete before this runs (_refuse_locked).
+        order = self._page_order()
+        page = self._peek_page(op.page_id)
+        if page is None or op.page_id not in order:
+            raise DocumentError(f"unknown page {op.page_id!r}")
+        if len(order) == 1:
+            raise DocumentError("a board keeps at least one page")
+        if page.z_order and not op.force:
+            raise DocumentError(
+                f"page {op.page_id!r} holds {len(page.z_order)} object(s): erase them first, "
+                "or send force: true to delete them with it"
+            )
+        order.remove(op.page_id)
+        self._put_order(order, removed=op.page_id)
 
     def _refuse_locked(self, op: Op) -> None:
         """A locked object refuses every op that changes it, whoever sends it (spec item 10).
@@ -1188,19 +1464,23 @@ class Document:
             )
 
     def _ensure_page(self, page_id: str) -> Page:
+        """The page ``page_id`` an op changes; an unknown page refuses the op (``add_page`` first).
+
+        Inside a batch it is a copy, made on first use.
+        """
         staged = self._staged
         if staged is not None:
-            # Inside a batch: hand out a copy, made on first use.
             page = staged.get(page_id)
             if page is None:
-                live = self._pages.get(page_id)
-                page = live.copy() if live is not None else Page(page_id=page_id)
+                live = self._peek_page(page_id)
+                if live is None:
+                    raise DocumentError(f"unknown page {page_id!r}: add it first (add_page)")
+                page = live.copy()
                 staged[page_id] = page
             return page
         page = self._pages.get(page_id)
         if page is None:
-            page = Page(page_id=page_id)
-            self._pages[page_id] = page
+            raise DocumentError(f"unknown page {page_id!r}: add it first (add_page)")
         return page
 
     def _begin_stroke(self, op: BeginStroke) -> None:
@@ -1500,7 +1780,12 @@ class Document:
         if ops_items and not (is_v1 and pages_raw is not None):
             doc = cls()
             for item in ops_items:
-                doc.apply(op_from_dict(item))
+                op = op_from_dict(item)
+                pid = _page_of(op)
+                if pid and pid not in doc._pages and not isinstance(op, PAGE_OPS):
+                    # An old log drew on pages it never added (they were made on first use).
+                    doc._pages[pid] = Page(page_id=pid)
+                doc.apply(op)
             if not is_v1:
                 for page in doc._pages.values():
                     page.restack([*page.image_order, *page.text_order, *page.stroke_order])
@@ -1527,6 +1812,7 @@ class Document:
             if page.page_id != pid:
                 raise DocumentError(f"page keyed {pid!r} has page_id {page.page_id!r}")
             doc._pages[pid] = page
+        doc._pages = _in_page_order(doc._pages, data.get("page_order"))
         active = data.get("active_page_id", "p0")
         if not isinstance(active, str):
             raise DocumentError("active_page_id must be a string")

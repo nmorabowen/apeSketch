@@ -343,6 +343,7 @@ export const ERASES = Object.freeze({
     const kept = keptByClear(page);
     return zOrder(page).filter((id) => !kept.has(id));
   },
+  delete_page: (page, op) => (op.force ? zOrder(page).slice() : []),
   erase: (page, op) => resolveIds(page, op.ids),
   erase_connector: (page, op) => [op.connector_id],
   erase_frame: (page, op) => (op.children ? carried(page, [op.frame_id]) : [op.frame_id]),

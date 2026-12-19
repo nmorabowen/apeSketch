@@ -254,7 +254,95 @@ class ObjectRecord:
         )
 
 
+@dataclass(frozen=True, slots=True)
+class PageHeader:
+    """A page without its objects: what a rollback needs to make it again (spec item 17)."""
+
+    name: str
+    width: float
+    height: float
+    background: str
+
+    @classmethod
+    def of(cls, page: Page) -> PageHeader:
+        return cls(name=page.name, width=page.width, height=page.height, background=page.background)
+
+    def to_dict(self) -> dict[str, Any]:
+        return {
+            "name": self.name,
+            "width": self.width,
+            "height": self.height,
+            "background": self.background,
+        }
+
+    @classmethod
+    def from_dict(cls, data: object) -> PageHeader:
+        """Read a saved header; ``ValueError`` when malformed."""
+        if not isinstance(data, dict):
+            raise ValueError("a page header must be an object")
+        fields = {str(k): v for k, v in cast("dict[object, object]", data).items()}
+        name, background = fields.get("name", ""), fields.get("background")
+        width, height = fields.get("width"), fields.get("height")
+        if not isinstance(name, str) or not isinstance(background, str) or not background:
+            raise ValueError("a page header needs a name and a background")
+        return cls(
+            name=name,
+            width=limits.size("width", width),
+            height=limits.size("height", height),
+            background=background,
+        )
+
+
+@dataclass(frozen=True, slots=True)
+class PageRecord:
+    """One page as a revision found it and left it (``add_page`` .. ``delete_page``).
+
+    ``before`` is ``None`` when the revision added the page and ``after`` when
+    it deleted it. ``after_page`` is the page it followed in the order before
+    the revision (``None``: it was first, or did not exist) and ``index`` its
+    place then: a rollback puts it back after ``after_page``, or at ``index``
+    when that page is gone. ``moved`` says the revision changed its place.
+    The objects of a deleted page are object records of the same revision.
+    """
+
+    before: PageHeader | None
+    after: PageHeader | None
+    after_page: str | None = None
+    index: int = 0
+    moved: bool = False
+
+    def to_dict(self) -> dict[str, Any]:
+        out: dict[str, Any] = {"after_page": self.after_page, "index": self.index}
+        if self.before is not None:
+            out["before"] = self.before.to_dict()
+        if self.after is not None:
+            out["after"] = self.after.to_dict()
+        if self.moved:
+            out["moved"] = True
+        return out
+
+    @classmethod
+    def from_dict(cls, data: object) -> PageRecord:
+        """Read a saved page record; ``ValueError`` when malformed."""
+        if not isinstance(data, dict):
+            raise ValueError("a page record must be an object")
+        fields = {str(k): v for k, v in cast("dict[object, object]", data).items()}
+        after_page, index = fields.get("after_page"), fields.get("index", 0)
+        if after_page is not None and not isinstance(after_page, str):
+            raise ValueError("after_page must be a page id or null")
+        if isinstance(index, bool) or not isinstance(index, int) or index < 0:
+            raise ValueError("index must be a non-negative int")
+        return cls(
+            before=PageHeader.from_dict(fields["before"]) if "before" in fields else None,
+            after=PageHeader.from_dict(fields["after"]) if "after" in fields else None,
+            after_page=after_page,
+            index=index,
+            moved=fields.get("moved") is True,
+        )
+
+
 _NO_BACKGROUNDS: Mapping[str, tuple[str, str]] = MappingProxyType({})
+_NO_PAGES: Mapping[str, PageRecord] = MappingProxyType({})
 
 
 @dataclass(frozen=True, slots=True)
@@ -264,11 +352,13 @@ class RevisionRecords:
     ``objects`` maps a page id to ``{object id: ObjectRecord}`` for every
     object whose state or place in the stack the revision changed.
     ``backgrounds`` maps a page id to its ``(before, after)`` background when
-    the revision changed it.
+    the revision changed it. ``pages`` maps a page id to its
+    :class:`PageRecord` when the revision added, renamed, moved or deleted it.
     """
 
     objects: Mapping[str, Mapping[str, ObjectRecord]]
     backgrounds: Mapping[str, tuple[str, str]] = _NO_BACKGROUNDS
+    pages: Mapping[str, PageRecord] = _NO_PAGES
 
     def get(self, page_id: str, obj_id: str) -> ObjectRecord | None:
         return self.objects.get(page_id, {}).get(obj_id)
@@ -291,6 +381,10 @@ class RevisionRecords:
                 page_id: {"before": before, "after": after}
                 for page_id, (before, after) in self.backgrounds.items()
             }
+        if self.pages:
+            # Not "pages": a saved records entry also carries the revision's own "pages".
+            out["page_records"] = {pid: record.to_dict() for pid, record in self.pages.items()}
+            size += _json_size(out["page_records"])
         return out, size
 
     @classmethod
@@ -329,8 +423,19 @@ class RevisionRecords:
                 ):
                     raise ValueError("a background record needs before and after colours")
                 backgrounds[page_id] = (before, after)
+        page_records: dict[str, PageRecord] = {}
+        raw_pages: object = data.get("page_records")
+        if raw_pages is not None:
+            if not isinstance(raw_pages, dict):
+                raise ValueError("page_records must be an object")
+            for page_id, entry in cast("dict[object, object]", raw_pages).items():
+                if not isinstance(page_id, str):
+                    raise ValueError("page_records must be keyed by page id")
+                page_records[page_id] = PageRecord.from_dict(entry)
         return cls(
-            objects=MappingProxyType(objects), backgrounds=MappingProxyType(backgrounds)
+            objects=MappingProxyType(objects),
+            backgrounds=MappingProxyType(backgrounds),
+            pages=MappingProxyType(page_records),
         )
 
 

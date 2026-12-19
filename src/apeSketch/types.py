@@ -111,6 +111,12 @@ def _float_field(data: dict[str, object], key: str, default: float) -> float:
     return float(value)
 
 
+def _page_name(data: dict[str, object]) -> str:
+    """A saved page's name; anything but a string reads as no name (a board always opens)."""
+    value = data.get("name", "")
+    return value.strip() if isinstance(value, str) else ""
+
+
 def _object_dict(raw: object, what: str) -> dict[str, dict[str, object]]:
     if raw is None:
         return {}
@@ -160,6 +166,8 @@ class Page:
     background: str = "#f4f0e6"
     z_order: list[str] = field(default_factory=list[str])
     by_kind: dict[ObjectKind, dict[str, PageObject]] = field(default_factory=_empty_collections)
+    name: str = ""
+    """The page's name as the board shows it (spec item 17); ``""`` when it has none."""
     # Each object this page has erased, as it was saved (id -> ``to_dict()``),
     # so a person's undo may bring an agent's object back, unchanged, under its
     # own author (``Document.may_restore``). An entry goes when the id is on the
@@ -279,6 +287,7 @@ class Page:
             width=self.width,
             height=self.height,
             background=self.background,
+            name=self.name,
             z_order=list(self.z_order),
             by_kind={
                 name: {oid: obj.copy() for oid, obj in objs.items()}
@@ -472,6 +481,8 @@ class Page:
             "background": self.background,
             "z_order": list(self.z_order),
         }
+        if self.name:
+            out["name"] = self.name  # absent when unnamed: an older file re-saves byte for byte
         for spec in kind_specs():
             objs = self.by_kind[spec.name]
             if not objs and spec.collection not in V0_COLLECTIONS:
@@ -511,6 +522,7 @@ class Page:
         if "z_order" not in data:
             return cls.from_v0_dict(data)
         page_id, width, height, background = cls._header(data)
+        name = _page_name(data)
         by_kind = cls._collections(page_id, data)
         order = _id_list(data.get("z_order"), "z_order")
         known: dict[str, PageObject] = {}
@@ -532,6 +544,7 @@ class Page:
             background=background,
             z_order=order,
             by_kind=by_kind,
+            name=name,
         )
         zs = [known[oid].z for oid in order]
         if any(b <= a for a, b in zip(zs, zs[1:])):
@@ -568,6 +581,7 @@ class Page:
             background=background,
             z_order=list(order),
             by_kind=by_kind,
+            name=_page_name(data),
         )
         page.restack(order)
         page.repair_structure()

@@ -69,7 +69,9 @@ def table(table_id: str = "tb") -> dict[str, Any]:
 
 def board() -> Document:
     """Revision 1: strokes, texts, shapes, an image, a frame holding two, a group, a
-    connector bound to two shapes, and a table, all the person's."""
+    connector bound to two shapes, and a table, all the person's. And two more pages
+    (spec item 17): ``pg2`` ("Two") with a frame holding a text and a shape, a connector
+    between them and a group, and ``pg3``, empty."""
     doc = Document()
     doc.apply_batch(
         [
@@ -107,6 +109,28 @@ def board() -> Document:
             },
             table(),
             {"op": "group", "group_id": "g1", "ids": ["s2", "s3"]},
+            {"op": "add_page", "page_id": "pg2", "name": "Two"},
+            text("q1", "on page two", page_id="pg2"),
+            shape("q2", page_id="pg2"),
+            {
+                "op": "add_frame",
+                "frame_id": "q3",
+                "x": 0,
+                "y": 0,
+                "width": 600,
+                "height": 300,
+                "children": ["q1", "q2"],
+                "page_id": "pg2",
+            },
+            {
+                "op": "add_connector",
+                "connector_id": "q4",
+                "start": {"object_id": "q1", "side": "right", "anchor": 0.5},
+                "end": {"object_id": "q2", "side": "left", "anchor": 0.5},
+                "page_id": "pg2",
+            },
+            {"op": "group", "group_id": "qg", "ids": ["q1", "q2"], "page_id": "pg2"},
+            {"op": "add_page", "page_id": "pg3"},
         ],
         author=HUMAN,
         note="the board",
@@ -258,6 +282,25 @@ SCENARIOS: dict[str, list[dict[str, Any]]] = {
         {"op": "reorder", "ids": ["t2"], "to": "front"},
         {"op": "set_background", "color": "#ffffff"},
     ],
+    "add_page": [{"op": "add_page", "page_id": "n-p", "name": "New", "position": 1}],
+    "add_page_with_objects": [
+        {"op": "add_page", "page_id": "n-p"},
+        text("n-t", "new", 200, page_id="n-p"),
+        stroke("n-s", 300, page_id="n-p"),
+        {"op": "set_background", "color": "#202020", "page_id": "n-p"},
+    ],
+    "rename_page": [{"op": "rename_page", "name": "Renamed"}],
+    "rename_another_page": [{"op": "rename_page", "page_id": "pg2", "name": ""}],
+    "move_page": [{"op": "move_page", "page_id": "pg3", "position": 0}],
+    "delete_page": [{"op": "delete_page", "page_id": "pg3"}],
+    "delete_page_and_what_it_holds": [{"op": "delete_page", "page_id": "pg2", "force": True}],
+    "pages_together": [
+        {"op": "rename_page", "page_id": "pg2", "name": "Loads"},
+        {"op": "move_page", "page_id": "pg2", "position": 0},
+        {"op": "delete_page", "page_id": "pg3"},
+        {"op": "add_page", "page_id": "pg3", "name": "Again", "position": 1},
+        text("n-t", "new", 200, page_id="pg3"),
+    ],
     "made_and_gone_in_one_batch": [
         text("n-t", "new", 200),
         {"op": "erase_text", "text_id": "n-t"},
@@ -265,6 +308,17 @@ SCENARIOS: dict[str, list[dict[str, Any]]] = {
     ],
 }
 """Batches that each apply to :func:`board`. ``$0`` names what op 0 of the batch made."""
+
+
+def board_state(doc: Document, *, without: str = "") -> dict[str, Any]:
+    """Every page (``page_state``, ``without`` that object) and the page order."""
+    pages: dict[str, Any] = {}
+    for page in doc.pages():
+        if without and page.get(without) is not None:
+            page = page.copy()
+            page.remove(without)
+        pages[page.page_id] = page_state(page)
+    return {"order": list(doc.page_ids()), "pages": pages}
 
 
 def page_state(page: Page) -> dict[str, Any]:

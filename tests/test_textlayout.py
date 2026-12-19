@@ -221,6 +221,7 @@ def test_snapshot_carries_layout_outside_the_document() -> None:
 
 def test_pages_layout_covers_every_page() -> None:
     doc = Document()
+    doc.apply_dict({"op": "add_page", "page_id": "p1"})
     doc.apply(AddText(text_id="a", content="x", x=0, y=0, width=50, height=50, page_id="p1"))
     assert pages_layout(doc.pages()) == {
         "p0": {},

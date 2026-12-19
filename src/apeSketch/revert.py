@@ -15,6 +15,11 @@ of **inverse ops**, each putting one thing back:
     later revisions may have written, as it is (``KindSpec.restore_parts``).
 ``restore_background``
     Give a page the background it had.
+``restore_page`` / ``remove_page`` / ``restore_page_header``
+    Make a page the revision deleted again, empty, where it was (its objects
+    come back as ``restore_object``); take away a page it added (once its
+    objects are gone); give a page back the name and place it had (spec
+    item 17).
 
 They are not ops of the wire vocabulary (``apeSketch.ops``): no client can
 send one, because each carries a whole object state, author included. Only
@@ -37,12 +42,19 @@ newest first.
 
 from __future__ import annotations
 
-from collections.abc import Mapping
+from collections.abc import Mapping, Sequence
 from dataclasses import dataclass
 from typing import Any, ClassVar
 
 from apeSketch.errors import DocumentError
-from apeSketch.history import ObjectRecord, Revision, RevisionRecords, record_copy
+from apeSketch.history import (
+    ObjectRecord,
+    PageHeader,
+    PageRecord,
+    Revision,
+    RevisionRecords,
+    record_copy,
+)
 from apeSketch.kinds import PageObject, spec_of
 from apeSketch.ops._base import PART_SEP
 from apeSketch.ops.page import SetBackground
@@ -190,7 +202,115 @@ class RestoreBackground:
         return {"op": self.kind, "page_id": self.page_id, "color": self.color}
 
 
-InverseOp = RemoveObject | RestoreObject | RestoreParts | RestoreBackground
+def page_index(order: Sequence[str], after_page: str | None, index: int) -> int:
+    """Where in the page ``order`` a page goes back: after ``after_page``, else at ``index``."""
+    if after_page is None:
+        return 0
+    if after_page in order:
+        return list(order).index(after_page) + 1
+    return min(index, len(order))
+
+
+@dataclass(frozen=True, slots=True)
+class RestorePage:
+    """Make the page the revision deleted again, empty, where it was in the order."""
+
+    kind: ClassVar[str] = "restore_page"
+
+    page_id: str
+    header: PageHeader
+    after_page: str | None = None
+    index: int = 0
+
+    def make(self) -> Page:
+        return Page(
+            page_id=self.page_id,
+            name=self.header.name,
+            width=self.header.width,
+            height=self.header.height,
+            background=self.header.background,
+        )
+
+    def to_dict(self) -> dict[str, Any]:
+        return {
+            "op": self.kind,
+            "page_id": self.page_id,
+            "page": self.header.to_dict(),
+            "after_page": self.after_page,
+        }
+
+
+@dataclass(frozen=True, slots=True)
+class RemovePage:
+    """Take away the page the revision added; its objects go first (``remove_object``)."""
+
+    kind: ClassVar[str] = "remove_page"
+
+    page_id: str
+    expected: PageHeader
+    """The page as the revision left it: what must still be there."""
+
+    def to_dict(self) -> dict[str, Any]:
+        return {"op": self.kind, "page_id": self.page_id}
+
+
+@dataclass(frozen=True, slots=True)
+class RestorePageHeader:
+    """Give the page the name it had and, when the revision moved it, its place."""
+
+    kind: ClassVar[str] = "restore_page_header"
+
+    page_id: str
+    name: str
+    expected: str
+    """The name the revision left: what the page must still have."""
+    after_page: str | None = None
+    index: int = 0
+    moved: bool = False
+
+    def to_dict(self) -> dict[str, Any]:
+        out: dict[str, Any] = {"op": self.kind, "page_id": self.page_id, "name": self.name}
+        if self.moved:
+            out["after_page"] = self.after_page
+        return out
+
+
+PageInverse = RestorePage | RemovePage | RestorePageHeader
+PAGE_INVERSES = (RestorePage, RemovePage, RestorePageHeader)
+
+ObjectInverse = RemoveObject | RestoreObject | RestoreParts | RestoreBackground
+OBJECT_INVERSES = (RemoveObject, RestoreObject, RestoreParts, RestoreBackground)
+
+InverseOp = ObjectInverse | PageInverse
+
+
+def _page_inverses(
+    pages: Mapping[str, PageRecord],
+) -> tuple[list[InverseOp], list[InverseOp], list[InverseOp]]:
+    """The page ops that undo ``pages``: (pages made again, headers, pages removed)."""
+    made: list[InverseOp] = []
+    headers: list[InverseOp] = []
+    removed: list[InverseOp] = []
+    for page_id, record in pages.items():
+        if record.before is None:
+            if record.after is not None:
+                removed.append(RemovePage(page_id, record.after))
+        elif record.after is None:
+            made.append(RestorePage(page_id, record.before, record.after_page, record.index))
+        else:
+            headers.append(
+                RestorePageHeader(
+                    page_id,
+                    record.before.name,
+                    record.after.name,
+                    record.after_page,
+                    record.index,
+                    record.moved,
+                )
+            )
+    # A page goes back where it was: those that were earlier in the order first.
+    made.sort(key=lambda op: op.index if isinstance(op, RestorePage) else 0)
+    return made, headers, removed
 
 
 def _parts_of(obj_id: str, record: ObjectRecord, touched: tuple[str, ...]) -> tuple[str, ...]:
@@ -209,9 +329,13 @@ def inverse_ops(revision: Revision, records: RevisionRecords) -> tuple[InverseOp
 
     Per page: what it created goes first, then what it edited or erased comes
     back bottom of the stack first (so each object finds the one it sat on),
-    then the parts of objects it changed in part, then the background.
+    then the parts of objects it changed in part, then the background. A page
+    it deleted is made again before anything goes back on it, a page it
+    renamed or moved gets its name and place back after, and a page it added
+    is taken away last, once its objects are gone.
     """
-    out: list[InverseOp] = []
+    made, headers, removed = _page_inverses(records.pages)
+    out: list[InverseOp] = [*made]
     for page_id, objects in records.objects.items():
         touched = revision.touched.get(page_id, ())
         removes: list[InverseOp] = []
@@ -234,6 +358,7 @@ def inverse_ops(revision: Revision, records: RevisionRecords) -> tuple[InverseOp
         out.extend((*removes, *restores, *partial))
     for page_id, (before_color, after_color) in records.backgrounds.items():
         out.append(RestoreBackground(page_id, before_color, after_color))
+    out.extend((*headers, *removed))
     return tuple(out)
 
 
@@ -275,6 +400,8 @@ def state_conflicts(
     changed: dict[str, None] = {}
     whole: dict[str, None] = {}
     for op in ops:
+        if isinstance(op, PAGE_INVERSES):
+            continue  # page_conflicts
         page = pages.get(op.page_id)
         if isinstance(op, RestoreBackground):
             if page is None or page.background != op.expected:
@@ -291,4 +418,37 @@ def state_conflicts(
                 changed[op.object_id] = None
         elif now is None or not same_state(now, expected):
             changed[op.object_id] = None
+    return tuple(changed), tuple(whole)
+
+
+def page_conflicts(
+    ops: tuple[InverseOp, ...], pages: Mapping[str, Page]
+) -> tuple[tuple[str, ...], tuple[str, ...]]:
+    """``(ids, pages)`` that keep the page ops of a rollback from applying to the pages now.
+
+    A page the revision deleted must still be gone, one it renamed or moved
+    must still be there with the name it left, and one it added must still be
+    as it left it (name, size, background) and hold nothing but what the
+    rollback takes away: an object someone put on it since is named in ``ids``.
+    """
+    changed: dict[str, None] = {}
+    whole: dict[str, None] = {}
+    going: dict[str, set[str]] = {}
+    for op in ops:
+        if isinstance(op, RemoveObject):
+            going.setdefault(op.page_id, set()).add(op.object_id)
+    for op in ops:
+        page = pages.get(op.page_id)
+        if isinstance(op, RestorePage):
+            if page is not None:
+                whole[op.page_id] = None
+        elif isinstance(op, RestorePageHeader):
+            if page is None or page.name != op.expected:
+                whole[op.page_id] = None
+        elif isinstance(op, RemovePage):
+            if page is None or PageHeader.of(page) != op.expected:
+                whole[op.page_id] = None
+                continue
+            left = going.get(op.page_id, set())
+            changed.update(dict.fromkeys(oid for oid in page.z_order if oid not in left))
     return tuple(changed), tuple(whole)

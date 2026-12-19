@@ -33,7 +33,14 @@ from apeSketch.ops import (
 from apeSketch.ops._base import REGISTRY, Footprint, OpIds, actor_tag, is_agent, op_ids, register
 from apeSketch.schema import BATCH_SCHEMA, DOCUMENT_SCHEMA, all_schemas, load_schema
 from apeSketch.session import SketchSession, error_response
-from apeSketch.types import ConnectorEnd, ConnectorObject, InkPoint, ShapeObject
+from apeSketch.types import (
+    ConnectorEnd,
+    ConnectorObject,
+    InkPoint,
+    Page,
+    ShapeObject,
+    TextObject,
+)
 from livehost import LiveHost
 
 PTS = (InkPoint(1.0, 2.0, 0.0, 0.5), InkPoint(30.0, 40.0, 16.0, 0.5))
@@ -87,6 +94,11 @@ def _board() -> Document:
             "header_rows": 1, "author": "human",
         })
     )
+    # And a second page holding one text (spec 17), with no revision either.
+    two = Page(page_id="p-two", name="Two")
+    two.add(TextObject(text_id="t-two", content="two", x=0, y=0, width=50, height=20,
+                       author="human"))
+    doc._pages["p-two"] = two  # pyright: ignore[reportPrivateUsage]
     return doc
 
 
@@ -163,6 +175,10 @@ EVERY_OP: list[dict[str, Any]] = [
     {"op": "delete_column", "table_id": "tb-a", "col_id": "c1"},
     {"op": "set_column", "table_id": "tb-a", "col_id": "c2", "width": 90, "align": "right"},
     {"op": "set_table_style", "table_id": "tb-a", "border_width": 2, "header_rows": 0},
+    {"op": "add_page", "page_id": "n-p", "name": "Loads", "position": 0},
+    {"op": "rename_page", "name": "Sketch"},
+    {"op": "move_page", "position": 3},
+    {"op": "delete_page", "page_id": "p-two", "force": True},
 ]
 
 
@@ -220,8 +236,15 @@ def test_every_op_declares_what_it_touches() -> None:
     assert {kind for kind, fp in by_kind.items() if fp.whole_page} == {
         "clear_page",
         "set_background",
+        "add_page",
+        "rename_page",
+        "move_page",
+        "delete_page",
     }
-    assert {kind for kind, fp in by_kind.items() if fp.every_object} == {"clear_page"}
+    assert {kind for kind, fp in by_kind.items() if fp.every_object} == {
+        "clear_page",
+        "delete_page",
+    }
     # Every other op names the existing objects it works on.
     for kind, fp in by_kind.items():
         assert fp.creates or fp.targets or fp.whole_page or fp.within, kind
@@ -320,12 +343,13 @@ def test_a_failed_batch_leaves_in_place_edits_and_new_pages_undone() -> None:
                 {"op": "move_strokes", "stroke_ids": ["s-a"], "dx": 100, "dy": 100},
                 {"op": "append_points", "stroke_id": "s-open", "points": WIRE_PTS},
                 {"op": "erase_image", "image_id": "i-a"},
+                {"op": "add_page", "page_id": "p-new"},
                 _text("n-elsewhere", page_id="p-new"),
                 {"op": "clear_page"},
                 BAD,
             ]
         )
-    assert err.value.index == 5
+    assert err.value.index == 6
     assert _state(doc) == before
     assert doc.page().strokes["s-a"].points == points_before
     assert "p-new" not in doc.to_dict()["pages"]
@@ -505,6 +529,7 @@ def test_an_object_erased_after_the_base_is_stale_not_unknown() -> None:
 @pytest.mark.parametrize("whole", [{"op": "clear_page"}, {"op": "set_background", "color": "#000"}])
 def test_clear_page_and_set_background_touch_the_whole_page(whole: dict[str, Any]) -> None:
     doc = _board()
+    doc.apply_dict({"op": "add_page", "page_id": "p1"})
     base = doc.revision
     doc.apply_dict(dict(whole))
     with pytest.raises(StaleError) as err:
@@ -849,9 +874,9 @@ def test_every_revision_leaves_a_record() -> None:
     doc = _board()
     doc.apply(SetBackground(color="#000000"))
     doc.apply_batch(
-        [_text(), {"op": "erase_stroke", "stroke_id": "s-b"}, _text("n-far", page_id="p1"),
-         {"op": "clear_page", "page_id": "p1"}, {"op": "set_text_style", "text_id": "$0",
-                                                 "bold": True}],
+        [{"op": "add_page", "page_id": "p1"}, _text(), {"op": "erase_stroke", "stroke_id": "s-b"},
+         _text("n-far", page_id="p1"), {"op": "clear_page", "page_id": "p1"},
+         {"op": "set_text_style", "text_id": "$1", "bold": True}],
         author=A,
         note="tidy up",
     )
@@ -868,7 +893,7 @@ def test_every_revision_leaves_a_record() -> None:
         "pages": ["p0"],
     }
     assert batch.to_dict() == {
-        "rev": 8, "kind": "batch", "author": A, "note": "tidy up", "ops": 5,
+        "rev": 8, "kind": "batch", "author": A, "note": "tidy up", "ops": 6,
         "touched": {"p0": ["agent-a-1-1", "s-b"], "p1": ["n-far"]}, "pages": ["p1"],
     }
     since = doc.changes_since(6)
@@ -894,7 +919,7 @@ def test_the_journal_starts_at_load_without_a_saved_log() -> None:
     doc.apply_batch([_text("n-1")], author=A, note="one")
     saved = doc.to_dict()
     assert sorted(saved) == [
-        "active_page_id", "history", "pages", "records", "revision", "schema", "units"
+        "active_page_id", "history", "page_order", "pages", "records", "revision", "schema", "units"
     ]
     assert len(saved["history"]) == 7  # the batch is one record like any other
     del saved["history"]
@@ -1480,7 +1505,11 @@ def test_batch_schema_and_the_host_refuse_the_same_bodies(bad: dict[str, Any]) -
 def test_revision_records_validate_against_the_schema() -> None:
     doc = _board()
     doc.apply(SetBackground(color="#000000"))
-    doc.apply_batch([_text(), {"op": "clear_page", "page_id": "p1"}], author=A, note="n")
+    doc.apply_batch(
+        [{"op": "add_page", "page_id": "p1"}, _text(), {"op": "clear_page", "page_id": "p1"}],
+        author=A,
+        note="n",
+    )
     changes = doc.changes_since(0).to_dict()
     assert _valid(changes, "changes") == []
     assert all(_valid(record, "revision") == [] for record in changes["revisions"])

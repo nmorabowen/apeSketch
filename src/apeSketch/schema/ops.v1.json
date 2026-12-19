@@ -56,7 +56,11 @@
         "insert_column",
         "delete_column",
         "set_column",
-        "set_table_style"
+        "set_table_style",
+        "add_page",
+        "rename_page",
+        "move_page",
+        "delete_page"
       ]
     }
   },
@@ -109,7 +113,11 @@
     { "$ref": "#/$defs/insert_column" },
     { "$ref": "#/$defs/delete_column" },
     { "$ref": "#/$defs/set_column" },
-    { "$ref": "#/$defs/set_table_style" }
+    { "$ref": "#/$defs/set_table_style" },
+    { "$ref": "#/$defs/add_page" },
+    { "$ref": "#/$defs/rename_page" },
+    { "$ref": "#/$defs/move_page" },
+    { "$ref": "#/$defs/delete_page" }
   ],
   "$defs": {
     "object_id": {
@@ -1490,6 +1498,71 @@
       "examples": [
         { "op": "set_table_style", "table_id": "tb-loads", "page_id": "p0", "border_color": "#2f5d50", "border_width": 1.5, "cell_padding": 6, "font_size": 18, "header_rows": 1 },
         { "op": "set_table_style", "table_id": "tb-loads", "page_id": "p0", "header_fill": null }
+      ]
+    },
+    "page_name": {
+      "description": "A page name: one line, at most 80 characters, trimmed. Empty: the page has no name (the board shows its number).",
+      "type": "string",
+      "maxLength": 80
+    },
+    "page_position": {
+      "description": "A place in the page order, counted from 0; past the end means the end.",
+      "type": "integer",
+      "minimum": 0
+    },
+    "add_page": {
+      "description": "Add an empty page at position in the page order (absent: the end), with the size and background of the board's default page. page_id is required, at most 64 characters, without '/'; refused when it is a page already, and past 200 pages. Which page a device shows is the device's own (ADR 0006): no op moves anyone to a page.",
+      "type": "object",
+      "properties": {
+        "op": { "const": "add_page" },
+        "page_id": { "type": "string", "pattern": "\\S", "maxLength": 64 },
+        "name": { "$ref": "#/$defs/page_name", "default": "" },
+        "position": { "$ref": "#/$defs/page_position" }
+      },
+      "required": ["op", "page_id"],
+      "additionalProperties": false,
+      "examples": [
+        { "op": "add_page", "page_id": "p-loads", "name": "Loads", "position": 1 },
+        { "op": "add_page", "page_id": "p-notes", "name": "" }
+      ]
+    },
+    "rename_page": {
+      "description": "Give a page a name (empty: no name). Refused for an unknown page.",
+      "type": "object",
+      "properties": {
+        "op": { "const": "rename_page" },
+        "name": { "$ref": "#/$defs/page_name" },
+        "page_id": { "$ref": "#/$defs/page_id" }
+      },
+      "required": ["op", "name"],
+      "additionalProperties": false,
+      "examples": [{ "op": "rename_page", "page_id": "p0", "name": "Sketch" }]
+    },
+    "move_page": {
+      "description": "Move a page to position in the page order. Refused for an unknown page.",
+      "type": "object",
+      "properties": {
+        "op": { "const": "move_page" },
+        "position": { "$ref": "#/$defs/page_position" },
+        "page_id": { "$ref": "#/$defs/page_id" }
+      },
+      "required": ["op", "position"],
+      "additionalProperties": false,
+      "examples": [{ "op": "move_page", "page_id": "p0", "position": 0 }]
+    },
+    "delete_page": {
+      "description": "Delete a page. Refused while it holds objects unless force is true (then they go with it: a locked object refuses, and an agent needs allow_foreign for each object it did not create), and refused for the board's last page. A rollback (revert) brings the page back where it was, with its objects.",
+      "type": "object",
+      "properties": {
+        "op": { "const": "delete_page" },
+        "page_id": { "$ref": "#/$defs/object_id" },
+        "force": { "type": "boolean", "default": false }
+      },
+      "required": ["op", "page_id"],
+      "additionalProperties": false,
+      "examples": [
+        { "op": "delete_page", "page_id": "p-notes" },
+        { "op": "delete_page", "page_id": "p-loads", "force": true }
       ]
     }
   }

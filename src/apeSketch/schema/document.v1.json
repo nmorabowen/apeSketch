@@ -8,7 +8,17 @@
     "schema": { "const": "apeSketch.document.v1" },
     "units": { "const": "css_px" },
     "revision": { "type": "integer", "minimum": 0 },
-    "active_page_id": { "type": "string", "pattern": "\\S" },
+    "active_page_id": {
+      "description": "The board's default page: the page a new viewer starts on and an agent reads when it names none. Which page a device shows is the device's own (ADR 0006); no op sets this. When its page is deleted, the page that takes its place in page_order becomes the default.",
+      "type": "string",
+      "pattern": "\\S"
+    },
+    "page_order": {
+      "description": "The page ids in the board's order (add_page, move_page): every key of pages once. Absent when the board has one page. A loader reads it leniently: ids that name no page are skipped and pages it misses follow.",
+      "type": "array",
+      "items": { "type": "string", "pattern": "\\S" },
+      "uniqueItems": true
+    },
     "pages": {
       "type": "object",
       "minProperties": 1,
@@ -42,6 +52,7 @@
       "type": "object",
       "properties": {
         "page_id": { "type": "string", "pattern": "\\S" },
+        "name": { "description": "The page's name; absent when it has none.", "type": "string", "minLength": 1 },
         "width": { "type": "number" },
         "height": { "type": "number" },
         "background": { "$ref": "#/$defs/color" },
@@ -437,8 +448,20 @@
       "not": { "required": ["after", "after_live"] },
       "additionalProperties": false
     },
+    "page_header": {
+      "description": "A page without its objects, as a page record keeps it.",
+      "type": "object",
+      "properties": {
+        "name": { "type": "string" },
+        "width": { "type": "number" },
+        "height": { "type": "number" },
+        "background": { "$ref": "#/$defs/color" }
+      },
+      "required": ["name", "width", "height", "background"],
+      "additionalProperties": false
+    },
     "recorded_revision": {
-      "description": "A revision of batch.v1.json (rev, kind, author, note, ops, touched, pages, reverts) and, while its records are kept, `objects`: per page id, each object it changed keyed by object id; and `backgrounds`: per page id, the background before and after when it changed. Without `objects` the revision can no longer be rolled back.",
+      "description": "A revision of batch.v1.json (rev, kind, author, note, ops, touched, pages, reverts) and, while its records are kept, `objects`: per page id, each object it changed keyed by object id; `backgrounds`: per page id, the background before and after when it changed; and `page_records`: per page id, the page before and after when the revision added, renamed, moved or deleted it (`after_page` and `index`: where it was in the page order; the objects of a deleted page are in `objects`). Without `objects` the revision can no longer be rolled back.",
       "type": "object",
       "properties": {
         "rev": { "type": "integer", "minimum": 1 },
@@ -470,10 +493,25 @@
             "required": ["before", "after"],
             "additionalProperties": false
           }
+        },
+        "page_records": {
+          "type": "object",
+          "additionalProperties": {
+            "type": "object",
+            "properties": {
+              "before": { "$ref": "#/$defs/page_header" },
+              "after": { "$ref": "#/$defs/page_header" },
+              "after_page": { "type": ["string", "null"] },
+              "index": { "type": "integer", "minimum": 0 },
+              "moved": { "const": true }
+            },
+            "required": ["after_page", "index"],
+            "additionalProperties": false
+          }
         }
       },
       "required": ["rev", "kind", "author", "note", "ops", "touched", "pages"],
-      "dependentRequired": { "backgrounds": ["objects"] },
+      "dependentRequired": { "backgrounds": ["objects"], "page_records": ["objects"] },
       "additionalProperties": false
     }
   }
