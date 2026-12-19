@@ -166,6 +166,10 @@ class Stroke:
     locked: bool = False
     z: int = 0
     group_id: str | None = None
+    answer_of: str | None = None
+    """The question this stroke answers (spec item 14, ``kinds/question.py``), or ``None``."""
+    recognised_text: str | None = None
+    """What an agent read in this stroke (``set_recognised_text``), or ``None``. Stored only."""
 
     @property
     def id(self) -> str:
@@ -180,7 +184,7 @@ class Stroke:
         return replace(self, points=list(self.points))
 
     def to_dict(self) -> dict[str, object]:
-        return {
+        out: dict[str, object] = {
             **envelope_dict(self.stroke_id, self.KIND, z=self.z, group_id=self.group_id),
             "stroke_id": self.stroke_id,
             "points": [p.to_list() for p in self.points],
@@ -190,6 +194,12 @@ class Stroke:
             "open": self.open,
             "locked": self.locked,
         }
+        # Only when set: a board with no questions saves byte for byte as before.
+        if self.answer_of is not None:
+            out["answer_of"] = self.answer_of
+        if self.recognised_text is not None:
+            out["recognised_text"] = self.recognised_text
+        return out
 
     @classmethod
     def from_dict(cls, data: dict[str, object]) -> Stroke:
@@ -220,6 +230,12 @@ class Stroke:
             raise ValueError("open must be a bool")
         if not isinstance(locked, bool):
             raise ValueError("locked must be a bool")
+        answer_of = data.get("answer_of")
+        if answer_of is not None and (not isinstance(answer_of, str) or answer_of == ""):
+            raise ValueError("answer_of must be null or a non-empty string")
+        recognised = data.get("recognised_text")
+        if recognised is not None and not isinstance(recognised, str):
+            raise ValueError("recognised_text must be null or a string")
         return cls(
             stroke_id=stroke_id,
             points=points,
@@ -230,6 +246,8 @@ class Stroke:
             locked=locked,
             z=z,
             group_id=group_id,
+            answer_of=answer_of,
+            recognised_text=recognised,
         )
 
 
@@ -547,7 +565,16 @@ def _head_pdf(shape: StrokeShape, part: HeadPart, pdf: Any) -> None:
 
 def stroke_summary(stroke: Stroke, layout: Mapping[str, Any]) -> dict[str, Any]:
     del layout
-    return {"points": len(stroke.points), "color": stroke.style.color, "width": stroke.style.width}
+    out: dict[str, Any] = {
+        "points": len(stroke.points),
+        "color": stroke.style.color,
+        "width": stroke.style.width,
+    }
+    if stroke.answer_of is not None:
+        out["answer_of"] = stroke.answer_of
+    if stroke.recognised_text is not None:
+        out["recognised_text"] = stroke.recognised_text
+    return out
 
 
 def move_stroke(stroke: Stroke, dx: float, dy: float) -> None:

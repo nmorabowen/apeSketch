@@ -29,6 +29,7 @@ from apeSketch.ops.image import (
     TransformImage,
 )
 from apeSketch.ops.page import ClearPage, SetBackground
+from apeSketch.ops.question import AddQuestion, SetAnswerOf, SetQuestion, SetRecognisedText
 from apeSketch.ops.shape import AddShape, EraseShape, SetShapeStyle, SetShapeText, TransformShape
 from apeSketch.ops.stroke import (
     AddStroke,
@@ -122,6 +123,10 @@ Op = (
     | SetTableStyle
     | AddViewSuggestion
     | DismissViewSuggestion
+    | AddQuestion
+    | SetQuestion
+    | SetAnswerOf
+    | SetRecognisedText
 )
 
 __all__ = [
@@ -181,6 +186,10 @@ __all__ = [
     "SetCell",
     "SetColumn",
     "SetTableStyle",
+    "AddQuestion",
+    "SetAnswerOf",
+    "SetQuestion",
+    "SetRecognisedText",
     "op_from_dict",
     "op_to_dict",
 ]

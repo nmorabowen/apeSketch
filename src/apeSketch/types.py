@@ -45,6 +45,7 @@ from apeSketch.kinds.connector import ConnectorEnd, ConnectorObject
 from apeSketch.kinds.equation import EquationObject
 from apeSketch.kinds.frame import FrameObject
 from apeSketch.kinds.image import ImageObject
+from apeSketch.kinds.question import QuestionObject
 from apeSketch.kinds.shape import ShapeObject
 from apeSketch.kinds.stroke import InkPoint, Stroke, StrokeStyle
 from apeSketch.kinds.table import TableObject
@@ -68,6 +69,7 @@ __all__ = [
     "ObjectKind",
     "Page",
     "PageObject",
+    "QuestionObject",
     "ShapeObject",
     "Stroke",
     "StrokeStyle",
@@ -227,6 +229,10 @@ class Page:
     @property
     def view_suggestions(self) -> dict[str, ViewSuggestionObject]:
         return self.of_kind(ViewSuggestionObject)
+
+    @property
+    def questions(self) -> dict[str, QuestionObject]:
+        return self.of_kind(QuestionObject)
 
     # ---- queries
 

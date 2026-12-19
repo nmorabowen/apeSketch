@@ -58,7 +58,11 @@
         "set_column",
         "set_table_style",
         "add_view_suggestion",
-        "dismiss_view_suggestion"
+        "dismiss_view_suggestion",
+        "add_question",
+        "set_question",
+        "set_answer_of",
+        "set_recognised_text"
       ]
     }
   },
@@ -113,7 +117,11 @@
     { "$ref": "#/$defs/set_column" },
     { "$ref": "#/$defs/set_table_style" },
     { "$ref": "#/$defs/add_view_suggestion" },
-    { "$ref": "#/$defs/dismiss_view_suggestion" }
+    { "$ref": "#/$defs/dismiss_view_suggestion" },
+    { "$ref": "#/$defs/add_question" },
+    { "$ref": "#/$defs/set_question" },
+    { "$ref": "#/$defs/set_answer_of" },
+    { "$ref": "#/$defs/set_recognised_text" }
   ],
   "$defs": {
     "object_id": {
@@ -197,6 +205,14 @@
       }
     },
     "blocks": { "type": "array", "items": { "$ref": "#/$defs/text_block" } },
+    "question_status": {
+      "description": "open: ink and text in the zone become answers. answered: closed to new answers.",
+      "enum": ["open", "answered"]
+    },
+    "answer_of": {
+      "description": "The question the new object answers (spec 14): its id, or \"\" / null for none.",
+      "type": ["string", "null"]
+    },
     "shape_name": { "enum": ["rect", "round_rect", "ellipse", "diamond", "pill"] },
     "dash": { "enum": ["solid", "dashed", "dotted", "dashdot"], "default": "solid" },
     "paint": {
@@ -343,7 +359,8 @@
         "above": {
           "description": "Id of an object on the page (any kind); the new stroke lands directly above it in the z-order. Omitted: on top.",
           "$ref": "#/$defs/object_id"
-        }
+        },
+        "answer_of": { "$ref": "#/$defs/answer_of" }
       },
       "required": ["op", "stroke_id", "points"],
       "additionalProperties": false,
@@ -501,7 +518,11 @@
         "author": { "$ref": "#/$defs/author" },
         "layer": { "$ref": "#/$defs/layer", "default": "text" },
         "page_id": { "$ref": "#/$defs/page_id" },
-        "blocks": { "$ref": "#/$defs/blocks" }
+        "blocks": { "$ref": "#/$defs/blocks" },
+        "answer_of": {
+          "description": "Spec 14. Absent: a person's box whose centre lies in an open question's zone answers it (the topmost such question). \"\" or null: it answers nothing. An id: it answers that question.",
+          "$ref": "#/$defs/answer_of"
+        }
       },
       "required": ["op", "text_id", "width", "height"],
       "additionalProperties": false,
@@ -1529,6 +1550,122 @@
       "examples": [
         { "op": "set_table_style", "table_id": "tb-loads", "page_id": "p0", "border_color": "#2f5d50", "border_width": 1.5, "cell_padding": 6, "font_size": 18, "header_rows": 1 },
         { "op": "set_table_style", "table_id": "tb-loads", "page_id": "p0", "header_fill": null }
+      ]
+    },
+    "add_question": {
+      "description": "Ask a question (spec 14): a card at x, y, width wide, the prompt (content, or rich blocks that win over it; inline math as in text boxes) in a band prompt_height tall at its top, and the answer zone below the band (the rest of height). prompt_height defaults to what the prompt needs at that width (filled in when the op is read); height defaults to prompt_height + 200. A person's ink that ends, or text box placed, with its centre in the zone of an open question becomes its answer (answer_of). Moving, erasing and locking: the generic ops.",
+      "type": "object",
+      "properties": {
+        "op": { "const": "add_question" },
+        "question_id": { "$ref": "#/$defs/object_id" },
+        "content": { "type": "string", "default": "" },
+        "blocks": { "$ref": "#/$defs/blocks" },
+        "x": { "type": "number", "default": 0 },
+        "y": { "type": "number", "default": 0 },
+        "width": { "type": "number", "minimum": 40, "default": 480 },
+        "height": { "$ref": "#/$defs/positive" },
+        "prompt_height": { "type": "number", "minimum": 16 },
+        "font_size": { "$ref": "#/$defs/positive", "default": 22 },
+        "color": { "$ref": "#/$defs/color", "default": "#111111" },
+        "status": { "$ref": "#/$defs/question_status", "default": "open" },
+        "author": { "$ref": "#/$defs/author" },
+        "layer": { "$ref": "#/$defs/layer", "default": "questions" },
+        "page_id": { "$ref": "#/$defs/page_id" }
+      },
+      "required": ["op", "question_id"],
+      "additionalProperties": false,
+      "examples": [
+        {
+          "op": "add_question",
+          "question_id": "q3",
+          "content": "Which load case governs the wall design?",
+          "x": 80,
+          "y": 600,
+          "width": 480,
+          "height": 260,
+          "prompt_height": 60,
+          "font_size": 22,
+          "color": "#111111",
+          "status": "open",
+          "author": "agent:claude",
+          "layer": "questions",
+          "page_id": "p0"
+        },
+        {
+          "op": "add_question",
+          "question_id": "q4",
+          "content": "",
+          "blocks": [{ "kind": "p", "indent": 0, "runs": [{ "text": "Sketch the moment diagram for " }, { "text": "w L^2 / 8", "math": true }] }],
+          "x": 600,
+          "y": 600,
+          "width": 520,
+          "height": 340,
+          "prompt_height": 48,
+          "font_size": 22,
+          "color": "#111111",
+          "status": "open",
+          "author": "",
+          "layer": "questions",
+          "page_id": "p0"
+        }
+      ]
+    },
+    "set_question": {
+      "description": "Change a question: its prompt (content / blocks), card (x, y, width, height), band (prompt_height, which moves the zone's top), style or status (answered closes it to new answers; open opens it again). Absent fields stay; the card must still leave a zone of at least 20 below the band. Refused on a locked question.",
+      "type": "object",
+      "properties": {
+        "op": { "const": "set_question" },
+        "question_id": { "$ref": "#/$defs/object_id" },
+        "content": { "type": "string" },
+        "blocks": { "$ref": "#/$defs/blocks" },
+        "x": { "type": "number" },
+        "y": { "type": "number" },
+        "width": { "type": "number", "minimum": 40 },
+        "height": { "$ref": "#/$defs/positive" },
+        "prompt_height": { "type": "number", "minimum": 16 },
+        "font_size": { "$ref": "#/$defs/positive" },
+        "color": { "$ref": "#/$defs/color" },
+        "status": { "$ref": "#/$defs/question_status" },
+        "page_id": { "$ref": "#/$defs/page_id" }
+      },
+      "required": ["op", "question_id"],
+      "minProperties": 3,
+      "additionalProperties": false,
+      "examples": [
+        { "op": "set_question", "question_id": "q3", "page_id": "p0", "status": "answered" },
+        { "op": "set_question", "question_id": "q3", "page_id": "p0", "content": "Which load case governs?", "x": 60, "y": 580, "width": 520, "height": 300 }
+      ]
+    },
+    "set_answer_of": {
+      "description": "Link strokes and text boxes to a question as its answers (question_id), or unlink them (null), whatever the question's status. Every id must be a stroke or a text box on the page and question_id a question there, or nothing changes. Refused on a locked answer; an agent names the person's ink in allow_foreign.",
+      "type": "object",
+      "properties": {
+        "op": { "const": "set_answer_of" },
+        "ids": { "$ref": "#/$defs/ids" },
+        "question_id": { "type": ["string", "null"], "pattern": "\\S" },
+        "page_id": { "$ref": "#/$defs/page_id" }
+      },
+      "required": ["op", "ids", "question_id"],
+      "additionalProperties": false,
+      "examples": [
+        { "op": "set_answer_of", "ids": ["s-7", "t-2"], "question_id": "q3", "page_id": "p0" },
+        { "op": "set_answer_of", "ids": ["s-9"], "question_id": null, "page_id": "p0" }
+      ]
+    },
+    "set_recognised_text": {
+      "description": "Store what an agent read in a stroke or a group of strokes (the same text on each); null clears it. apeSketch recognises nothing: the text is stored as written. Every id must be a stroke on the page. An agent names the person's ink in allow_foreign.",
+      "type": "object",
+      "properties": {
+        "op": { "const": "set_recognised_text" },
+        "ids": { "$ref": "#/$defs/ids" },
+        "text": { "type": ["string", "null"], "maxLength": 10000 },
+        "page_id": { "$ref": "#/$defs/page_id" }
+      },
+      "required": ["op", "ids", "text"],
+      "additionalProperties": false,
+      "examples": [
+        { "op": "set_recognised_text", "ids": ["s-7", "s-8"], "text": "LC2: 1.2D + 1.6L", "page_id": "p0" },
+        { "op": "set_recognised_text", "ids": ["s-7"], "text": null, "page_id": "p0" }
       ]
     }
   }

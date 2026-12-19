@@ -36,6 +36,7 @@ from apeSketch.kinds._base import envelope_dict, parse_envelope
 from apeSketch.kinds._render import SvgOut
 from apeSketch.kinds.equation import EquationObject
 from apeSketch.kinds.frame import FrameObject
+from apeSketch.kinds.question import QuestionObject
 from apeSketch.kinds.table import TableColumn, TableObject, TableRow, parse_cell
 from apeSketch.kinds.viewsuggestion import ViewSuggestionObject
 from apeSketch.ops._base import REGISTRY, Footprint
@@ -174,6 +175,18 @@ SAMPLES: dict[str, PageObject] = {
         border_width=1.5,
         cell_padding=6.0,
         font_size=18.0,
+        author="agent:test#1",
+    ),
+    "question": QuestionObject(
+        question_id="q-1",
+        content="Which load case governs?",
+        x=700.0,
+        y=40.0,
+        width=360.0,
+        height=240.0,
+        prompt_height=48.0,
+        status="answered",
+        blocks=[TextBlock(runs=[TextRun("Which load case "), TextRun("governs?", bold=True)])],
         author="agent:test#1",
     ),
 }

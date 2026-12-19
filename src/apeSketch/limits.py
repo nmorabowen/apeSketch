@@ -57,7 +57,7 @@ MAX_DEPTH: Final = 64
 """Deepest nesting of an op or a saved page that is walked."""
 
 COORD_KEYS: Final = frozenset({"x", "y", "dx", "dy"})
-SIZE_KEYS: Final = frozenset({"width", "height", "label_width", "stroke_width"})
+SIZE_KEYS: Final = frozenset({"width", "height", "label_width", "stroke_width", "prompt_height"})
 FONT_KEYS: Final = frozenset({"font_size", "label_size"})
 
 log = logging.getLogger("apeSketch")

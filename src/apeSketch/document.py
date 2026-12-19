@@ -57,6 +57,7 @@ from apeSketch.history import (
     save_records,
 )
 from apeSketch.historylog import history_page, restore_steps
+from apeSketch.kinds import question as question_kind
 from apeSketch.ops import (
     SCHEMA_ID,
     SCHEMA_V0,
@@ -101,6 +102,7 @@ from apeSketch.ops._base import (
     part_tag,
     resolve_batch,
 )
+from apeSketch.questions import question_events
 from apeSketch.revert import (
     InverseOp,
     RemoveObject,
@@ -1171,7 +1173,9 @@ class Document:
         ``rev``.
         """
         with self._lock:
-            return self._history.since(rev, current=self._revision)
+            changes = self._history.since(rev, current=self._revision)
+            events = question_events(changes.revisions, self._pages, self._history.records_of)
+            return replace(changes, questions=events) if events else changes
 
     def _peek_page(self, page_id: object) -> Page | None:
         """The page ``page_id`` as the current op sees it (the batch's copy), never made."""
@@ -1414,6 +1418,8 @@ class Document:
         page = self._ensure_page(op.page_id)
         stroke = self._stroke(page, op.stroke_id)
         stroke.open = False
+        # Ink ending in an open question's zone answers it, in this revision (spec item 14).
+        question_kind.link_answer(page, stroke)
 
     def _erase_stroke(self, op: EraseStroke) -> None:
         # A locked stroke is refused before this runs (_refuse_locked).
@@ -1431,6 +1437,7 @@ class Document:
             layer=op.layer,
             author=op.author,
             open=False,
+            answer_of=op.answer_of or None,
         )
         if op.above is None:
             page.add(stroke)
@@ -1520,8 +1527,12 @@ class Document:
                 author=op.author,
                 layer=op.layer,
                 blocks=blocks,
+                answer_of=op.answer_of or None,
             )
         )
+        if op.answer_of is None:
+            # A person's box placed in an open question's zone answers it (spec item 14).
+            question_kind.link_answer(page, page.texts[op.text_id])
 
     def _set_text_content(self, op: SetTextContent) -> None:
         page = self._ensure_page(op.page_id)
