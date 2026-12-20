@@ -2,7 +2,8 @@
 .dock-history {
   right: 16px;
   top: 16px;
-  bottom: 72px;
+  /* Clear of the bottom dock (about 80px tall), so "Forget history" shows. */
+  bottom: 96px;
   width: min(300px, calc(100vw - 32px));
   flex-direction: column;
   gap: 6px;

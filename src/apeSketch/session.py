@@ -267,9 +267,12 @@ class SketchSession:
                 # WebSocket loop, say) must not keep it from the others.
                 continue
 
-    def apply(self, op: Op, *, exclude: Listener | None = None) -> dict[str, Any]:
+    def apply(
+        self, op: Op, *, exclude: Listener | None = None, credit: str = ""
+    ) -> dict[str, Any]:
+        """Apply one op; ``credit`` names the sender in the revision when the op has no author."""
         with self.document.prepare_math((op,)), self._lock:
-            self.document.apply(op)
+            self.document.apply(op, credit=credit)
             message = {
                 "type": "op",
                 "rev": self.document.revision,
@@ -282,12 +285,16 @@ class SketchSession:
         return message
 
     def apply_dict(
-        self, data: dict[str, Any], *, exclude: Listener | None = None
+        self, data: dict[str, Any], *, exclude: Listener | None = None, credit: str = ""
     ) -> dict[str, Any]:
-        return self.apply(op_from_dict(data), exclude=exclude)
+        return self.apply(op_from_dict(data), exclude=exclude, credit=credit)
 
     def apply_many_dicts(
-        self, items: list[dict[str, Any]], *, exclude: Listener | None = None
+        self,
+        items: list[dict[str, Any]],
+        *,
+        exclude: Listener | None = None,
+        credit: str = "",
     ) -> dict[str, Any]:
         """Apply several ops as one atomic batch: all of them or none.
 
@@ -298,7 +305,7 @@ class SketchSession:
         if not items:
             return {"type": "ops", "rev": self.document.revision, "ops": []}
         with self._prepare_batch_math(items), self._lock:
-            message = self._commit_batch(items, exclude=exclude)[0]
+            message = self._commit_batch(items, exclude=exclude, credit=credit)[0]
         self._notify_change()
         return {"type": "ops", "rev": message["rev"], "ops": message["ops"]}
 
@@ -426,6 +433,7 @@ class SketchSession:
         note: str = "",
         allow_foreign: Collection[str] = (),
         exclude: Listener | None = None,
+        credit: str = "",
     ) -> tuple[dict[str, Any], dict[str, Any]]:
         """Apply and broadcast one batch; the write lock must be held.
 
@@ -437,6 +445,7 @@ class SketchSession:
             author=author,
             note=note,
             allow_foreign=allow_foreign,
+            credit=credit,
         )
         message: dict[str, Any] = {
             "type": "batch",
@@ -594,6 +603,8 @@ class SketchSession:
                         "author": result.revision.author,
                         "note": result.revision.note,
                         "reverts": result.reverted,
+                        # A restore, not an undo: boards word it so.
+                        "restore": True,
                         "pages": list(result.patch),
                     }
                 )

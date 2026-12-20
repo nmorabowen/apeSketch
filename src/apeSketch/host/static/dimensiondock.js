@@ -104,6 +104,11 @@ export function createDimensionDock(root, { onChange, onLength, onCancel }) {
       if (key === lastKey) return;
       lastKey = key;
       const show = !!mode;
+      if (mode !== "length" && lengthInput && document.activeElement === lengthInput) {
+        // The length face is gone: give the keys back to the board, or the next
+        // shortcut (D, V...) is typed into a field nobody sees.
+        lengthInput.blur();
+      }
       root.classList.toggle("open", show);
       if (show) root.removeAttribute("hidden");
       else root.setAttribute("hidden", "");

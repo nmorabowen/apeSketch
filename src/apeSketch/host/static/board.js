@@ -3423,6 +3423,13 @@ import { createViewSuggestions } from "./viewsuggestions.js";
       scheduleRedraw();
       return;
     }
+    if (!content.trim() && !text.locked) {
+      // Nothing but blank lines is no text: a box left so is taken away, not
+      // kept as an invisible object (Phase 2 acceptance).
+      if (selectedTextId === textId) setSelectedText(null);
+      sendOp({ op: "erase_text", text_id: textId, page_id: pageId() });
+      return;
+    }
     const needed = measureContentHeight({ ...text, blocks, content });
     if (needed > text.height) {
       sendOp({
@@ -6144,7 +6151,8 @@ import { createViewSuggestions } from "./viewsuggestions.js";
     bumpDoc("rollback");
     scheduleRedraw();
     setStatus(
-      `${msg.author || "someone"} undid r${msg.reverts}${touched.length ? ` · ${touched.length} changed` : ""}`
+      `${msg.author || "someone"} ${msg.restore ? "restored the page to" : "undid"} r${msg.reverts}` +
+        (touched.length ? ` · ${touched.length} changed` : "")
     );
   }
 
@@ -6866,6 +6874,13 @@ import { createViewSuggestions } from "./viewsuggestions.js";
 
     // Text tool: drag to size a new box, or click existing to edit.
     if (tool === "text") {
+      if (editingTextId) {
+        // A click away from the box being typed in finishes it; it does not
+        // start another box there too (Phase 2 acceptance).
+        commitTextEditor();
+        ev.preventDefault();
+        return;
+      }
       const hitText = hitTopTextAt(p.x, p.y);
       if (hitText) {
         setSelectedText(hitText);
@@ -7922,6 +7937,7 @@ import { createViewSuggestions } from "./viewsuggestions.js";
           root: dockHistory,
           me: author,
           getPageId: () => pageId(),
+          pageLabel: (pid) => `"${pageLabelOf(pid, documentState ? pageOrder(documentState) : [])}"`,
           request: async (method, path, body) => {
             const res = await fetch(path, {
               method,

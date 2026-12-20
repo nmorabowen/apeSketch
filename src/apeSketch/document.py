@@ -738,7 +738,7 @@ class Document:
         page = self._pages.get(page_id)
         return None if page is None else page.get(equation_id)
 
-    def apply(self, op: Op) -> None:
+    def apply(self, op: Op, *, credit: str = "") -> None:
         """Apply one op as one revision. Never refused as stale."""
         with self.prepare_math((op,)), self._lock, mathrender.locked():
             page = self._peek_page(getattr(op, "page_id", None))
@@ -763,6 +763,10 @@ class Document:
                 # Live ink continues a stroke: the actor is whoever began it.
                 stroke = self._pages[ids.page_id].get(ids.targets[0])
                 author = stroke.author if stroke is not None else ""
+            if not author:
+                # An op with no author of its own (an edit, a page op) is
+                # credited to whoever sent it: the board's own name.
+                author = credit
             records: RevisionRecords | None = None
             if before is not None:
                 page_records = None
@@ -908,6 +912,7 @@ class Document:
         author: str = "",
         note: str = "",
         allow_foreign: Collection[str] = (),
+        credit: str = "",
     ) -> BatchResult:
         """Apply ``ops`` as one revision, all or none.
 
@@ -1060,7 +1065,10 @@ class Document:
                 self._revision,
                 "batch",
                 recorded,
-                author=author,
+                # ``credit`` names the sender in the record only: it is
+                # stamped on nothing (a person's undo restores an agent's
+                # object as the agent's).
+                author=author or credit,
                 note=note,
                 # A batch that left everything as it was touched nothing: it makes no
                 # later batch stale and stands in the way of no rollback.

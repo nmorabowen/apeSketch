@@ -79,9 +79,16 @@ export function refusalText(status, body) {
 /**
  * The panel's logic. `request(method, path, body)` resolves `{status, body}`
  * (the board's fetch with its token); `getPageId()` is the page on screen;
- * `me` is this tab's author name; `onChange()` asks the DOM to redraw.
+ * `me` is this tab's author name; `onChange()` asks the DOM to redraw;
+ * `pageLabel(id)` names a page as the strip does (its id when not given).
  */
-export function createHistoryModel({ request, getPageId, me, onChange = () => {} }) {
+export function createHistoryModel({
+  request,
+  getPageId,
+  me,
+  onChange = () => {},
+  pageLabel = (id) => id,
+}) {
   const state = {
     open: false,
     entries: [],
@@ -228,7 +235,7 @@ export function createHistoryModel({ request, getPageId, me, onChange = () => {}
     restore(rev) {
       const page = getPageId();
       return post("/api/history/restore", { rev, page, author: me }, (a) =>
-        `restored page ${a.page} to r${rev} (new revision r${a.rev})`
+        `restored ${pageLabel(a.page)} to r${rev} (new revision r${a.rev})`
       );
     },
 
@@ -270,6 +277,7 @@ export function createHistoryPanel({
   boundsOf,
   onHighlight,
   onOpenChange = () => {},
+  pageLabel,
 }) {
   let armTimer = null;
   const head = el("div", "hist-head");
@@ -411,7 +419,7 @@ export function createHistoryPanel({
     else model.undo(rev);
   }
 
-  const model = createHistoryModel({ request, getPageId, me, onChange: render });
+  const model = createHistoryModel({ request, getPageId, me, onChange: render, pageLabel });
   let poller = null;
   let shownPage = getPageId();
 
