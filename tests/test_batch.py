@@ -15,9 +15,13 @@ from apeSketch import session as session_mod
 from apeSketch.document import BatchResult, Document
 from apeSketch.errors import BatchError, DocumentError, IdempotencyConflict, StaleError
 from apeSketch.history import History, make_revision
+from apeSketch.kinds.dimension import DimEnd, DimensionObject
 from apeSketch.kinds.equation import EquationObject
 from apeSketch.kinds.frame import FrameObject
+from apeSketch.kinds.question import QuestionObject
+from apeSketch.kinds.scale import ScaleObject
 from apeSketch.kinds.table import TableObject
+from apeSketch.kinds.viewsuggestion import ViewSuggestionObject
 from apeSketch.ops import (
     AddImage,
     AddStroke,
@@ -33,7 +37,14 @@ from apeSketch.ops import (
 from apeSketch.ops._base import REGISTRY, Footprint, OpIds, actor_tag, is_agent, op_ids, register
 from apeSketch.schema import BATCH_SCHEMA, DOCUMENT_SCHEMA, all_schemas, load_schema
 from apeSketch.session import SketchSession, error_response
-from apeSketch.types import ConnectorEnd, ConnectorObject, InkPoint, ShapeObject
+from apeSketch.types import (
+    ConnectorEnd,
+    ConnectorObject,
+    InkPoint,
+    Page,
+    ShapeObject,
+    TextObject,
+)
 from livehost import LiveHost
 
 PTS = (InkPoint(1.0, 2.0, 0.0, 0.5), InkPoint(30.0, 40.0, 16.0, 0.5))
@@ -87,6 +98,30 @@ def _board() -> Document:
             "header_rows": 1, "author": "human",
         })
     )
+    # And a view suggestion (spec 19), the same way.
+    doc.page().add(
+        ViewSuggestionObject(suggestion_id="vs-a", x=50, y=60, width=300, height=200,
+                             label="look here", author=A, created=1.0)
+    )
+    # And a question (spec 14), the same way.
+    doc.page().add(
+        QuestionObject(question_id="q-a", content="Why?", x=700, y=0, width=300, height=200,
+                       prompt_height=40, author="human")
+    )
+    # And a scale bound to the image, and a dimension from it to the shape (spec 18).
+    doc.page().add(
+        ScaleObject(scale_id="sc-a", px_per_m=50, image_id="i-a", ref_width=50, ref_height=50,
+                    author="human")
+    )
+    doc.page().add(
+        DimensionObject(dimension_id="d-a", start=DimEnd(object_id="i-a", u=1, v=1),
+                        end=DimEnd(object_id="sh-a", u=0, v=0.5), author="human")
+    )
+    # And a second page holding one text (spec 17), with no revision either.
+    two = Page(page_id="p-two", name="Two")
+    two.add(TextObject(text_id="t-two", content="two", x=0, y=0, width=50, height=20,
+                       author="human"))
+    doc._pages["p-two"] = two  # pyright: ignore[reportPrivateUsage]
     return doc
 
 
@@ -153,6 +188,14 @@ EVERY_OP: list[dict[str, Any]] = [
                                                                 "side": "left"}},
     {"op": "set_connector_style", "connector_id": "c-a", "route": "elbow", "head_start": "dot"},
     {"op": "erase_connector", "connector_id": "c-a"},
+    {"op": "add_view_suggestion", "suggestion_id": "n-vs", "x": 5, "y": 6, "width": 100,
+     "height": 80, "label": "see this", "created": 5.0},
+    {"op": "dismiss_view_suggestion", "suggestion_id": "vs-a"},
+    {"op": "add_scale", "scale_id": "n-sc", "px_per_m": 40},
+    {"op": "set_scale", "scale_id": "sc-a", "px_per_m": 25, "units": "mm"},
+    {"op": "add_dimension", "dimension_id": "n-d", "start": {"object_id": "i-a", "u": 0, "v": 0},
+     "end": {"x": 300, "y": 10}},
+    {"op": "set_dimension", "dimension_id": "d-a", "offset": 30, "text": "<> typ."},
     {"op": "add_table", "table_id": "n-tb", "columns": 2, "rows": [["a", "b"], ["c"]]},
     {"op": "set_cell", "table_id": "tb-a", "row_id": "r2", "col_id": "c1", "content": "changed"},
     {"op": "insert_row", "table_id": "tb-a", "row_id": "n-r", "before": "r2",
@@ -163,6 +206,14 @@ EVERY_OP: list[dict[str, Any]] = [
     {"op": "delete_column", "table_id": "tb-a", "col_id": "c1"},
     {"op": "set_column", "table_id": "tb-a", "col_id": "c2", "width": 90, "align": "right"},
     {"op": "set_table_style", "table_id": "tb-a", "border_width": 2, "header_rows": 0},
+    {"op": "add_page", "page_id": "n-p", "name": "Loads", "position": 0},
+    {"op": "rename_page", "name": "Sketch"},
+    {"op": "move_page", "position": 3},
+    {"op": "delete_page", "page_id": "p-two", "force": True},
+    {"op": "add_question", "question_id": "n-q", "content": "Which?", "x": 5, "y": 600},
+    {"op": "set_question", "question_id": "q-a", "status": "answered"},
+    {"op": "set_answer_of", "ids": ["s-a", "t-a"], "question_id": "q-a"},
+    {"op": "set_recognised_text", "ids": ["s-a"], "text": "seen"},
 ]
 
 
@@ -206,6 +257,10 @@ def test_every_op_declares_what_it_touches() -> None:
         "add_equation": "equation_id",
         "add_connector": "connector_id",
         "add_table": "table_id",
+        "add_view_suggestion": "suggestion_id",
+        "add_question": "question_id",
+        "add_scale": "scale_id",
+        "add_dimension": "dimension_id",
     }
     # A new row or column gets its id the same way but is no page object (Footprint.assigns).
     assert {kind: fp.assigns for kind, fp in by_kind.items() if fp.assigns} == {
@@ -220,8 +275,15 @@ def test_every_op_declares_what_it_touches() -> None:
     assert {kind for kind, fp in by_kind.items() if fp.whole_page} == {
         "clear_page",
         "set_background",
+        "add_page",
+        "rename_page",
+        "move_page",
+        "delete_page",
     }
-    assert {kind for kind, fp in by_kind.items() if fp.every_object} == {"clear_page"}
+    assert {kind for kind, fp in by_kind.items() if fp.every_object} == {
+        "clear_page",
+        "delete_page",
+    }
     # Every other op names the existing objects it works on.
     for kind, fp in by_kind.items():
         assert fp.creates or fp.targets or fp.whole_page or fp.within, kind
@@ -320,12 +382,13 @@ def test_a_failed_batch_leaves_in_place_edits_and_new_pages_undone() -> None:
                 {"op": "move_strokes", "stroke_ids": ["s-a"], "dx": 100, "dy": 100},
                 {"op": "append_points", "stroke_id": "s-open", "points": WIRE_PTS},
                 {"op": "erase_image", "image_id": "i-a"},
+                {"op": "add_page", "page_id": "p-new"},
                 _text("n-elsewhere", page_id="p-new"),
                 {"op": "clear_page"},
                 BAD,
             ]
         )
-    assert err.value.index == 5
+    assert err.value.index == 6
     assert _state(doc) == before
     assert doc.page().strokes["s-a"].points == points_before
     assert "p-new" not in doc.to_dict()["pages"]
@@ -442,10 +505,13 @@ def test_page_copy_is_independent_for_every_kind() -> None:
     del twin.tables["tb-a"].rows[0]
     twin.remove("t-b")
     twin.restack(list(reversed(twin.z_order)))
+    twin.questions["q-a"].blocks[0].runs[0].text = "edited"
+    twin.questions["q-a"].status = "answered"
     twin.background = "#000000"
     assert json.dumps(page.to_dict()) == before
     assert {obj.kind for obj in page.objects()} == {
-        "stroke", "image", "text", "shape", "frame", "equation", "connector", "table"
+        "stroke", "image", "text", "shape", "frame", "equation", "connector", "table",
+        "view_suggestion", "question", "scale", "dimension",
     }
 
 
@@ -505,6 +571,7 @@ def test_an_object_erased_after_the_base_is_stale_not_unknown() -> None:
 @pytest.mark.parametrize("whole", [{"op": "clear_page"}, {"op": "set_background", "color": "#000"}])
 def test_clear_page_and_set_background_touch_the_whole_page(whole: dict[str, Any]) -> None:
     doc = _board()
+    doc.apply_dict({"op": "add_page", "page_id": "p1"})
     base = doc.revision
     doc.apply_dict(dict(whole))
     with pytest.raises(StaleError) as err:
@@ -655,7 +722,8 @@ def test_empty_ids_get_the_actor_tag_and_a_number() -> None:
     doc = _board()
     result = doc.apply_batch(
         [_text(), _stroke("mine"), _stroke(), {"op": "begin_stroke", "stroke_id": ""},
-         {"op": "add_image", "image_id": "", "asset_id": "a", "width": 1, "height": 1}],
+         {"op": "add_image", "image_id": "", "asset_id": "a", "width": 1, "height": 1},
+         {"op": "end_stroke", "stroke_id": "$3"}],  # an agent ends the strokes it begins
         author="agent:bot#2",
     )
     assert result.ids == {0: "agent-bot-2-1", 2: "agent-bot-2-2", 3: "agent-bot-2-3",
@@ -834,10 +902,13 @@ def test_an_agent_clearing_the_page_must_name_everything_it_did_not_make() -> No
     doc = _board()
     with pytest.raises(BatchError) as err:
         doc.apply_batch([{"op": "clear_page"}], author=A)
-    assert err.value.foreign == ("t-a", "i-a", "s-a", "s-open", "sh-a", "c-a", "eq-a", "tb-a")
+    assert err.value.foreign == (
+        "t-a", "i-a", "s-a", "s-open", "sh-a", "c-a", "eq-a", "tb-a", "q-a", "sc-a", "d-a"
+    )
     doc.apply_batch(
         [{"op": "clear_page"}], author=A,
-        allow_foreign=["t-a", "i-a", "s-a", "s-open", "sh-a", "c-a", "eq-a", "tb-a", "x"],
+        allow_foreign=["t-a", "i-a", "s-a", "s-open", "sh-a", "c-a", "eq-a", "tb-a", "q-a",
+                       "sc-a", "d-a", "x"],
     )
     assert doc.page().z_order == []
 
@@ -849,9 +920,9 @@ def test_every_revision_leaves_a_record() -> None:
     doc = _board()
     doc.apply(SetBackground(color="#000000"))
     doc.apply_batch(
-        [_text(), {"op": "erase_stroke", "stroke_id": "s-b"}, _text("n-far", page_id="p1"),
-         {"op": "clear_page", "page_id": "p1"}, {"op": "set_text_style", "text_id": "$0",
-                                                 "bold": True}],
+        [{"op": "add_page", "page_id": "p1"}, _text(), {"op": "erase_stroke", "stroke_id": "s-b"},
+         _text("n-far", page_id="p1"), {"op": "clear_page", "page_id": "p1"},
+         {"op": "set_text_style", "text_id": "$1", "bold": True}],
         author=A,
         note="tidy up",
     )
@@ -868,7 +939,7 @@ def test_every_revision_leaves_a_record() -> None:
         "pages": ["p0"],
     }
     assert batch.to_dict() == {
-        "rev": 8, "kind": "batch", "author": A, "note": "tidy up", "ops": 5,
+        "rev": 8, "kind": "batch", "author": A, "note": "tidy up", "ops": 6,
         "touched": {"p0": ["agent-a-1-1", "s-b"], "p1": ["n-far"]}, "pages": ["p1"],
     }
     since = doc.changes_since(6)
@@ -893,7 +964,9 @@ def test_the_journal_starts_at_load_without_a_saved_log() -> None:
     doc = _board()
     doc.apply_batch([_text("n-1")], author=A, note="one")
     saved = doc.to_dict()
-    assert sorted(saved) == ["active_page_id", "history", "pages", "revision", "schema", "units"]
+    assert sorted(saved) == [
+        "active_page_id", "history", "page_order", "pages", "records", "revision", "schema", "units"
+    ]
     assert len(saved["history"]) == 7  # the batch is one record like any other
     del saved["history"]
     loaded = Document.from_dict(json.loads(json.dumps(saved)))
@@ -1478,7 +1551,11 @@ def test_batch_schema_and_the_host_refuse_the_same_bodies(bad: dict[str, Any]) -
 def test_revision_records_validate_against_the_schema() -> None:
     doc = _board()
     doc.apply(SetBackground(color="#000000"))
-    doc.apply_batch([_text(), {"op": "clear_page", "page_id": "p1"}], author=A, note="n")
+    doc.apply_batch(
+        [{"op": "add_page", "page_id": "p1"}, _text(), {"op": "clear_page", "page_id": "p1"}],
+        author=A,
+        note="n",
+    )
     changes = doc.changes_since(0).to_dict()
     assert _valid(changes, "changes") == []
     assert all(_valid(record, "revision") == [] for record in changes["revisions"])
@@ -1528,5 +1605,7 @@ def test_real_board_takes_a_forty_object_agent_batch_or_none_of_it(real_board: P
     assert doc.page().get(theirs) is None
     # Saved again, it is still a v1 document: state plus the revision log.
     saved = json.loads(doc.to_json())
-    assert sorted(saved) == ["active_page_id", "history", "pages", "revision", "schema", "units"]
+    assert sorted(saved) == [
+        "active_page_id", "history", "pages", "records", "revision", "schema", "units"
+    ]
     assert Document.from_dict(saved).to_dict() == doc.to_dict()

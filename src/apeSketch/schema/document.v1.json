@@ -2,13 +2,23 @@
   "$schema": "https://json-schema.org/draft/2020-12/schema",
   "$id": "https://nmorabowen.github.io/apeSketch/schema/document.v1.json",
   "title": "apeSketch Document, schema v1",
-  "description": "A saved Document (Document.to_dict; the `document` of a snapshot message, which leaves `history` out). Pages hold the state. `history` is the compact revision log: the newest records of the host's journal (default 2000), contiguous and ending at `revision`, restored on load so changes_since answers across a restart; a base older than the oldest record stays stale. `ops` is the deprecated log of applied ops that 0.1/0.2 files carried: it is accepted and ignored on load (read only when a file has no `pages`), and the next save drops it. Rules JSON Schema cannot state, which Document.from_dict enforces: each map key equals its object's id and <kind>_id; ids are unique across strokes, images and texts on a page; z_order lists every object of the page exactly once; z increases strictly along z_order.",
+  "description": "A saved Document (Document.to_dict; the `document` of a snapshot message, which leaves `history` out). Pages hold the state. `history` is the compact revision log: the newest records of the host's journal (default 2000), contiguous and ending at `revision`, restored on load so changes_since answers across a restart; a base older than the oldest record stays stale. `records` is the log of recorded revisions (every revision but live ink; a stroke drawn live appears once, as its end_stroke), the newest of them with each object before and after, which a rollback reads (ADR 0016 A2); absent when there is none, and a board snapshot leaves it out too. `ops` is the deprecated log of applied ops that 0.1/0.2 files carried: it is accepted and ignored on load (read only when a file has no `pages`), and the next save drops it. Rules JSON Schema cannot state, which Document.from_dict enforces: each map key equals its object's id and <kind>_id; ids are unique across strokes, images and texts on a page; z_order lists every object of the page exactly once; z increases strictly along z_order.",
   "type": "object",
   "properties": {
     "schema": { "const": "apeSketch.document.v1" },
     "units": { "const": "css_px" },
     "revision": { "type": "integer", "minimum": 0 },
-    "active_page_id": { "type": "string", "pattern": "\\S" },
+    "active_page_id": {
+      "description": "The board's default page: the page a new viewer starts on and an agent reads when it names none. Which page a device shows is the device's own (ADR 0006); no op sets this. When its page is deleted, the page that takes its place in page_order becomes the default.",
+      "type": "string",
+      "pattern": "\\S"
+    },
+    "page_order": {
+      "description": "The page ids in the board's order (add_page, move_page): every key of pages once. Absent when the board has one page. A loader reads it leniently: ids that name no page are skipped and pages it misses follow.",
+      "type": "array",
+      "items": { "type": "string", "pattern": "\\S" },
+      "uniqueItems": true
+    },
     "pages": {
       "type": "object",
       "minProperties": 1,
@@ -17,6 +27,11 @@
     "history": {
       "type": "array",
       "items": { "$ref": "batch.v1.json#/$defs/revision" }
+    },
+    "records": {
+      "description": "The recorded revisions, oldest first (at most the newest 2000). The newest 500 carry `objects`, within 1000000 bytes of object states counted as compact JSON; an older revision keeps its log entry only and cannot be rolled back.",
+      "type": "array",
+      "items": { "$ref": "#/$defs/recorded_revision" }
     },
     "ops": {
       "description": "Deprecated: the 0.1/0.2 ops log. Never written now.",
@@ -31,12 +46,18 @@
     "object_id": { "type": "string", "pattern": "\\S" },
     "color": { "type": "string", "pattern": "\\S" },
     "positive": { "type": "number", "exclusiveMinimum": 0 },
+    "size": {
+      "description": "A width, height or line width in page px: at least 0.001 (apeSketch.limits SIZE_MIN; a drawing scale divides by a picture's size).",
+      "type": "number",
+      "minimum": 0.001
+    },
 
     "page": {
       "description": "One page. z_order is the draw order of every object, bottom first; per-kind maps are keyed by object id.",
       "type": "object",
       "properties": {
         "page_id": { "type": "string", "pattern": "\\S" },
+        "name": { "description": "The page's name; absent when it has none.", "type": "string", "minLength": 1 },
         "width": { "type": "number" },
         "height": { "type": "number" },
         "background": { "$ref": "#/$defs/color" },
@@ -52,7 +73,11 @@
         "frames": { "type": "object", "additionalProperties": { "$ref": "#/$defs/frame" } },
         "equations": { "type": "object", "additionalProperties": { "$ref": "#/$defs/equation" } },
         "connectors": { "type": "object", "additionalProperties": { "$ref": "#/$defs/connector" } },
-        "tables": { "type": "object", "additionalProperties": { "$ref": "#/$defs/table" } }
+        "tables": { "type": "object", "additionalProperties": { "$ref": "#/$defs/table" } },
+        "view_suggestions": { "type": "object", "additionalProperties": { "$ref": "#/$defs/view_suggestion" } },
+        "questions": { "type": "object", "additionalProperties": { "$ref": "#/$defs/question" } },
+        "scales": { "type": "object", "additionalProperties": { "$ref": "#/$defs/scale" } },
+        "dimensions": { "type": "object", "additionalProperties": { "$ref": "#/$defs/dimension" } }
       },
       "required": ["page_id", "width", "height", "background", "z_order", "strokes", "images", "texts"],
       "additionalProperties": false
@@ -63,7 +88,7 @@
       "type": "object",
       "properties": {
         "id": { "$ref": "#/$defs/object_id" },
-        "kind": { "enum": ["stroke", "image", "text", "shape", "frame", "equation", "connector", "table"] },
+        "kind": { "enum": ["stroke", "image", "text", "shape", "frame", "equation", "connector", "table", "view_suggestion", "question", "scale", "dimension"] },
         "author": { "type": "string" },
         "layer": { "type": "string" },
         "locked": { "type": "boolean" },
@@ -95,6 +120,10 @@
       "required": ["color", "width", "kind", "tip"],
       "additionalProperties": false
     },
+    "answer_of": {
+      "description": "The question this stroke or text answers (spec 14); absent when none. It may name a question no longer on the page (erasing a question keeps its answers' links).",
+      "$ref": "#/$defs/object_id"
+    },
     "stroke": {
       "allOf": [{ "$ref": "#/$defs/envelope" }],
       "properties": {
@@ -102,7 +131,12 @@
         "stroke_id": { "$ref": "#/$defs/object_id" },
         "points": { "type": "array", "items": { "$ref": "#/$defs/point" } },
         "style": { "$ref": "#/$defs/stroke_style" },
-        "open": { "type": "boolean" }
+        "open": { "type": "boolean" },
+        "answer_of": { "$ref": "#/$defs/answer_of" },
+        "recognised_text": {
+          "description": "What an agent read in this stroke (set_recognised_text), stored as written. Absent when none.",
+          "type": "string"
+        }
       },
       "required": ["stroke_id", "points", "style", "open"],
       "unevaluatedProperties": false
@@ -115,8 +149,8 @@
         "asset_id": { "type": "string", "pattern": "\\S" },
         "x": { "type": "number" },
         "y": { "type": "number" },
-        "width": { "$ref": "#/$defs/positive" },
-        "height": { "$ref": "#/$defs/positive" }
+        "width": { "$ref": "#/$defs/size" },
+        "height": { "$ref": "#/$defs/size" }
       },
       "required": ["image_id", "asset_id", "x", "y", "width", "height"],
       "unevaluatedProperties": false
@@ -156,13 +190,14 @@
         "content": { "type": "string" },
         "x": { "type": "number" },
         "y": { "type": "number" },
-        "width": { "$ref": "#/$defs/positive" },
-        "height": { "$ref": "#/$defs/positive" },
+        "width": { "$ref": "#/$defs/size" },
+        "height": { "$ref": "#/$defs/size" },
         "font_size": { "$ref": "#/$defs/positive" },
         "color": { "$ref": "#/$defs/color" },
         "bold": { "type": "boolean" },
         "italic": { "type": "boolean" },
-        "blocks": { "type": "array", "items": { "$ref": "#/$defs/text_block" } }
+        "blocks": { "type": "array", "items": { "$ref": "#/$defs/text_block" } },
+        "answer_of": { "$ref": "#/$defs/answer_of" }
       },
       "required": [
         "text_id",
@@ -188,8 +223,8 @@
         "shape": { "enum": ["rect", "round_rect", "ellipse", "diamond", "pill"] },
         "x": { "type": "number" },
         "y": { "type": "number" },
-        "width": { "$ref": "#/$defs/positive" },
-        "height": { "$ref": "#/$defs/positive" },
+        "width": { "$ref": "#/$defs/size" },
+        "height": { "$ref": "#/$defs/size" },
         "fill": { "type": ["string", "null"], "pattern": "\\S" },
         "stroke": { "type": ["string", "null"], "pattern": "\\S" },
         "stroke_width": { "$ref": "#/$defs/positive" },
@@ -237,8 +272,8 @@
         "frame_id": { "$ref": "#/$defs/object_id" },
         "x": { "type": "number" },
         "y": { "type": "number" },
-        "width": { "$ref": "#/$defs/positive" },
-        "height": { "$ref": "#/$defs/positive" },
+        "width": { "$ref": "#/$defs/size" },
+        "height": { "$ref": "#/$defs/size" },
         "title": { "type": "string" },
         "collapsed": { "type": "boolean" },
         "children": {
@@ -259,12 +294,29 @@
         "source": { "type": "string" },
         "x": { "type": "number" },
         "y": { "type": "number" },
-        "width": { "$ref": "#/$defs/positive" },
-        "height": { "$ref": "#/$defs/positive" },
+        "width": { "$ref": "#/$defs/size" },
+        "height": { "$ref": "#/$defs/size" },
         "font_size": { "$ref": "#/$defs/positive" },
         "color": { "$ref": "#/$defs/color" }
       },
       "required": ["equation_id", "source", "x", "y", "width", "height", "font_size", "color"],
+      "unevaluatedProperties": false
+    },
+    "view_suggestion": {
+      "description": "A region of the page offered to the person to look at (spec 19). Not drawing: it is never exported. dismissed hides it for everyone. No camera is stored anywhere: the board moves its own view when the person clicks it.",
+      "allOf": [{ "$ref": "#/$defs/envelope" }],
+      "properties": {
+        "kind": { "const": "view_suggestion" },
+        "suggestion_id": { "$ref": "#/$defs/object_id" },
+        "x": { "type": "number" },
+        "y": { "type": "number" },
+        "width": { "$ref": "#/$defs/size" },
+        "height": { "$ref": "#/$defs/size" },
+        "label": { "type": "string", "maxLength": 200 },
+        "created": { "type": "number" },
+        "dismissed": { "type": "boolean" }
+      },
+      "required": ["suggestion_id", "x", "y", "width", "height", "label", "created", "dismissed"],
       "unevaluatedProperties": false
     },
     "connector_end": {
@@ -298,7 +350,7 @@
         "end": { "$ref": "#/$defs/connector_end" },
         "route": { "enum": ["straight", "elbow"] },
         "color": { "$ref": "#/$defs/color" },
-        "width": { "$ref": "#/$defs/positive" },
+        "width": { "$ref": "#/$defs/size" },
         "dash": { "enum": ["solid", "dashed", "dotted", "dashdot"] },
         "head_start": { "enum": ["none", "arrow", "triangle", "dot", "bar"] },
         "head_end": { "enum": ["none", "arrow", "triangle", "dot", "bar"] },
@@ -404,6 +456,221 @@
         "header_fill"
       ],
       "unevaluatedProperties": false
+    },
+
+    "question": {
+      "description": "A question (spec 14): a card x, y, width, height; the prompt (content, blocks) laid out as a text box in the band prompt_height tall at its top (less 6 px each side); the answer zone is the rest of the card below the band. status open takes answers (strokes and text whose answer_of names it), answered is closed to new ones.",
+      "allOf": [{ "$ref": "#/$defs/envelope" }],
+      "properties": {
+        "kind": { "const": "question" },
+        "question_id": { "$ref": "#/$defs/object_id" },
+        "content": { "type": "string" },
+        "blocks": { "type": "array", "items": { "$ref": "#/$defs/text_block" } },
+        "x": { "type": "number" },
+        "y": { "type": "number" },
+        "width": { "type": "number", "minimum": 40 },
+        "height": { "$ref": "#/$defs/size" },
+        "prompt_height": { "type": "number", "minimum": 16 },
+        "font_size": { "$ref": "#/$defs/positive" },
+        "color": { "$ref": "#/$defs/color" },
+        "status": { "enum": ["open", "answered"] }
+      },
+      "required": [
+        "question_id",
+        "content",
+        "blocks",
+        "x",
+        "y",
+        "width",
+        "height",
+        "prompt_height",
+        "font_size",
+        "color",
+        "status"
+      ],
+      "unevaluatedProperties": false
+    },
+    "scale": {
+      "description": "A drawing scale (spec 18): px_per_m page px per metre. Bound to an image (image_id), px_per_m holds at the image's size ref_width x ref_height, and x, y (the bar's top left) and ref_points (the calibration line) are in the image's frame: image px at that size from its top left. Unbound, all are on the page. ref_length is the length typed for the reference line, metres. units and precision are its dimensions' defaults; bar draws a scale bar.",
+      "allOf": [{ "$ref": "#/$defs/envelope" }],
+      "properties": {
+        "kind": { "const": "scale" },
+        "scale_id": { "$ref": "#/$defs/object_id" },
+        "px_per_m": { "type": "number", "minimum": 0.01 },
+        "image_id": { "oneOf": [{ "$ref": "#/$defs/object_id" }, { "type": "null" }] },
+        "ref_width": { "oneOf": [{ "$ref": "#/$defs/size" }, { "type": "null" }] },
+        "ref_height": { "oneOf": [{ "$ref": "#/$defs/size" }, { "type": "null" }] },
+        "x": { "type": "number" },
+        "y": { "type": "number" },
+        "ref_points": {
+          "oneOf": [
+            {
+              "type": "array",
+              "items": { "type": "array", "items": { "type": "number" }, "minItems": 2, "maxItems": 2 },
+              "minItems": 2,
+              "maxItems": 2
+            },
+            { "type": "null" }
+          ]
+        },
+        "ref_length": { "oneOf": [{ "$ref": "#/$defs/positive" }, { "type": "null" }] },
+        "units": { "enum": ["m", "cm", "mm", "ft-in"] },
+        "precision": { "type": "integer", "minimum": 0, "maximum": 4 },
+        "bar": { "type": "boolean" }
+      },
+      "required": ["scale_id", "px_per_m", "image_id", "x", "y", "units", "precision", "bar"],
+      "unevaluatedProperties": false
+    },
+    "dimension_end": {
+      "description": "Bound to an object ({object_id, u, v}: the point at fractions of the object's box, following it) or free ({x, y}).",
+      "oneOf": [
+        {
+          "type": "object",
+          "properties": {
+            "object_id": { "$ref": "#/$defs/object_id" },
+            "u": { "type": "number", "minimum": 0, "maximum": 1 },
+            "v": { "type": "number", "minimum": 0, "maximum": 1 }
+          },
+          "required": ["object_id", "u", "v"],
+          "additionalProperties": false
+        },
+        {
+          "type": "object",
+          "properties": { "x": { "type": "number" }, "y": { "type": "number" } },
+          "required": ["x", "y"],
+          "additionalProperties": false
+        }
+      ]
+    },
+    "dimension": {
+      "description": "A dimension (spec 18): the length between start and end, drawn offset px off the segment. Its points follow bound objects and its text follows the governing scale; both are derived when drawn, never stored. text overrides the measured text (<> in it stands for it); units auto and precision null take the scale's; scale_id names a scale.",
+      "allOf": [{ "$ref": "#/$defs/envelope" }],
+      "properties": {
+        "kind": { "const": "dimension" },
+        "dimension_id": { "$ref": "#/$defs/object_id" },
+        "start": { "$ref": "#/$defs/dimension_end" },
+        "end": { "$ref": "#/$defs/dimension_end" },
+        "offset": { "type": "number" },
+        "text": { "type": "string", "maxLength": 200 },
+        "units": { "enum": ["auto", "m", "cm", "mm", "ft-in"] },
+        "precision": { "oneOf": [{ "type": "integer", "minimum": 0, "maximum": 4 }, { "type": "null" }] },
+        "style": { "enum": ["arrow", "tick", "dot"] },
+        "color": { "$ref": "#/$defs/color" },
+        "width": { "$ref": "#/$defs/size" },
+        "text_size": { "$ref": "#/$defs/positive" },
+        "scale_id": { "oneOf": [{ "$ref": "#/$defs/object_id" }, { "type": "null" }] }
+      },
+      "required": [
+        "dimension_id",
+        "start",
+        "end",
+        "offset",
+        "text",
+        "units",
+        "precision",
+        "style",
+        "color",
+        "width",
+        "text_size",
+        "scale_id"
+      ],
+      "unevaluatedProperties": false
+    },
+    "any_object": {
+      "description": "One page object of any kind, as a page holds it.",
+      "oneOf": [
+        { "$ref": "#/$defs/stroke" },
+        { "$ref": "#/$defs/image" },
+        { "$ref": "#/$defs/text" },
+        { "$ref": "#/$defs/shape" },
+        { "$ref": "#/$defs/frame" },
+        { "$ref": "#/$defs/equation" },
+        { "$ref": "#/$defs/connector" },
+        { "$ref": "#/$defs/table" },
+        { "$ref": "#/$defs/view_suggestion" },
+        { "$ref": "#/$defs/question" },
+        { "$ref": "#/$defs/scale" },
+        { "$ref": "#/$defs/dimension" }
+      ]
+    },
+    "object_record": {
+      "description": "One object as a revision found it (`before`, absent when the revision created it) and left it (`after`, absent when it erased it). `after_live: true` stands for `after` when it equals the object the page holds under this id, so the state is written once. `above` is the id the object sat directly above before the revision (null: the bottom of the stack); `moved` says the revision changed its place in the stack.",
+      "type": "object",
+      "properties": {
+        "before": { "$ref": "#/$defs/any_object" },
+        "above": { "type": ["string", "null"] },
+        "moved": { "const": true },
+        "after": { "$ref": "#/$defs/any_object" },
+        "after_live": { "const": true }
+      },
+      "not": { "required": ["after", "after_live"] },
+      "additionalProperties": false
+    },
+    "page_header": {
+      "description": "A page without its objects, as a page record keeps it.",
+      "type": "object",
+      "properties": {
+        "name": { "type": "string" },
+        "width": { "type": "number" },
+        "height": { "type": "number" },
+        "background": { "$ref": "#/$defs/color" }
+      },
+      "required": ["name", "width", "height", "background"],
+      "additionalProperties": false
+    },
+    "recorded_revision": {
+      "description": "A revision of batch.v1.json (rev, kind, author, note, ops, touched, pages, reverts) and, while its records are kept, `objects`: per page id, each object it changed keyed by object id; `backgrounds`: per page id, the background before and after when it changed; and `page_records`: per page id, the page before and after when the revision added, renamed, moved or deleted it (`after_page` and `index`: where it was in the page order; the objects of a deleted page are in `objects`). Without `objects` the revision can no longer be rolled back.",
+      "type": "object",
+      "properties": {
+        "rev": { "type": "integer", "minimum": 1 },
+        "kind": { "enum": ["op", "batch"] },
+        "author": { "type": "string" },
+        "note": { "type": "string" },
+        "ops": { "type": "integer", "minimum": 1 },
+        "touched": {
+          "type": "object",
+          "additionalProperties": { "type": "array", "items": { "type": "string" }, "uniqueItems": true }
+        },
+        "pages": { "type": "array", "items": { "type": "string" }, "uniqueItems": true },
+        "reverts": { "type": "integer", "minimum": 1 },
+        "objects": {
+          "type": "object",
+          "additionalProperties": {
+            "type": "object",
+            "additionalProperties": { "$ref": "#/$defs/object_record" }
+          }
+        },
+        "backgrounds": {
+          "type": "object",
+          "additionalProperties": {
+            "type": "object",
+            "properties": {
+              "before": { "$ref": "#/$defs/color" },
+              "after": { "$ref": "#/$defs/color" }
+            },
+            "required": ["before", "after"],
+            "additionalProperties": false
+          }
+        },
+        "page_records": {
+          "type": "object",
+          "additionalProperties": {
+            "type": "object",
+            "properties": {
+              "before": { "$ref": "#/$defs/page_header" },
+              "after": { "$ref": "#/$defs/page_header" },
+              "after_page": { "type": ["string", "null"] },
+              "index": { "type": "integer", "minimum": 0 },
+              "moved": { "const": true }
+            },
+            "required": ["after_page", "index"],
+            "additionalProperties": false
+          }
+        }
+      },
+      "required": ["rev", "kind", "author", "note", "ops", "touched", "pages"],
+      "dependentRequired": { "backgrounds": ["objects"], "page_records": ["objects"] },
+      "additionalProperties": false
     }
   }
 }

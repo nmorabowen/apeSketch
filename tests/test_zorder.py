@@ -122,6 +122,7 @@ def test_add_with_an_existing_id_of_any_kind_is_refused_not_overwritten(
 
 def test_same_id_on_two_pages_is_allowed() -> None:
     doc = _mixed()
+    doc.apply_dict({"op": "add_page", "page_id": "p1"})
     doc.apply_dict({**_text("s1"), "page_id": "p1"})
     assert doc.page("p1").z_order == ["s1"]
 
@@ -333,6 +334,7 @@ def test_add_stroke_above_an_unknown_id_is_refused_and_changes_nothing() -> None
 
 def test_add_stroke_above_an_id_on_another_page_is_refused() -> None:
     doc = _mixed()
+    doc.apply_dict({"op": "add_page", "page_id": "p1"})
     doc.apply_dict({**_stroke("q"), "page_id": "p1"})
     with pytest.raises(DocumentError, match="unknown object 's1'"):
         doc.apply_dict({**_stroke("piece"), "page_id": "p1", "above": "s1"})

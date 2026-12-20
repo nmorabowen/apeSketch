@@ -28,7 +28,16 @@ from apeSketch.ops.image import (
     SetImageLock,
     TransformImage,
 )
-from apeSketch.ops.page import ClearPage, SetBackground
+from apeSketch.ops.measure import AddDimension, AddScale, SetDimension, SetScale
+from apeSketch.ops.page import (
+    AddPage,
+    ClearPage,
+    DeletePage,
+    MovePage,
+    RenamePage,
+    SetBackground,
+)
+from apeSketch.ops.question import AddQuestion, SetAnswerOf, SetQuestion, SetRecognisedText
 from apeSketch.ops.shape import AddShape, EraseShape, SetShapeStyle, SetShapeText, TransformShape
 from apeSketch.ops.stroke import (
     AddStroke,
@@ -59,6 +68,7 @@ from apeSketch.ops.text import (
     SetTextStyle,
     TransformText,
 )
+from apeSketch.ops.viewsuggestion import AddViewSuggestion, DismissViewSuggestion
 
 SCHEMA_ID = "apeSketch.document.v1"
 """Schema ``Document.to_dict`` writes. ``Document.from_dict`` also reads v0."""
@@ -119,9 +129,25 @@ Op = (
     | DeleteColumn
     | SetColumn
     | SetTableStyle
+    | AddPage
+    | RenamePage
+    | MovePage
+    | DeletePage
+    | AddViewSuggestion
+    | DismissViewSuggestion
+    | AddQuestion
+    | SetQuestion
+    | SetAnswerOf
+    | SetRecognisedText
+    | AddScale
+    | SetScale
+    | AddDimension
+    | SetDimension
 )
 
 __all__ = [
+    "AddViewSuggestion",
+    "DismissViewSuggestion",
     "AddEquation",
     "SetEquationSource",
     "OP_NAMES",
@@ -176,6 +202,18 @@ __all__ = [
     "SetCell",
     "SetColumn",
     "SetTableStyle",
+    "AddPage",
+    "DeletePage",
+    "MovePage",
+    "RenamePage",
+    "AddQuestion",
+    "SetAnswerOf",
+    "SetQuestion",
+    "SetRecognisedText",
+    "AddDimension",
+    "AddScale",
+    "SetDimension",
+    "SetScale",
     "op_from_dict",
     "op_to_dict",
 ]

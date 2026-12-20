@@ -30,11 +30,34 @@ def _optional_font_size(data: dict[str, Any]) -> float | None:
     raise DocumentError("font_size must be a number")
 
 
+def answer_of_field(data: dict[str, Any]) -> str | None:
+    """An add op's ``answer_of`` (spec item 14): absent is ``None``, ``""`` or null is ``""``.
+
+    ``""`` says "answers nothing"; an id names a question (it need not be on the
+    page: an undo re-creates an answer of a question erased since).
+    """
+    if "answer_of" not in data:
+        return None
+    value = data.get("answer_of")
+    if value is None:
+        return ""
+    if not isinstance(value, str):
+        raise DocumentError("answer_of must be a string or null")
+    return value.strip() and require_id("answer_of", value)
+
+
 @register
 @dataclass(frozen=True, slots=True)
 class AddText:
+    """Place a text box on top of the z-order.
+
+    ``answer_of`` (spec item 14): absent, the host links a person's box to the
+    open question whose zone holds its centre (``kinds.question.link_answer``);
+    ``""`` makes it answer nothing; an id makes it answer that question.
+    """
+
     kind: ClassVar[str] = "add_text"
-    footprint: ClassVar[Footprint] = Footprint(creates="text_id")
+    footprint: ClassVar[Footprint] = Footprint(creates="text_id", refs=("answer_of",))
 
     text_id: str
     content: str
@@ -50,6 +73,7 @@ class AddText:
     layer: str = "text"
     page_id: str = "p0"
     blocks: tuple[dict[str, Any], ...] | None = None
+    answer_of: str | None = None
 
     def __post_init__(self) -> None:
         object.__setattr__(self, "text_id", require_id("text_id", self.text_id))
@@ -88,6 +112,8 @@ class AddText:
         }
         if self.blocks is not None:
             payload["blocks"] = list(self.blocks)
+        if self.answer_of is not None:
+            payload["answer_of"] = self.answer_of
         return payload
 
     @classmethod
@@ -133,6 +159,7 @@ class AddText:
             layer=layer,
             page_id=page_id,
             blocks=blocks_tuple(data),
+            answer_of=answer_of_field(data),
         )
 
 

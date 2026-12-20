@@ -794,6 +794,98 @@ def table_text(table: TableObject) -> str:
     )
 
 
+# ---------------------------------------------------------------- rolling parts back
+
+
+def _restore_row(table: TableObject, before: TableObject, row_id: str) -> None:
+    was, at = before.row(row_id), table.row_index(row_id)
+    if was is None:
+        if at < 0:
+            return
+        if len(table.rows) <= 1:
+            raise ValueError(f"row {row_id!r} is the table's last row")
+        del table.rows[at]
+        if at < table.header_rows:
+            table.header_rows -= 1
+        return
+    known = {column.id for column in table.columns}
+    cells = {cid: cell.copy() for cid, cell in was.cells.items() if cid in known}
+    if at >= 0:
+        table.rows[at].cells = cells
+        return
+    # Where it was: in front of the first row that followed it and is still there.
+    at = len(table.rows)
+    for later in before.rows[before.row_index(row_id) + 1 :]:
+        found = table.row_index(later.id)
+        if found >= 0:
+            at = found
+            break
+    table.rows.insert(at, TableRow(id=row_id, cells=cells))
+    if before.row_index(row_id) < before.header_rows and at <= table.header_rows:
+        table.header_rows += 1
+
+
+def _restore_column(table: TableObject, before: TableObject, col_id: str) -> None:
+    was, at = before.column(col_id), table.column_index(col_id)
+    if was is None:
+        if at < 0:
+            return
+        if len(table.columns) <= 1:
+            raise ValueError(f"column {col_id!r} is the table's last column")
+        del table.columns[at]
+        for row in table.rows:
+            row.cells.pop(col_id, None)
+        return
+    if at >= 0:
+        table.columns[at].width, table.columns[at].align = was.width, was.align
+    else:
+        at = len(table.columns)
+        for later in before.columns[before.column_index(col_id) + 1 :]:
+            found = table.column_index(later.id)
+            if found >= 0:
+                at = found
+                break
+        table.columns.insert(at, TableColumn(col_id, was.width, was.align))
+    for row in table.rows:
+        if before.row(row.id) is not None:
+            put_cell(row.cells, col_id, before.cell(row.id, col_id).copy())
+
+
+def table_restore_parts(table: TableObject, before: TableObject, parts: tuple[str, ...]) -> None:
+    """Put the named parts of ``table`` back as ``before`` has them (``KindSpec.restore_parts``).
+
+    ``parts`` are the part names of ``ops/table.py`` without the table id: a
+    row or column id (the row or column comes back where it was, or goes),
+    ``<row>/<col>`` (that cell), ``<col>/@`` (the column's width and
+    alignment) and ``@`` (the style). Rows and columns first, then cells,
+    then settings; every other part of ``table`` is left as it is.
+    ``ValueError`` when a part cannot be put back (the table's last row).
+    """
+    whole = [part for part in parts if "/" not in part and part != SETTINGS_PART]
+    for name in whole:
+        if before.column(name) is not None or table.column(name) is not None:
+            _restore_column(table, before, name)
+        else:
+            _restore_row(table, before, name)
+    for part in parts:
+        owner, _, inner = part.partition("/")
+        if not inner or owner == SETTINGS_PART:
+            continue
+        if inner == SETTINGS_PART:
+            was, now = before.column(owner), table.column(owner)
+            if was is not None and now is not None:
+                now.width, now.align = was.width, was.align
+            continue
+        row = table.row(owner)
+        if row is not None and table.column(inner) is not None:
+            put_cell(row.cells, inner, before.cell(owner, inner).copy())
+    if SETTINGS_PART in parts:
+        for name in STYLE_FIELDS:
+            setattr(table, name, getattr(before, name))
+    table.header_rows = min(table.header_rows, len(table.rows))
+    table.touch()
+
+
 TABLE = register_kind(
     KindSpec(
         name=TableObject.KIND,
@@ -808,5 +900,6 @@ TABLE = register_kind(
         summary=table_summary,
         search_text=table_text,
         layout=layout_entry,
+        restore_parts=table_restore_parts,
     )
 )

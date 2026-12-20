@@ -210,6 +210,8 @@ class TextObject:
     blocks: list[TextBlock] = field(default_factory=list[TextBlock])
     z: int = 0
     group_id: str | None = None
+    answer_of: str | None = None
+    """The question this text answers (spec item 14, ``kinds/question.py``), or ``None``."""
 
     def __post_init__(self) -> None:
         if not self.blocks:
@@ -228,7 +230,7 @@ class TextObject:
         return replace(self, blocks=[block.copy() for block in self.blocks])
 
     def to_dict(self) -> dict[str, object]:
-        return {
+        out: dict[str, object] = {
             **envelope_dict(self.text_id, self.KIND, z=self.z, group_id=self.group_id),
             "text_id": self.text_id,
             "content": self.content,
@@ -245,6 +247,10 @@ class TextObject:
             "locked": self.locked,
             "blocks": [block.to_dict() for block in self.blocks],
         }
+        # Only when set: a board with no questions saves byte for byte as before.
+        if self.answer_of is not None:
+            out["answer_of"] = self.answer_of
+        return out
 
     @classmethod
     def from_dict(cls, data: dict[str, object]) -> TextObject:
@@ -276,6 +282,9 @@ class TextObject:
         if not isinstance(locked, bool):
             raise ValueError("locked must be a bool")
         blocks = parse_blocks(data.get("blocks"), content=content)
+        answer_of = data.get("answer_of")
+        if answer_of is not None and (not isinstance(answer_of, str) or answer_of == ""):
+            raise ValueError("answer_of must be null or a non-empty string")
         return cls(
             text_id=text_id,
             content=content if content else flatten_blocks(blocks),
@@ -293,6 +302,7 @@ class TextObject:
             blocks=blocks,
             z=z,
             group_id=group_id,
+            answer_of=answer_of,
         )
 
 
@@ -480,6 +490,8 @@ def text_summary(text: TextObject, layout: Mapping[str, Any]) -> dict[str, Any]:
     }
     if "missing" in layout:
         out["missing"] = layout["missing"]
+    if text.answer_of is not None:
+        out["answer_of"] = text.answer_of
     return out
 
 

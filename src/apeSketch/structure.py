@@ -116,6 +116,22 @@ def container_of(page: Page, obj_id: str) -> PageObject | None:
     return None
 
 
+def holders_of(page: Page, ids: Iterable[str]) -> list[str]:
+    """The objects (frames) that hold any of ``ids`` as a child, each once, in map order."""
+    wanted = set(ids)
+    out: list[str] = []
+    if not wanted:
+        return out
+    for spec in kind_specs():
+        hook = spec.children
+        if hook is None:
+            continue
+        for oid, obj in page.by_kind[spec.name].items():
+            if oid not in wanted and wanted.intersection(hook(obj)):
+                out.append(oid)
+    return out
+
+
 def descendants(page: Page, obj_id: str) -> set[str]:
     """Everything ``obj_id`` holds through frames, at any depth (not itself, not groups)."""
     out: set[str] = set()

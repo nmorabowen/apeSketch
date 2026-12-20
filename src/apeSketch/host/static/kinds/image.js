@@ -114,7 +114,7 @@ export default {
       b.objectErased("image", op.image_id);
     },
     transform_image(page, op) {
-      if (!page.images) page.images = {};
+      if (!page.images) page.images = Object.create(null);
       const image = page.images[op.image_id];
       if (image && !image.locked) {
         image.x = op.x;
@@ -124,12 +124,12 @@ export default {
       }
     },
     set_image_lock(page, op) {
-      if (!page.images) page.images = {};
+      if (!page.images) page.images = Object.create(null);
       const image = page.images[op.image_id];
       if (image) image.locked = !!op.locked;
     },
     replace_image_source(page, op, b) {
-      if (!page.images) page.images = {};
+      if (!page.images) page.images = Object.create(null);
       const image = page.images[op.image_id];
       if (image && !image.locked) {
         image.asset_id = op.asset_id;

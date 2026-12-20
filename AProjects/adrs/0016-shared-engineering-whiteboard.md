@@ -309,3 +309,29 @@ sandbox model is now (`mathrender.py`, `mathworker.py`):
   caches key on `mathrender.generation()` so they measure again after one.
 - **Cost:** the first render starts the child (about 0.1 s instead of
   0.01 s); warm renders stay about 2 ms and cached ones about 1 µs.
+
+### A2 — rollback and history survive a restart (2026-12-19, owner)
+
+Rolling back an agent's batch (Phase 2 item 15) and restoring an old
+revision (item 16) need each revision's objects as they were before and
+after it. The revision log kept only the ids a revision touched. The owner
+chose to keep those records **in the saved file**, so rollback and history
+reach back across a host restart, rather than only for the current host run:
+
+- **Each non-ink revision records the before and after state** of every
+  object it created, edited or erased. A stroke is recorded once, when it
+  ends, never per `append_points`.
+- **The saved file keeps the records of the newest revisions** (a few
+  hundred, bounded by count and by size), in a stable order so a saved board
+  still diffs cleanly in git. Older revisions keep their author and note but
+  lose their records, and cannot be rolled back or restored; the host says so
+  instead of guessing.
+- **Cost:** saved files grow by roughly the size of the objects those
+  revisions touched. Files without records (older versions) load with an
+  empty rollback history.
+- Rollback and restore are new revisions; history is never rewritten
+  (decision 7 holds).
+
+The bounds, as built in spec item 2.0, are named constants in `history.py`: `RECORDS_LIMIT` = 500 revisions keep their records (a stroke drawn live counts as one), `RECORDS_SAVE_BYTES` = 1,000,000 bytes of object states counted as compact JSON (two to five times that on disk, where the file is indented) is the most a saved file holds of them, and `RECORD_LOG_LIMIT` = 2000 revisions keep their log entry.
+
+Because those records hold every erased object as it was, two rules were added after the second review (2026-12-19): an export (`GET /api/export/json`) leaves them out unless it is asked for them (`?history=1`), and a person at the board, never an agent, can purge the history (`POST /api/history/purge`, the history panel's "Forget history"), which forgets the journal, the log and every record and rewrites the saved file at once; the board itself is untouched and nothing from before can then be rolled back or restored to. The records are also bounded in memory (`RECORDS_MEMORY_BYTES`, about 128 MB by estimate, oldest dropped first) and the saved log by the ids it lists (`RECORD_LOG_SAVE_BYTES`).

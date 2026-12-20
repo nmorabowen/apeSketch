@@ -34,9 +34,13 @@ from apeSketch.kinds import (
 from apeSketch.kinds import _base as kinds_base
 from apeSketch.kinds._base import envelope_dict, parse_envelope
 from apeSketch.kinds._render import SvgOut
+from apeSketch.kinds.dimension import DimEnd, DimensionObject
 from apeSketch.kinds.equation import EquationObject
 from apeSketch.kinds.frame import FrameObject
+from apeSketch.kinds.question import QuestionObject
+from apeSketch.kinds.scale import ScaleObject
 from apeSketch.kinds.table import TableColumn, TableObject, TableRow, parse_cell
+from apeSketch.kinds.viewsuggestion import ViewSuggestionObject
 from apeSketch.ops._base import REGISTRY, Footprint
 from apeSketch.schema import DOCUMENT_SCHEMA, load_schema
 from apeSketch.textlayout import page_layout
@@ -123,6 +127,17 @@ SAMPLES: dict[str, PageObject] = {
         auto_grow=False,
         author="agent:test#1",
     ),
+    "view_suggestion": ViewSuggestionObject(
+        suggestion_id="vs-1",
+        x=100.0,
+        y=50.0,
+        width=400.0,
+        height=250.0,
+        label="check the joint",
+        author="agent:test#1",
+        created=1700000000.0,
+        dismissed=True,
+    ),
     "equation": EquationObject(
         equation_id="eq-1",
         source="M_u <= phi M_n",
@@ -162,6 +177,47 @@ SAMPLES: dict[str, PageObject] = {
         border_width=1.5,
         cell_padding=6.0,
         font_size=18.0,
+        author="agent:test#1",
+    ),
+    "scale": ScaleObject(
+        scale_id="sc-1",
+        px_per_m=40.0,
+        image_id="i-1",
+        ref_width=320.0,
+        ref_height=200.0,
+        x=0.0,
+        y=210.0,
+        ref_points=((10.0, 20.0), (210.0, 20.0)),
+        ref_length=5.0,
+        units="mm",
+        precision=0,
+        author="human",
+    ),
+    "dimension": DimensionObject(
+        dimension_id="d-1",
+        start=DimEnd(object_id="sh-1", u=0.0, v=1.0),
+        end=DimEnd.free(400.0, 300.0),
+        offset=-25.0,
+        text="<> typ.",
+        units="mm",
+        precision=1,
+        style="tick",
+        color="#1565c0",
+        width=1.5,
+        text_size=12.0,
+        scale_id="sc-1",
+        author="agent:test#1",
+    ),
+    "question": QuestionObject(
+        question_id="q-1",
+        content="Which load case governs?",
+        x=700.0,
+        y=40.0,
+        width=360.0,
+        height=240.0,
+        prompt_height=48.0,
+        status="answered",
+        blocks=[TextBlock(runs=[TextRun("Which load case "), TextRun("governs?", bold=True)])],
         author="agent:test#1",
     ),
 }
@@ -249,6 +305,10 @@ def test_boxes_and_svg_come_from_the_kind(name: str) -> None:
     if spec.svg is not None:
         spec.svg(obj, out)
     svg = page_to_svg(page)
+    if spec.svg is None:  # working chrome, not drawing: never in an export (spec 19)
+        assert spec.pdf is None and drawn_bbox(obj) is None
+        assert obj.id not in svg
+        return
     assert "".join(out.parts) and all(part in svg for part in out.parts)
 
 
@@ -494,7 +554,15 @@ def test_an_op_without_a_document_handler_runs_its_own_apply(retitle_op: None) -
 # ---------------------------------------------------------------- the board side
 
 STATIC = Path(apeSketch.host.__file__).resolve().parent / "static"
-PAGE_OPS = {"clear_page", "set_background"}  # board.js and history.js keep these
+# board.js (pages.js for the pages themselves) and history.js keep these
+PAGE_OPS = {
+    "clear_page",
+    "set_background",
+    "add_page",
+    "rename_page",
+    "move_page",
+    "delete_page",
+}
 
 
 def test_every_kind_has_a_board_module_in_the_board_registry() -> None:

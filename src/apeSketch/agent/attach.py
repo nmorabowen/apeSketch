@@ -30,7 +30,13 @@ from collections.abc import Callable, Mapping
 from pathlib import Path
 from typing import Any, Final, cast
 
-from apeSketch.agent.bodies import DEFAULT_CLIENT, Detached, PageView, ToolError
+from apeSketch.agent.bodies import (
+    DEFAULT_CLIENT,
+    Detached,
+    PageView,
+    ToolError,
+    revert_refusal,
+)
 from apeSketch.agent.local import read_board
 from apeSketch.host.instance import InstancePaths, read_stamp, resolve_instance, same_root
 from apeSketch.types import Page
@@ -104,6 +110,8 @@ def http_error(status: int, body: dict[str, Any] | None, what: str) -> ToolError
             changed=data.get("changed", []),
             pages=data.get("pages", []),
         )
+    if data.get("error") == "revert_refused":
+        return revert_refusal(data, message)
     if status in (401, 403):
         return ToolError("REFUSED", f"{what}: the host refused ({status}): {message}")
     if status == 501:
@@ -350,6 +358,8 @@ class AttachBackend:
             layout=cast("dict[str, dict[str, Any]]", layout_all.get(pid) or {}),
             claims=claims,
             session=cast("dict[str, Any]", snap.get("session") or {}),
+            pages=_page_index(document, pages),
+            default_page=str(document.get("active_page_id") or ""),
         )
 
     def render_png(
@@ -371,6 +381,23 @@ class AttachBackend:
 
     def apply(self, body: dict[str, Any]) -> dict[str, Any]:
         return self._call_json("POST", "/api/ops", body)
+
+    def revert(self, body: dict[str, Any]) -> dict[str, Any]:
+        return self._call_json("POST", "/api/revert", body)
+
+    def history(
+        self, page_id: str | None, limit: int | None, before: int | None
+    ) -> dict[str, Any]:
+        query = {
+            key: str(value)
+            for key, value in (("page", page_id), ("limit", limit), ("before", before))
+            if value is not None
+        }
+        suffix = f"?{urllib.parse.urlencode(query)}" if query else ""
+        return self._call_json("GET", f"/api/history{suffix}")
+
+    def restore(self, body: dict[str, Any]) -> dict[str, Any]:
+        return self._call_json("POST", "/api/history/restore", body)
 
     def changes_since(self, rev: int) -> dict[str, Any]:
         return self._call_json("GET", f"/api/changes?since={rev}")
@@ -395,7 +422,33 @@ class AttachBackend:
     def release(self, claim_id: str) -> dict[str, Any]:
         return self._call_json("POST", "/api/claims/release", {"claim_id": claim_id})
 
+    def presence(self, body: dict[str, Any]) -> dict[str, Any]:
+        return self._call_json("POST", "/api/presence", body)
+
     def reattach(self) -> dict[str, Any]:
         previous = self.actor
         found = self.attach()
         return {**found, "previous_actor": previous}
+
+
+def _page_index(document: dict[str, Any], pages: dict[str, Any]) -> list[dict[str, Any]]:
+    """The snapshot's pages in order (``page_order``, else as listed): id, name, objects."""
+    raw: object = document.get("page_order")
+    named = [pid for pid in cast("list[object]", raw) if isinstance(pid, str)] if isinstance(
+        raw, list
+    ) else []
+    order = list(dict.fromkeys([*(pid for pid in named if pid in pages), *pages]))
+    out: list[dict[str, Any]] = []
+    for pid in order:
+        page: object = pages.get(pid)
+        fields = cast("dict[str, Any]", page) if isinstance(page, dict) else {}
+        z_order: object = fields.get("z_order")
+        name: object = fields.get("name", "")
+        out.append(
+            {
+                "page_id": pid,
+                "name": name if isinstance(name, str) else "",
+                "objects": len(cast("list[object]", z_order)) if isinstance(z_order, list) else 0,
+            }
+        )
+    return out

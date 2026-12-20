@@ -32,9 +32,10 @@ import {
   textFontCss,
   wrapBlockRuns,
 } from "../textwrap.js";
+import { clampCoord } from "./measure.js";
 import { dashArray, drawHeads, endDirection, headParts, headSize } from "./linestyle.js";
 import { midpoint, pointsBox, route, segmentDistance, SIDES } from "./routing.js";
-import { erasable, objectBounds } from "./structure.js";
+import { erasable, homeOf, noteHome, objectBounds, usePageSource } from "./structure.js";
 import { flattenBlocksPlain } from "./text.js";
 
 export const DEFAULT_COLOR = "#111111";
@@ -62,31 +63,14 @@ const STYLE_KEYS = [
 
 // ---------------------------------------------------------------- the page a connector is on
 
-const homes = new WeakMap();
-let pageSource = null;
-
 /** board.js: `() => pages` the board holds, where a connector's page is looked up. */
 export function usePages(source) {
-  pageSource = source;
+  usePageSource(source);
 }
 
-function holds(page, conn) {
-  return !!page && !!page.connectors && page.connectors[conn.connector_id] === conn;
-}
-
-/** The page `conn` is on, or null. */
+/** The page `conn` is on, or null (structure.js homeOf: dimensions and scales use it too). */
 export function pageFor(conn) {
-  const known = homes.get(conn);
-  if (holds(known, conn)) return known;
-  if (pageSource) {
-    for (const page of pageSource() || []) {
-      if (holds(page, conn)) {
-        homes.set(conn, page);
-        return page;
-      }
-    }
-  }
-  return known || null;
+  return homeOf(conn, "connectors", "connector_id");
 }
 
 // ---------------------------------------------------------------- binding and routing
@@ -126,8 +110,10 @@ export function pinEnds(conn, page) {
   if (!isBound(conn.start) && !isBound(conn.end)) return null;
   const { points } = routed(conn, page);
   const out = {};
-  if (isBound(conn.start)) out.start = points[0];
-  if (isBound(conn.end)) out.end = points[points.length - 1];
+  // Inside ±COORD_MAX, as the host's ConnectorEnd.free clamps a freed end.
+  const clamp = ([x, y]) => [clampCoord(x), clampCoord(y)];
+  if (isBound(conn.start)) out.start = clamp(points[0]);
+  if (isBound(conn.end)) out.end = clamp(points[points.length - 1]);
   return out;
 }
 
@@ -645,7 +631,7 @@ export default {
       // The host refuses an end bound to a missing object, a connector or itself.
       if (!endAllowed(page, op.start, op.connector_id) || !endAllowed(page, op.end, op.connector_id)) return;
       const conn = connectorFromOp(op);
-      homes.set(conn, page);
+      noteHome(conn, page);
       b.pushZ(page, op.connector_id, "connector", conn);
     },
     set_connector_ends(page, op) {

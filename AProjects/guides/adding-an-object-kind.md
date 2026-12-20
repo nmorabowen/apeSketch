@@ -162,6 +162,14 @@ actor tag is cut and hashed (`ops._base.part_tag`) so `<tag>-<n>` stays
 within the 64 characters of `PART_ID_RE`. Position is given by `before` (the id the new row
 or column goes in front of; none appends), never by a number.
 
+**Rolling parts back.** A rollback (`Document.revert_batch`, ADR 0016 A2)
+puts a whole object back as its revision found it. A kind whose parts are
+written by several writers gives `KindSpec.restore_parts(obj, before, parts)`
+instead (`kinds/table.py`, `table_restore_parts`): it puts back only the
+parts the revision touched, from the recorded `before`, so the cells others
+wrote since stay. Without the hook, a later write anywhere in the object
+would be lost by the rollback of an earlier one.
+
 **Part ids.** A footprint names a part of an object with a path under the
 object's id (`ops._base.part_id`, separator `/`, which no id may contain:
 `require_id` refuses `/` in every object and group id an op names, since the
@@ -295,7 +303,10 @@ load. In short:
   others (`kinds/connector.js`): `binds(obj)`, `bindOps(obj, pageId,
   recreated)`, `pin(obj, page)` / `release(obj, pins, page)`; `board.js`
   runs `Kinds.pinBindings` / `Kinds.releaseBindings` around every applied
-  op that is not ink. `translate(obj, dx,
+  op that is not ink. Such a kind's draw / bounds / hit get only the
+  object, so it finds its page with `structure.js` `homeOf(obj, collection,
+  idKey)` (its add op calls `noteHome`); connectors, scales and dimensions
+  share it (spec item 18). `translate(obj, dx,
   dy)` only when `move.capture` / `move.apply` cannot shift the object.
 - The generic ops and the group / frame / z helpers (`Kinds.carried`,
   `Kinds.groupsOf`, `Kinds.hiddenIds`, ...) live in `kinds/structure.js`,

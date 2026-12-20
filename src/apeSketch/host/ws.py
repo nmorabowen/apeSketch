@@ -18,6 +18,7 @@ from apeSketch.errors import DocumentError
 from apeSketch.host.auth import AuthError, Caller, HostAuth, is_local_request
 from apeSketch.host.instance import iter_ws_ports
 from apeSketch.limits import safe_dumps
+from apeSketch.ops._base import is_agent
 from apeSketch.session import SketchSession, error_response, internal_response
 from apeSketch.substrate import loads_strict
 
@@ -148,6 +149,9 @@ async def handle_client(
         return
     if control is not None:
         control.track(websocket, local)
+    # The name a person's board gave in its hello: the revision author of its
+    # ops that carry none of their own (an edit, a page op, an undo batch).
+    credit = {"name": ""}
 
     loop = asyncio.get_running_loop()
     queue: asyncio.Queue[dict[str, Any]] = asyncio.Queue()
@@ -169,6 +173,9 @@ async def handle_client(
     snapshot = session.attach(on_message)
     try:
         await websocket.send(safe_dumps(snapshot))
+        cursors = session.presence_message()
+        if cursors["cursors"]:
+            await websocket.send(safe_dumps(cursors))  # agents already at work (spec item 15)
 
         async def sender() -> None:
             while True:
@@ -195,6 +202,8 @@ async def handle_client(
                     auth.check_author(caller, hello.get("author"))
                 except AuthError as exc:
                     await websocket.send(safe_dumps(refusal(exc)))
+                    return
+                credit["name"] = _hello_name(hello.get("author"))
                 return
             if msg_type == "op":
                 op_payload = parsed_msg.get("op")
@@ -206,7 +215,7 @@ async def handle_client(
                 try:
                     _apply_one(
                         session, auth, caller, {str(k): v for k, v in op_payload.items()},
-                        exclude=on_message,
+                        exclude=on_message, credit=credit["name"],
                     )
                 except AuthError as exc:
                     await websocket.send(safe_dumps(refusal(exc)))
@@ -236,7 +245,9 @@ async def handle_client(
                         session.apply_batch(batch, author=caller.actor, exclude=on_message)
                     else:
                         auth.check_ops(caller, batch, session.document.may_restore)
-                        session.apply_many_dicts(batch, exclude=on_message)
+                        session.apply_many_dicts(
+                            batch, exclude=on_message, credit=credit["name"]
+                        )
                 except (AuthError, DocumentError) as exc:
                     await websocket.send(safe_dumps(refusal(exc)))
                 return
@@ -263,7 +274,7 @@ async def handle_client(
                 try:
                     _apply_one(
                         session, auth, caller, {str(k): v for k, v in parsed_msg.items()},
-                        exclude=on_message,
+                        exclude=on_message, credit=credit["name"],
                     )
                 except AuthError as exc:
                     await websocket.send(safe_dumps(refusal(exc)))
@@ -310,13 +321,31 @@ def _apply_one(
     op: dict[str, Any],
     *,
     exclude: Callable[[dict[str, Any]], None] | None = None,
+    credit: str = "",
 ) -> dict[str, Any]:
     """One op from a client. An attached agent's op is a batch of one under its actor,
     so the author is stamped and ``allow_foreign`` applies (ADR 0016 §9)."""
     if caller.actor is not None:
         return session.apply_batch([op], author=caller.actor, exclude=exclude)
     auth.check_ops(caller, [op], session.document.may_restore)
-    return session.apply_dict(op, exclude=exclude)
+    return session.apply_dict(op, exclude=exclude, credit=credit)
+
+
+HELLO_NAME_MAX = 64
+"""Longest board name kept from a hello, in characters."""
+
+
+def _hello_name(author: object) -> str:
+    """The name a person's board gave in its hello, or "" (not a string, an agent's).
+
+    One line of printable characters, at most :data:`HELLO_NAME_MAX`. An
+    ``agent:`` name is never a person's: ``check_author`` refused any other
+    agent's, and an attached agent's own ops are already its batches.
+    """
+    if not isinstance(author, str) or is_agent(author):
+        return ""
+    name = "".join(ch for ch in author if ch.isprintable()).strip()
+    return name[:HELLO_NAME_MAX]
 
 
 async def serve_ws(

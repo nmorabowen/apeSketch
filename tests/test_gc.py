@@ -74,6 +74,7 @@ def test_every_page_of_every_session_counts(tmp_path: Path) -> None:
     store = SessionStore(root / "sessions")
     store.create(_doc_with_image(a, page_id="p0"))
     doc = _doc_with_image(b, page_id="p0")
+    doc.apply_dict({"op": "add_page", "page_id": "p1"})
     doc.apply(
         AddImage(image_id="img-2", asset_id=c, x=0, y=0, width=1, height=1, page_id="p1")
     )

@@ -26,7 +26,7 @@ from __future__ import annotations
 
 import logging
 from collections import Counter
-from collections.abc import Callable, Collection, Mapping
+from collections.abc import Callable, Collection, Mapping, Sequence
 from dataclasses import dataclass, field
 from typing import Any, TypeVar, cast
 
@@ -42,9 +42,12 @@ from apeSketch.kinds import (
     spec_of,
 )
 from apeSketch.kinds.connector import ConnectorEnd, ConnectorObject
+from apeSketch.kinds.dimension import DimensionObject
 from apeSketch.kinds.equation import EquationObject
 from apeSketch.kinds.frame import FrameObject
 from apeSketch.kinds.image import ImageObject
+from apeSketch.kinds.question import QuestionObject
+from apeSketch.kinds.scale import ScaleObject
 from apeSketch.kinds.shape import ShapeObject
 from apeSketch.kinds.stroke import InkPoint, Stroke, StrokeStyle
 from apeSketch.kinds.table import TableObject
@@ -56,6 +59,7 @@ from apeSketch.kinds.text import (
     flatten_blocks,
     parse_blocks,
 )
+from apeSketch.kinds.viewsuggestion import ViewSuggestionObject
 
 __all__ = [
     "OBJECT_KINDS",
@@ -67,6 +71,7 @@ __all__ = [
     "ObjectKind",
     "Page",
     "PageObject",
+    "QuestionObject",
     "ShapeObject",
     "Stroke",
     "StrokeStyle",
@@ -109,6 +114,12 @@ def _float_field(data: dict[str, object], key: str, default: float) -> float:
     if not isinstance(value, (int, float)) or isinstance(value, bool):
         raise ValueError(f"page {key} must be a number")
     return float(value)
+
+
+def _page_name(data: dict[str, object]) -> str:
+    """A saved page's name; anything but a string reads as no name (a board always opens)."""
+    value = data.get("name", "")
+    return value.strip() if isinstance(value, str) else ""
 
 
 def _object_dict(raw: object, what: str) -> dict[str, dict[str, object]]:
@@ -160,6 +171,8 @@ class Page:
     background: str = "#f4f0e6"
     z_order: list[str] = field(default_factory=list[str])
     by_kind: dict[ObjectKind, dict[str, PageObject]] = field(default_factory=_empty_collections)
+    name: str = ""
+    """The page's name as the board shows it (spec item 17); ``""`` when it has none."""
     # Each object this page has erased, as it was saved (id -> ``to_dict()``),
     # so a person's undo may bring an agent's object back, unchanged, under its
     # own author (``Document.may_restore``). An entry goes when the id is on the
@@ -167,6 +180,12 @@ class Page:
     erased: dict[str, dict[str, object]] = field(
         default_factory=dict[str, dict[str, object]], compare=False, repr=False
     )
+    # How many times the draw order may have been permuted: ``restack`` with
+    # another order, ``shift``, and an id this page erased coming back (it may
+    # land at another depth). A revision's record reads it to know whether
+    # anything changed place (``Document``); kept in memory only: never saved,
+    # not compared.
+    shuffles: int = field(default=0, compare=False, repr=False)
 
     def __post_init__(self) -> None:
         for name in kind_names():
@@ -218,6 +237,22 @@ class Page:
     @property
     def tables(self) -> dict[str, TableObject]:
         return self.of_kind(TableObject)
+
+    @property
+    def view_suggestions(self) -> dict[str, ViewSuggestionObject]:
+        return self.of_kind(ViewSuggestionObject)
+
+    @property
+    def questions(self) -> dict[str, QuestionObject]:
+        return self.of_kind(QuestionObject)
+
+    @property
+    def scales(self) -> dict[str, ScaleObject]:
+        return self.of_kind(ScaleObject)
+
+    @property
+    def dimensions(self) -> dict[str, DimensionObject]:
+        return self.of_kind(DimensionObject)
 
     # ---- queries
 
@@ -275,12 +310,14 @@ class Page:
             width=self.width,
             height=self.height,
             background=self.background,
+            name=self.name,
             z_order=list(self.z_order),
             by_kind={
                 name: {oid: obj.copy() for oid, obj in objs.items()}
                 for name, objs in self.by_kind.items()
             },
             erased=dict(self.erased),
+            shuffles=self.shuffles,
         )
 
     # ---- mutation (the Document calls these; ops are the only writer)
@@ -335,16 +372,93 @@ class Page:
     def _store(self, obj: PageObject) -> None:
         spec = spec_of(obj)
         self.by_kind[spec.name][obj.id] = obj
-        self.erased.pop(obj.id, None)
+        if self.erased.pop(obj.id, None) is not None:
+            # Erased and back, perhaps at another depth (a rollback, or an erase and
+            # an add in one batch): the revision's records must look at the order.
+            self.shuffles += 1
         if spec.attach is not None:
             spec.attach(obj, self)
 
-    def remove(self, obj_id: str) -> PageObject:
-        """Take ``obj_id`` off the page. A locked frame holding it refuses, before any change."""
+    def place(self, obj: PageObject, index: int) -> None:
+        """Put ``obj`` back in the stack at ``index`` of ``z_order``, as it is (a rollback).
+
+        Refuses an id already on the page. ``obj.z`` is kept when it still
+        fits between its new neighbours, so an object erased and put back
+        saves byte for byte; otherwise every z is renumbered (``restack``).
+        """
+        self._refuse_known_id(obj.id)
+        index = max(0, min(index, len(self.z_order)))
+        self._store(obj)
+        self.z_order.insert(index, obj.id)
+        self._settle_z(index)
+
+    def place_all(self, objs: Sequence[PageObject]) -> None:
+        """Put ``objs`` on top of the stack, in order, as they are but for ``z`` (a restore).
+
+        ``place`` for many at once: the page is read once, not once per object,
+        so bringing back a few thousand erased objects stays quick. Refuses,
+        before changing anything, an id already on the page or used by a group.
+        """
+        names = {obj.id for obj in objs}
+        groups = {
+            obj.group_id for held in self.by_kind.values() for obj in held.values()
+        }
+        for name in names:
+            if self.kind_of(name) is not None or name in groups:
+                self._refuse_known_id(name)
+        if len(names) != len(objs):
+            raise DocumentError(f"the same id twice on page {self.page_id!r}")
+        top = self.top_z()
+        z = -1 if top is None else top
+        for obj in objs:
+            z += 1
+            obj.z = z
+            self._store(obj)
+            self.z_order.append(obj.id)
+
+    def swap(self, obj: PageObject) -> None:
+        """Replace the object whose id is ``obj.id`` with ``obj``, where it is in the stack."""
+        old = self.get(obj.id)
+        if old is None:
+            raise DocumentError(f"unknown object {obj.id!r} on page {self.page_id!r}")
+        if old.kind != obj.kind:
+            del self.by_kind[old.kind][obj.id]
+        obj.z = old.z
+        self._store(obj)
+
+    def shift(self, obj_id: str, index: int) -> None:
+        """Move ``obj_id`` to ``index`` of ``z_order`` (counted without it); z follows."""
+        if obj_id not in self.z_order:
+            raise DocumentError(f"unknown object {obj_id!r} on page {self.page_id!r}")
+        at = self.z_order.index(obj_id)
+        index = max(0, min(index, len(self.z_order) - 1))
+        if at == index:
+            return
+        self.z_order.pop(at)
+        self.z_order.insert(index, obj_id)
+        self.shuffles += 1
+        self._settle_z(index)
+
+    def _settle_z(self, index: int) -> None:
+        """Renumber every z unless the object at ``index`` already sits between its neighbours."""
+        obj = self.get(self.z_order[index])
+        assert obj is not None
+        below = self.get(self.z_order[index - 1]) if index > 0 else None
+        above = self.get(self.z_order[index + 1]) if index + 1 < len(self.z_order) else None
+        if (below is None or below.z < obj.z) and (above is None or obj.z < above.z):
+            return
+        for z, oid in enumerate(self.z_order):
+            item = self.get(oid)
+            assert item is not None
+            item.z = z
+
+    def remove(self, obj_id: str, *, force: bool = False) -> PageObject:
+        """Take ``obj_id`` off the page. A locked frame holding it refuses, before any change
+        (not with ``force``: a rollback takes back what its revision put there)."""
         obj = self.get(obj_id)
         if obj is None:
             raise DocumentError(f"unknown object {obj_id!r} on page {self.page_id!r}")
-        holder = self.holder_of(obj_id)
+        holder = None if force else self.holder_of(obj_id)
         if holder is not None and holder.locked:
             raise DocumentError(
                 f"{holder.kind} {holder.id!r} is locked and holds {obj_id!r} "
@@ -399,6 +513,8 @@ class Page:
         """Replace the draw order with ``order`` (a permutation) and renumber z 0..n-1."""
         if sorted(order) != sorted(self.z_order):
             raise DocumentError("restack needs a permutation of the page's ids")
+        if order != self.z_order:
+            self.shuffles += 1
         self.z_order = list(order)
         for z, oid in enumerate(self.z_order):
             obj = self.get(oid)
@@ -415,6 +531,8 @@ class Page:
             "background": self.background,
             "z_order": list(self.z_order),
         }
+        if self.name:
+            out["name"] = self.name  # absent when unnamed: an older file re-saves byte for byte
         for spec in kind_specs():
             objs = self.by_kind[spec.name]
             if not objs and spec.collection not in V0_COLLECTIONS:
@@ -454,6 +572,7 @@ class Page:
         if "z_order" not in data:
             return cls.from_v0_dict(data)
         page_id, width, height, background = cls._header(data)
+        name = _page_name(data)
         by_kind = cls._collections(page_id, data)
         order = _id_list(data.get("z_order"), "z_order")
         known: dict[str, PageObject] = {}
@@ -475,6 +594,7 @@ class Page:
             background=background,
             z_order=order,
             by_kind=by_kind,
+            name=name,
         )
         zs = [known[oid].z for oid in order]
         if any(b <= a for a, b in zip(zs, zs[1:])):
@@ -511,6 +631,7 @@ class Page:
             background=background,
             z_order=list(order),
             by_kind=by_kind,
+            name=_page_name(data),
         )
         page.restack(order)
         page.repair_structure()

@@ -496,6 +496,34 @@
       width: auto;
       padding: 0 8px;
     }
+    /* The dimension panel (spec item 18): the shape panel's look; its faces by data-mode. */
+    .dock-dimension { width: 164px; }
+    .dock-shape.open ~ .dock-dimension.open { right: 176px; }
+    .dock-dimension .dim-face { display: none; flex-direction: column; gap: 6px; }
+    .dock-dimension[data-mode="dimension"] .dim-face.for-dimension,
+    .dock-dimension[data-mode="scale"] .dim-face.for-scale,
+    .dock-dimension[data-mode="length"] .dim-face.for-length { display: flex; }
+    .dock-dimension .field-row {
+      display: flex;
+      align-items: center;
+      justify-content: space-between;
+      gap: 6px;
+      font-size: 11px;
+      color: var(--ink);
+    }
+    .dock-dimension select,
+    .dock-dimension input[type=text] {
+      font: inherit;
+      font-size: 11px;
+      padding: 2px 4px;
+      border: 1px solid rgba(0, 0, 0, 0.2);
+      border-radius: 4px;
+      background: #fff;
+      min-width: 0;
+    }
+    .dock-dimension input[type=text] { width: 100%; box-sizing: border-box; }
+    .dock-dimension .hint { font-size: 10px; color: var(--muted, #666); }
+    .dock-dimension button.style-toggle.wide { width: auto; padding: 0 8px; }
     #table-menu {
       position: fixed;
       z-index: 8;
@@ -558,6 +586,62 @@
       display: flex;
       animation: dock-in-br 280ms cubic-bezier(0.2, 0.8, 0.2, 1) both;
     }
+    .dock-agents {
+      right: 16px;
+      bottom: 88px;
+      flex-direction: column;
+      gap: 6px;
+      padding: 8px;
+      display: none;
+      width: min(280px, calc(100vw - 32px));
+      max-height: min(52vh, 420px);
+      z-index: 5;
+    }
+    .dock-agents.open {
+      display: flex;
+      animation: dock-in-br 280ms cubic-bezier(0.2, 0.8, 0.2, 1) both;
+    }
+    .dock-agents .agent-list {
+      display: flex;
+      flex-direction: column;
+      gap: 2px;
+      overflow: auto;
+      max-height: 260px;
+    }
+    .dock-agents .agent-item {
+      display: flex;
+      align-items: center;
+      gap: 6px;
+      min-height: 38px;
+      padding: 4px 6px;
+      border-radius: 8px;
+    }
+    .dock-agents .agent-item:hover { background: var(--accent-soft); }
+    .dock-agents .agent-item .meta {
+      display: flex;
+      flex-direction: column;
+      gap: 1px;
+      min-width: 0;
+      flex: 1;
+    }
+    .dock-agents .agent-item .name {
+      overflow: hidden;
+      text-overflow: ellipsis;
+      white-space: nowrap;
+      font-size: 12px;
+    }
+    .dock-agents .agent-item .when { color: var(--muted); font-size: 10px; }
+    .dock-agents .agent-undo {
+      width: auto;
+      height: 30px;
+      padding: 0 10px;
+      border-radius: 8px;
+      font-size: 12px;
+    }
+    .dock-agents .agent-empty { color: var(--muted); font-size: 12px; padding: 6px; }
+    .dock-agents .agent-note { font-size: 12px; line-height: 1.35; color: var(--ink); }
+    .dock-agents .agent-note:empty { display: none; }
+    .dock-agents .agent-note.error { color: #a23b1d; }
     .dock-sessions {
       right: 16px;
       bottom: 72px;
@@ -969,6 +1053,7 @@
       .dock-meta { max-width: 42vw; }
     }
   </style>
+  <link rel="stylesheet" href="/historypanel.css" />
 </head>
 <body>
   <canvas id="board" tabindex="0"></canvas>
@@ -1014,6 +1099,12 @@
     </button>
     <button type="button" id="btn-connector" title="Connector (C) · drag from an object to another or to empty space · double-click a connector to label it">
       <svg viewBox="0 0 24 24" aria-hidden="true"><rect x="2.5" y="3.5" width="7" height="6" rx="1"/><rect x="14.5" y="14.5" width="7" height="6" rx="1"/><path d="M9.5 6.5h4v11h1"/><path d="M12.5 15l2 2.5-2 2.5"/></svg>
+    </button>
+    <button type="button" id="btn-dimension" title="Dimension (D) · click or drag from one point to the other, move to place the line, click · points on an object follow it">
+      <svg viewBox="0 0 24 24" aria-hidden="true"><path d="M4 8v10M20 8v10M4 12h16"/><path d="M7 10l-3 2 3 2M17 10l3 2-3 2"/></svg>
+    </button>
+    <button type="button" id="btn-scale" title="Set scale (K) · draw a line over a known length, then type the length · on a picture the scale belongs to it">
+      <svg viewBox="0 0 24 24" aria-hidden="true"><rect x="2.5" y="9" width="19" height="6" rx="1"/><path d="M6.5 9v3M10.5 9v4M14.5 9v3M18.5 9v4"/></svg>
     </button>
     <button type="button" id="btn-table" title="Table · choose rows × columns, drag to place · click a cell to type · right-click for rows and columns">
       <svg viewBox="0 0 24 24" aria-hidden="true"><rect x="3.5" y="5" width="17" height="14" rx="1.5"/><path d="M3.5 10h17M3.5 14.5h17M9.5 5v14M15 5v14"/></svg>
@@ -1309,6 +1400,39 @@
     </div>
   </aside>
 
+  <aside class="dock dock-shape dock-dimension" id="dock-dimension" aria-label="Dimension" data-mode="dimension" hidden>
+    <div class="label" id="dimension-dock-title">Dimension</div>
+    <div class="dim-face for-dimension for-scale">
+      <label class="field-row">Units <select id="dimension-units" aria-label="Units"></select></label>
+      <label class="field-row">Decimals <select id="dimension-precision" aria-label="Decimals"></select></label>
+    </div>
+    <div class="dim-face for-dimension">
+      <div class="label">Ends</div>
+      <div class="style-row">
+        <button type="button" class="style-toggle" data-dim-style="arrow" title="Arrows"><svg viewBox="0 0 24 24" aria-hidden="true"><path d="M3 12h18M7 9l-4 3 4 3M17 9l4 3-4 3"/></svg></button>
+        <button type="button" class="style-toggle" data-dim-style="tick" title="Ticks"><svg viewBox="0 0 24 24" aria-hidden="true"><path d="M3 12h18M1.5 14.5l4-5M18.5 14.5l4-5"/></svg></button>
+        <button type="button" class="style-toggle" data-dim-style="dot" title="Dots"><svg viewBox="0 0 24 24" aria-hidden="true"><path d="M3 12h18"/><circle cx="3.5" cy="12" r="2"/><circle cx="20.5" cy="12" r="2"/></svg></button>
+      </div>
+      <div class="label">Text</div>
+      <input type="text" id="dimension-text" maxlength="200" placeholder="measured · &lt;&gt; = the length" aria-label="Text override" />
+    </div>
+    <div class="dim-face for-scale">
+      <label class="field-row">Scale bar <input type="checkbox" id="scale-bar" aria-label="Show the scale bar" /></label>
+      <div class="hint" id="scale-readout"></div>
+    </div>
+    <div class="dim-face for-length">
+      <div class="label">Length of the line</div>
+      <div class="field-row">
+        <input type="text" id="scale-length" inputmode="decimal" placeholder="6" aria-label="Length" />
+        <select id="scale-length-units" aria-label="Units"></select>
+      </div>
+      <div class="hint" id="scale-length-hint"></div>
+      <div class="style-row">
+        <button type="button" class="style-toggle wide" id="scale-apply">Apply</button>
+        <button type="button" class="style-toggle wide" id="scale-cancel">Cancel</button>
+      </div>
+    </div>
+  </aside>
   <aside class="dock dock-shape dock-table" id="dock-table" aria-label="Table" data-mode="new" hidden>
     <div class="label" id="table-dock-title">Table</div>
     <div class="table-new">
@@ -1409,7 +1533,9 @@
   <aside class="dock dock-export" id="dock-export" aria-label="Export and record" hidden>
     <div class="label">Export</div>
     <button type="button" class="export-action" id="btn-export-png" title="Download viewport PNG">PNG</button>
-    <button type="button" class="export-action" id="btn-export-svg" title="Download board SVG">SVG</button>
+    <button type="button" class="export-action" id="btn-export-svg" title="Download this page as SVG">SVG</button>
+    <button type="button" class="export-action" id="btn-export-pdf" title="Download this page as PDF">PDF</button>
+    <button type="button" class="export-action" id="btn-export-pdf-all" title="Download every page as one PDF">PDF, all pages</button>
     <button type="button" class="export-action" id="btn-export-json" title="Download document JSON">JSON</button>
     <div class="sep" aria-hidden="true"></div>
     <div class="label">Record</div>
@@ -1427,6 +1553,13 @@
     <div class="sep" aria-hidden="true"></div>
     <div class="label">Open</div>
     <div class="session-list" id="session-list" role="list"></div>
+  </aside>
+
+  <aside class="dock dock-history" id="dock-history" aria-label="History" hidden></aside>
+  <aside class="dock dock-agents" id="dock-agents" aria-label="Agent batches" hidden>
+    <div class="label">Agents</div>
+    <div class="agent-list" id="agent-list" role="list"></div>
+    <div class="agent-note" id="agent-note" role="status" aria-live="polite"></div>
   </aside>
 
   <input type="file" id="file-image" accept="image/png,image/jpeg,image/webp,image/gif,image/svg+xml,.svg" hidden />
@@ -1483,6 +1616,12 @@
     <button type="button" id="btn-pair" title="Pair tablet">
       <svg viewBox="0 0 24 24" aria-hidden="true"><rect x="6" y="3" width="12" height="18" rx="2"/><path d="M10 17h4"/><path d="M9 8h6v5H9z"/></svg>
     </button>
+    <button type="button" id="btn-history" title="History: who changed what, restore the page to an earlier revision">
+      <svg viewBox="0 0 24 24" aria-hidden="true"><path d="M4 12a8 8 0 1 0 2.3-5.7"/><path d="M4 5v5h5"/><path d="M12 8v4l3 2"/></svg>
+    </button>
+    <button type="button" id="btn-agents" title="Agents: undo an agent's batch">
+      <svg viewBox="0 0 24 24" aria-hidden="true"><circle cx="12" cy="8" r="3.2"/><path d="M5.5 20a6.5 6.5 0 0 1 13 0"/><path d="M18 4.5l2 1.5-2 1.5"/></svg>
+    </button>
     <button type="button" id="btn-perf" title="Performance HUD (P)">
       <svg viewBox="0 0 24 24" aria-hidden="true"><path d="M4 19V5"/><path d="M4 19h16"/><path d="M8 15l3-4 3 2 4-6"/></svg>
     </button>
@@ -1490,6 +1629,8 @@
       <svg viewBox="0 0 24 24" aria-hidden="true"><path d="M12 4v10"/><path d="M8 10l4 4 4-4"/><path d="M5 20h14"/></svg>
     </button>
   </div>
+
+  <nav class="dock dock-pages" id="dock-pages" aria-label="Pages" hidden></nav>
 
   <div class="dock dock-meta" aria-live="polite">
     <span id="status">connecting…</span>

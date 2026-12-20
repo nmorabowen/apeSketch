@@ -213,6 +213,7 @@ export function createTableDock(root, on) {
 /**
  * @param {object} deps
  * @param {() => object|null} deps.page            the active page
+ * @param {() => string} [deps.pageId]       the active page's id (spec item 17; default p0)
  * @param {() => number} deps.scale                view scale (screen px per page px)
  * @param {() => string} deps.tool                 the board's current tool
  * @param {() => object[]} deps.selectedTables     the tables in the selection
@@ -232,6 +233,7 @@ export function createTableDock(root, on) {
  * @param {HTMLElement|null} deps.menu             #table-menu
  */
 export function createTableTool(deps) {
+  const pageId = () => (deps.pageId ? deps.pageId() : "p0");
   const defaults = { rows: 3, columns: 3, header: true };
   let drag = null; // the tool's create drag
   let resize = null; // a column border being dragged
@@ -305,7 +307,7 @@ export function createTableTool(deps) {
   function insertRow(table, before) {
     if (!canGrow(table, 1, 0)) return deps.status("the table is full");
     const rowId = newPartId(table, "r");
-    const op = { op: "insert_row", table_id: table.table_id, row_id: rowId, page_id: "p0" };
+    const op = { op: "insert_row", table_id: table.table_id, row_id: rowId, page_id: pageId() };
     if (before != null) op.before = before;
     deps.sendOp(op);
     return rowId;
@@ -321,7 +323,7 @@ export function createTableTool(deps) {
       col_id: colId,
       width: model.width || DEFAULT_COLUMN_WIDTH,
       align: model.align || "left",
-      page_id: "p0",
+      page_id: pageId(),
     };
     if (before != null) op.before = before;
     deps.sendOp(op);
@@ -332,7 +334,7 @@ export function createTableTool(deps) {
     if (table.rows.length <= 1) return deps.status("a table keeps one row: erase the table instead");
     const index = rowIndex(table, at.rowId);
     const next = table.rows[index + 1] || table.rows[index - 1];
-    deps.sendOp({ op: "delete_row", table_id: table.table_id, row_id: at.rowId, page_id: "p0" });
+    deps.sendOp({ op: "delete_row", table_id: table.table_id, row_id: at.rowId, page_id: pageId() });
     setFocus(table.table_id, { rowId: next.id, colId: at.colId });
     return null;
   }
@@ -343,7 +345,7 @@ export function createTableTool(deps) {
     }
     const index = columnIndex(table, at.colId);
     const next = table.columns[index + 1] || table.columns[index - 1];
-    deps.sendOp({ op: "delete_column", table_id: table.table_id, col_id: at.colId, page_id: "p0" });
+    deps.sendOp({ op: "delete_column", table_id: table.table_id, col_id: at.colId, page_id: pageId() });
     setFocus(table.table_id, { rowId: at.rowId, colId: next.id });
     return null;
   }
@@ -362,7 +364,7 @@ export function createTableTool(deps) {
     if (!ALIGNS.includes(align) || !usable(table)) return;
     const column = columnOf(table, at.colId);
     if (!column || (column.align || "left") === align) return;
-    deps.sendOp({ op: "set_column", table_id: table.table_id, col_id: at.colId, align, page_id: "p0" });
+    deps.sendOp({ op: "set_column", table_id: table.table_id, col_id: at.colId, align, page_id: pageId() });
   }
 
   function setFill(table, at, fill) {
@@ -375,7 +377,7 @@ export function createTableTool(deps) {
       row_id: at.rowId,
       col_id: at.colId,
       fill,
-      page_id: "p0",
+      page_id: pageId(),
     });
   }
 
@@ -393,7 +395,7 @@ export function createTableTool(deps) {
           if (!tables.length) return deps.status("table locked");
           const ops = [];
           for (const table of tables) {
-            const op = { op: "set_table_style", table_id: table.table_id, page_id: "p0" };
+            const op = { op: "set_table_style", table_id: table.table_id, page_id: pageId() };
             let changed = false;
             for (const key of STYLE_KEYS) {
               if (!(key in partial)) continue;
@@ -543,7 +545,7 @@ export function createTableTool(deps) {
       ...TABLE_DEFAULTS,
       header_rows: defaults.header ? 1 : 0,
       author: deps.author(),
-      page_id: "p0",
+      page_id: pageId(),
     });
     const cell = { rowId: "r1", colId: "c1" };
     focus = { tableId, ...cell };
@@ -570,7 +572,7 @@ export function createTableTool(deps) {
         table_id: r.tableId,
         col_id: r.colId,
         width: r.width,
-        page_id: "p0",
+        page_id: pageId(),
       });
     } else {
       deps.redraw();

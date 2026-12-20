@@ -40,6 +40,43 @@ function objectsInZ(page) {
   return out;
 }
 
+// ---------------------------------------------------------------- the page an object is on
+
+// The kind interface hands draw / bounds / hit only the object, so a kind whose
+// geometry is read from other objects (connectors, dimensions, scales) finds the
+// page it is on here: the page its add op landed on (noteHome), else a search of
+// the board's pages (usePageSource, set by board.js through connector.js usePages).
+const homes = new WeakMap();
+let pageSource = null;
+
+export function usePageSource(source) {
+  pageSource = source;
+}
+
+function holdsIn(page, obj, collection, idKey) {
+  return !!page && !!page[collection] && page[collection][obj[idKey]] === obj;
+}
+
+/** The page holding `obj` in its `collection` under `obj[idKey]`, or null. */
+export function homeOf(obj, collection, idKey) {
+  const known = homes.get(obj);
+  if (holdsIn(known, obj, collection, idKey)) return known;
+  if (pageSource) {
+    for (const page of pageSource() || []) {
+      if (holdsIn(page, obj, collection, idKey)) {
+        homes.set(obj, page);
+        return page;
+      }
+    }
+  }
+  return known || null;
+}
+
+/** Note that `obj` is on `page` (an add op put it there). */
+export function noteHome(obj, page) {
+  homes.set(obj, page);
+}
+
 // ---------------------------------------------------------------- groups
 
 /** group id -> member ids, in draw order. */
@@ -204,7 +241,7 @@ export function clearPage(page, b) {
   const kept = keptByClear(page);
   for (const kind of registry.KINDS) {
     const objs = page[kind.collection] || {};
-    const next = {};
+    const next = Object.create(null); // a map keyed by wire ids (kinds/index.js safeMap)
     for (const [id, obj] of Object.entries(objs)) if (kept.has(id)) next[id] = obj;
     page[kind.collection] = next;
   }
@@ -343,6 +380,7 @@ export const ERASES = Object.freeze({
     const kept = keptByClear(page);
     return zOrder(page).filter((id) => !kept.has(id));
   },
+  delete_page: (page, op) => (op.force ? zOrder(page).slice() : []),
   erase: (page, op) => resolveIds(page, op.ids),
   erase_connector: (page, op) => [op.connector_id],
   erase_frame: (page, op) => (op.children ? carried(page, [op.frame_id]) : [op.frame_id]),

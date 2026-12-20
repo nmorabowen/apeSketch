@@ -35,7 +35,7 @@ from pathlib import Path
 from typing import Any, cast
 
 from apeSketch import export
-from apeSketch.agent.bodies import DEFAULT_CLIENT, PageView, ToolError
+from apeSketch.agent.bodies import DEFAULT_CLIENT, PageView, ToolError, revert_refusal
 from apeSketch.assets import AssetStore
 from apeSketch.claims import ClaimError
 from apeSketch.document import Document
@@ -176,15 +176,15 @@ def free_actor(client: str, authors: Iterable[str]) -> str:
 
 
 def _authors(document: Document) -> list[str]:
-    names = [record.author for record in document.changes_since(0).revisions]
-    for page in document.pages():
-        names.extend(obj.author for obj in page.objects())
-    return names
+    """Every author the board knows, its recorded log included (``Document.authors``)."""
+    return sorted(document.authors())
 
 
 def document_error(exc: DocumentError) -> ToolError:
     """A Document refusal as a tool error, with the same detail as the host's answer."""
     status, body = error_response(exc)
+    if body.get("error") == "revert_refused":
+        return revert_refusal(body, str(exc))
     if status == 409 and body.get("error") == "stale":
         return ToolError(
             "STALE",
@@ -423,6 +423,8 @@ class LocalBackend:
             layout=page_layout(page),
             claims=session.claims(page.page_id),
             session=self._active(),
+            pages=session.document.page_index(),
+            default_page=session.document.active_page_id,
         )
 
     def render_png(
@@ -443,6 +445,32 @@ class LocalBackend:
         self._writable()
         try:
             result = self.session.apply_batch_payload({**body, "author": self.actor})
+        except DocumentError as exc:
+            raise document_error(exc) from None
+        saved = self._save()
+        return {**result, "saved": saved}
+
+    def revert(self, body: dict[str, Any]) -> dict[str, Any]:
+        self._writable()
+        try:
+            result = self.session.revert_payload({**body, "author": self.actor})
+        except DocumentError as exc:
+            raise document_error(exc) from None
+        saved = self._save()
+        return {**result, "saved": saved}
+
+    def history(
+        self, page_id: str | None, limit: int | None, before: int | None
+    ) -> dict[str, Any]:
+        try:
+            return self.session.history(page_id=page_id, limit=limit, before=before)
+        except DocumentError as exc:
+            raise document_error(exc) from None
+
+    def restore(self, body: dict[str, Any]) -> dict[str, Any]:
+        self._writable()
+        try:
+            result = self.session.restore_payload({**body, "author": self.actor})
         except DocumentError as exc:
             raise document_error(exc) from None
         saved = self._save()
@@ -477,6 +505,22 @@ class LocalBackend:
             return self.session.release_claim(claim_id, self.actor)
         except ClaimError as exc:
             raise ToolError("REFUSED" if exc.forbidden else "INVALID_ARGUMENT", str(exc)) from None
+
+    def presence(self, body: dict[str, Any]) -> dict[str, Any]:
+        """Local mode has no board to show it on: checked like any cursor, shown to nobody."""
+        try:
+            if body.get("clear"):
+                return self.session.clear_presence(self.actor)
+            return self.session.set_presence(
+                self.actor,
+                page_id=body.get("page_id"),
+                x=body.get("x"),
+                y=body.get("y"),
+                label=body.get("label"),
+                ttl=body.get("ttl"),
+            )
+        except DocumentError as exc:
+            raise ToolError("INVALID_ARGUMENT", str(exc)) from None
 
     def reattach(self) -> dict[str, Any]:
         raise ToolError("REFUSED", "local mode is attached to nothing")

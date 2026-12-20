@@ -1,0 +1,177 @@
+/* The history panel (#dock-history), historypanel.js. A drawer on the right, above the view dock. */
+.dock-history {
+  right: 16px;
+  top: 16px;
+  /* Clear of the bottom dock (about 80px tall), so "Forget history" shows. */
+  bottom: 96px;
+  width: min(300px, calc(100vw - 32px));
+  flex-direction: column;
+  gap: 6px;
+  padding: 8px;
+  display: none;
+}
+.dock-history.open {
+  display: flex;
+  animation: dock-in-br 280ms cubic-bezier(0.2, 0.8, 0.2, 1) both;
+}
+.dock-history .hist-head {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+}
+.dock-history .hist-head .label {
+  flex: 1;
+}
+.dock-history .hist-filter {
+  font-size: 11px;
+  color: var(--muted);
+  white-space: nowrap;
+}
+.dock-history .hist-icon {
+  width: 28px;
+  height: 28px;
+  border: 0;
+  border-radius: 6px;
+  background: transparent;
+  color: var(--ink);
+  cursor: pointer;
+  font: inherit;
+}
+.dock-history .hist-icon:hover,
+.dock-history .hist-item:hover {
+  background: var(--accent-soft);
+}
+.dock-history .hist-list {
+  display: flex;
+  flex-direction: column;
+  gap: 2px;
+  overflow: auto;
+  flex: 1;
+  min-height: 80px;
+}
+.dock-history .hist-item {
+  display: flex;
+  flex-direction: column;
+  align-items: stretch;
+  width: 100%;
+  height: auto;
+  min-height: 40px;
+  padding: 4px 6px;
+  border: 0;
+  border-radius: 6px;
+  background: transparent;
+  color: var(--ink);
+  text-align: left;
+  cursor: pointer;
+  font: inherit;
+}
+.dock-history button.hist-item.active {
+  background: var(--accent-soft);
+  color: var(--ink);
+  outline: 1px solid var(--accent);
+}
+.dock-history button.hist-item:hover {
+  color: var(--ink);
+}
+.dock-history .hist-item.rolled-back .hist-note {
+  text-decoration: line-through;
+  color: var(--muted);
+}
+.dock-history .hist-top {
+  display: flex;
+  gap: 6px;
+  align-items: baseline;
+  font-size: 11px;
+}
+.dock-history .hist-rev {
+  font-weight: 700;
+}
+.dock-history .hist-who {
+  flex: 1;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+  color: var(--muted);
+}
+.dock-history .hist-when {
+  color: var(--muted);
+  white-space: nowrap;
+}
+.dock-history .hist-note {
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+  font-size: 12px;
+}
+.dock-history .hist-more,
+.dock-history .hist-action {
+  width: auto;
+  height: 30px;
+  border: 1px solid var(--line);
+  border-radius: 6px;
+  background: transparent;
+  color: var(--ink);
+  cursor: pointer;
+  font: inherit;
+  font-size: 12px;
+}
+.dock-history .hist-more[hidden] {
+  display: none;
+}
+.dock-history .hist-action {
+  flex: 1;
+}
+.dock-history .hist-action:disabled,
+.dock-history .hist-more:disabled {
+  opacity: 0.45;
+  cursor: default;
+}
+.dock-history .hist-detail {
+  display: flex;
+  flex-direction: column;
+  gap: 4px;
+  padding-top: 6px;
+  border-top: 1px solid var(--line);
+  font-size: 12px;
+}
+.dock-history .hist-detail[hidden] {
+  display: none;
+}
+.dock-history .hist-buttons {
+  display: flex;
+  gap: 6px;
+}
+.dock-history .hist-status {
+  min-height: 14px;
+  font-size: 11px;
+  color: var(--muted);
+}
+.dock-history .hist-status.error {
+  color: var(--danger);
+}
+.dock-history .hist-purge {
+  align-self: flex-start;
+  height: 26px;
+  padding: 0 8px;
+  border: 0;
+  border-radius: 6px;
+  background: transparent;
+  color: var(--muted);
+  cursor: pointer;
+  font: inherit;
+  font-size: 11px;
+}
+.dock-history .hist-purge:hover:not(:disabled) {
+  color: var(--danger);
+}
+.dock-history .hist-purge.armed {
+  color: var(--danger);
+  outline: 1px solid var(--danger);
+}
+.dock-history .hist-purge:disabled {
+  opacity: 0.45;
+  cursor: default;
+}
+.dock-history .hist-more {
+  width: 100%;
+}

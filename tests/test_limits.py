@@ -75,6 +75,10 @@ def _cases(v: float) -> list[tuple[str, dict[str, Any]]]:
     }
     eq = {"op": "add_equation", "equation_id": "e", "source": "x"}
     frame = {"op": "add_frame", "frame_id": "f", "x": 0, "y": 0, "width": 10, "height": 10}
+    question = {"op": "add_question", "question_id": "q", "content": "Why?", "width": 300}
+    scale = {"op": "add_scale", "scale_id": "sc"}
+    dim = {"op": "add_dimension", "dimension_id": "d", "start": {"x": 0, "y": 0},
+           "end": {"x": 10, "y": 0}}
     return [
         ("stroke x", {"op": "add_stroke", "stroke_id": "a", "points": [[v, 0, 0, 0.5]]}),
         ("stroke y", {"op": "add_stroke", "stroke_id": "a", "points": [[0, v, 0, 0.5]]}),
@@ -159,6 +163,26 @@ def _cases(v: float) -> list[tuple[str, dict[str, Any]]]:
         ("insert_column", {"op": "insert_column", "table_id": "tb", "col_id": "c9", "width": v}),
         ("set_table_style", {"op": "set_table_style", "table_id": "tb", "font_size": v}),
         ("table pos", _table(y=v)),
+        ("question x", {**question, "x": v}),
+        ("question prompt_height", {**question, "prompt_height": v}),
+        ("question height", {**question, "prompt_height": 20, "height": 40 + v}),
+        ("question font_size", {**question, "font_size": v}),
+        ("set_question y", {"op": "set_question", "question_id": "q", "y": v}),
+        ("set_question prompt_height", {"op": "set_question", "question_id": "q",
+                                        "prompt_height": v}),
+        ("scale px_per_m", {**scale, "px_per_m": v}),
+        ("scale x", {**scale, "px_per_m": 10, "x": v}),
+        ("scale ref_points", {**scale, "ref_points": [[v, 0], [0, 0]], "ref_length": 1}),
+        ("scale ref_length", {**scale, "ref_points": [[0, 0], [10, 0]], "ref_length": v}),
+        ("set_scale px_per_m", {"op": "set_scale", "scale_id": "sc", "px_per_m": v}),
+        ("set_scale y", {"op": "set_scale", "scale_id": "sc", "y": v}),
+        ("dimension start x", {**dim, "start": {"x": v, "y": 0}}),
+        ("dimension offset", {**dim, "offset": v}),
+        ("dimension width", {**dim, "width": v}),
+        ("dimension text_size", {**dim, "text_size": v}),
+        ("set_dimension offset", {"op": "set_dimension", "dimension_id": "d", "offset": v}),
+        ("set_dimension end y", {"op": "set_dimension", "dimension_id": "d",
+                                 "end": {"x": 0, "y": v}}),
     ]
 
 

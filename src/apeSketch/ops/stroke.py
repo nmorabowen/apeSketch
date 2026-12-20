@@ -9,6 +9,7 @@ from apeSketch import limits
 from apeSketch.errors import DocumentError
 from apeSketch.kinds._render import DASHES, HEADS
 from apeSketch.ops._base import Footprint, points_from_raw, register, require_id, require_str
+from apeSketch.ops.text import answer_of_field
 from apeSketch.types import InkPoint, Page, StrokeStyle
 
 STYLE_FIELDS = ("color", "width", "dash", "head_start", "head_end", "closed", "fill")
@@ -160,7 +161,7 @@ class AddStroke:
     """
 
     kind: ClassVar[str] = "add_stroke"
-    footprint: ClassVar[Footprint] = Footprint(creates="stroke_id")
+    footprint: ClassVar[Footprint] = Footprint(creates="stroke_id", refs=("answer_of",))
 
     stroke_id: str
     points: tuple[InkPoint, ...]
@@ -169,6 +170,9 @@ class AddStroke:
     style: StrokeStyle | None = None
     page_id: str = "p0"
     above: str | None = None
+    answer_of: str | None = None
+    """The question the stroke answers (spec item 14); ``None`` or ``""``: none. Never
+    linked by the zone rule: that is for live ink (``end_stroke``)."""
 
     def __post_init__(self) -> None:
         object.__setattr__(self, "stroke_id", require_id("stroke_id", self.stroke_id))
@@ -192,6 +196,8 @@ class AddStroke:
             payload["style"] = self.style.to_dict()
         if self.above is not None:
             payload["above"] = self.above
+        if self.answer_of is not None:
+            payload["answer_of"] = self.answer_of
         return payload
 
     @classmethod
@@ -208,6 +214,7 @@ class AddStroke:
             style=_style_from_payload(data),
             page_id=page_id,
             above=above,
+            answer_of=answer_of_field(data),
         )
 
 

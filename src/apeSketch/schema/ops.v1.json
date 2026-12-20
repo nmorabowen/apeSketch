@@ -56,7 +56,21 @@
         "insert_column",
         "delete_column",
         "set_column",
-        "set_table_style"
+        "set_table_style",
+        "add_page",
+        "rename_page",
+        "move_page",
+        "delete_page",
+        "add_view_suggestion",
+        "dismiss_view_suggestion",
+        "add_question",
+        "set_question",
+        "set_answer_of",
+        "set_recognised_text",
+        "add_scale",
+        "set_scale",
+        "add_dimension",
+        "set_dimension"
       ]
     }
   },
@@ -109,7 +123,21 @@
     { "$ref": "#/$defs/insert_column" },
     { "$ref": "#/$defs/delete_column" },
     { "$ref": "#/$defs/set_column" },
-    { "$ref": "#/$defs/set_table_style" }
+    { "$ref": "#/$defs/set_table_style" },
+    { "$ref": "#/$defs/add_page" },
+    { "$ref": "#/$defs/rename_page" },
+    { "$ref": "#/$defs/move_page" },
+    { "$ref": "#/$defs/delete_page" },
+    { "$ref": "#/$defs/add_view_suggestion" },
+    { "$ref": "#/$defs/dismiss_view_suggestion" },
+    { "$ref": "#/$defs/add_question" },
+    { "$ref": "#/$defs/set_question" },
+    { "$ref": "#/$defs/set_answer_of" },
+    { "$ref": "#/$defs/set_recognised_text" },
+    { "$ref": "#/$defs/add_scale" },
+    { "$ref": "#/$defs/set_scale" },
+    { "$ref": "#/$defs/add_dimension" },
+    { "$ref": "#/$defs/set_dimension" }
   ],
   "$defs": {
     "object_id": {
@@ -122,6 +150,11 @@
     "layer": { "type": "string" },
     "color": { "type": "string", "pattern": "\\S" },
     "positive": { "type": "number", "exclusiveMinimum": 0 },
+    "size": {
+      "description": "A width, height or line width in page px: at least 0.001 (apeSketch.limits SIZE_MIN; a drawing scale divides by a picture's size).",
+      "type": "number",
+      "minimum": 0.001
+    },
     "point": {
       "description": "[x, y, t] or [x, y, t, pressure] in page CSS px; pressure defaults to 0.5.",
       "type": "array",
@@ -193,6 +226,14 @@
       }
     },
     "blocks": { "type": "array", "items": { "$ref": "#/$defs/text_block" } },
+    "question_status": {
+      "description": "open: ink and text in the zone become answers. answered: closed to new answers.",
+      "enum": ["open", "answered"]
+    },
+    "answer_of": {
+      "description": "The question the new object answers (spec 14): its id, or \"\" / null for none.",
+      "type": ["string", "null"]
+    },
     "shape_name": { "enum": ["rect", "round_rect", "ellipse", "diamond", "pill"] },
     "dash": { "enum": ["solid", "dashed", "dotted", "dashdot"], "default": "solid" },
     "paint": {
@@ -339,7 +380,8 @@
         "above": {
           "description": "Id of an object on the page (any kind); the new stroke lands directly above it in the z-order. Omitted: on top.",
           "$ref": "#/$defs/object_id"
-        }
+        },
+        "answer_of": { "$ref": "#/$defs/answer_of" }
       },
       "required": ["op", "stroke_id", "points"],
       "additionalProperties": false,
@@ -392,8 +434,8 @@
         "asset_id": { "type": "string", "pattern": "\\S" },
         "x": { "type": "number", "default": 0 },
         "y": { "type": "number", "default": 0 },
-        "width": { "$ref": "#/$defs/positive" },
-        "height": { "$ref": "#/$defs/positive" },
+        "width": { "$ref": "#/$defs/size" },
+        "height": { "$ref": "#/$defs/size" },
         "author": { "$ref": "#/$defs/author" },
         "layer": { "$ref": "#/$defs/layer", "default": "images" },
         "page_id": { "$ref": "#/$defs/page_id" }
@@ -434,8 +476,8 @@
         "image_id": { "$ref": "#/$defs/object_id" },
         "x": { "type": "number" },
         "y": { "type": "number" },
-        "width": { "$ref": "#/$defs/positive" },
-        "height": { "$ref": "#/$defs/positive" },
+        "width": { "$ref": "#/$defs/size" },
+        "height": { "$ref": "#/$defs/size" },
         "page_id": { "$ref": "#/$defs/page_id" }
       },
       "required": ["op", "image_id", "x", "y", "width", "height"],
@@ -488,8 +530,8 @@
         "content": { "type": "string", "default": "" },
         "x": { "type": "number", "default": 0 },
         "y": { "type": "number", "default": 0 },
-        "width": { "$ref": "#/$defs/positive" },
-        "height": { "$ref": "#/$defs/positive" },
+        "width": { "$ref": "#/$defs/size" },
+        "height": { "$ref": "#/$defs/size" },
         "font_size": { "$ref": "#/$defs/positive", "default": 28 },
         "color": { "$ref": "#/$defs/color", "default": "#111111" },
         "bold": { "type": "boolean", "default": false },
@@ -497,7 +539,11 @@
         "author": { "$ref": "#/$defs/author" },
         "layer": { "$ref": "#/$defs/layer", "default": "text" },
         "page_id": { "$ref": "#/$defs/page_id" },
-        "blocks": { "$ref": "#/$defs/blocks" }
+        "blocks": { "$ref": "#/$defs/blocks" },
+        "answer_of": {
+          "description": "Spec 14. Absent: a person's box whose centre lies in an open question's zone answers it (the topmost such question). \"\" or null: it answers nothing. An id: it answers that question.",
+          "$ref": "#/$defs/answer_of"
+        }
       },
       "required": ["op", "text_id", "width", "height"],
       "additionalProperties": false,
@@ -588,8 +634,8 @@
         "text_id": { "$ref": "#/$defs/object_id" },
         "x": { "type": "number" },
         "y": { "type": "number" },
-        "width": { "$ref": "#/$defs/positive" },
-        "height": { "$ref": "#/$defs/positive" },
+        "width": { "$ref": "#/$defs/size" },
+        "height": { "$ref": "#/$defs/size" },
         "font_size": { "$ref": "#/$defs/positive" },
         "page_id": { "$ref": "#/$defs/page_id" }
       },
@@ -654,7 +700,7 @@
         "op": { "const": "set_stroke_style" },
         "stroke_ids": { "$ref": "#/$defs/stroke_ids" },
         "color": { "$ref": "#/$defs/color" },
-        "width": { "$ref": "#/$defs/positive" },
+        "width": { "$ref": "#/$defs/size" },
         "dash": { "enum": ["solid", "dashed", "dotted", "dashdot"] },
         "head_start": { "enum": ["none", "arrow", "triangle", "dot", "bar"] },
         "head_end": { "enum": ["none", "arrow", "triangle", "dot", "bar"] },
@@ -685,8 +731,8 @@
         "shape": { "$ref": "#/$defs/shape_name", "default": "rect" },
         "x": { "type": "number", "default": 0 },
         "y": { "type": "number", "default": 0 },
-        "width": { "$ref": "#/$defs/positive" },
-        "height": { "$ref": "#/$defs/positive" },
+        "width": { "$ref": "#/$defs/size" },
+        "height": { "$ref": "#/$defs/size" },
         "fill": { "$ref": "#/$defs/paint", "default": null },
         "stroke": { "$ref": "#/$defs/paint", "default": "#111111" },
         "stroke_width": { "$ref": "#/$defs/positive", "default": 2 },
@@ -840,8 +886,8 @@
         "shape_id": { "$ref": "#/$defs/object_id" },
         "x": { "type": "number" },
         "y": { "type": "number" },
-        "width": { "$ref": "#/$defs/positive" },
-        "height": { "$ref": "#/$defs/positive" },
+        "width": { "$ref": "#/$defs/size" },
+        "height": { "$ref": "#/$defs/size" },
         "page_id": { "$ref": "#/$defs/page_id" }
       },
       "required": ["op", "shape_id", "x", "y", "width", "height"],
@@ -869,8 +915,8 @@
         "frame_id": { "$ref": "#/$defs/object_id" },
         "x": { "type": "number", "default": 0 },
         "y": { "type": "number", "default": 0 },
-        "width": { "$ref": "#/$defs/positive" },
-        "height": { "$ref": "#/$defs/positive" },
+        "width": { "$ref": "#/$defs/size" },
+        "height": { "$ref": "#/$defs/size" },
         "title": { "type": "string", "default": "" },
         "collapsed": { "type": "boolean", "default": false },
         "children": { "$ref": "#/$defs/id_list" },
@@ -894,8 +940,8 @@
         "collapsed": { "type": "boolean" },
         "x": { "type": "number" },
         "y": { "type": "number" },
-        "width": { "$ref": "#/$defs/positive" },
-        "height": { "$ref": "#/$defs/positive" },
+        "width": { "$ref": "#/$defs/size" },
+        "height": { "$ref": "#/$defs/size" },
         "add": { "$ref": "#/$defs/id_list" },
         "remove": { "$ref": "#/$defs/id_list" },
         "page_id": { "$ref": "#/$defs/page_id" }
@@ -1022,8 +1068,8 @@
         "y": { "type": "number", "default": 0 },
         "font_size": { "type": "number", "minimum": 1, "maximum": 400, "default": 28 },
         "color": { "$ref": "#/$defs/color" },
-        "width": { "$ref": "#/$defs/positive" },
-        "height": { "$ref": "#/$defs/positive" },
+        "width": { "$ref": "#/$defs/size" },
+        "height": { "$ref": "#/$defs/size" },
         "author": { "$ref": "#/$defs/author" },
         "layer": { "$ref": "#/$defs/layer" },
         "page_id": { "$ref": "#/$defs/page_id" }
@@ -1047,8 +1093,8 @@
         "color": { "$ref": "#/$defs/color" },
         "x": { "type": "number" },
         "y": { "type": "number" },
-        "width": { "$ref": "#/$defs/positive" },
-        "height": { "$ref": "#/$defs/positive" },
+        "width": { "$ref": "#/$defs/size" },
+        "height": { "$ref": "#/$defs/size" },
         "page_id": { "$ref": "#/$defs/page_id" }
       },
       "required": ["op", "equation_id"],
@@ -1058,6 +1104,41 @@
         { "op": "set_equation_source", "equation_id": "eq-flex", "source": "V_u <= phi V_n", "page_id": "p0" },
         { "op": "set_equation_source", "equation_id": "eq-flex", "x": 100, "y": 60, "width": 280, "height": 52, "page_id": "p0" }
       ]
+    },
+    "add_view_suggestion": {
+      "description": "Suggest a region of the page to look at (x, y, width, height in page units) with a short label saying why. The board shows a small chip; nothing moves anyone's camera: the person clicks it, or an entry in the suggestion list, and their own view goes there. created (epoch seconds) is stamped by the host when absent.",
+      "type": "object",
+      "properties": {
+        "op": { "const": "add_view_suggestion" },
+        "suggestion_id": { "$ref": "#/$defs/object_id" },
+        "x": { "type": "number" },
+        "y": { "type": "number" },
+        "width": { "$ref": "#/$defs/size" },
+        "height": { "$ref": "#/$defs/size" },
+        "label": { "type": "string", "maxLength": 200 },
+        "created": { "type": "number" },
+        "author": { "$ref": "#/$defs/author" },
+        "layer": { "$ref": "#/$defs/layer" },
+        "page_id": { "$ref": "#/$defs/page_id" }
+      },
+      "required": ["op", "suggestion_id", "x", "y", "width", "height"],
+      "additionalProperties": false,
+      "examples": [
+        { "op": "add_view_suggestion", "suggestion_id": "vs-1", "x": 400, "y": 120, "width": 600, "height": 380, "label": "Check the joint detail here", "author": "agent:mcp#1", "page_id": "p0" }
+      ]
+    },
+    "dismiss_view_suggestion": {
+      "description": "Hide a view suggestion for everyone. dismissed false shows it again (the undo). Refused on a locked suggestion.",
+      "type": "object",
+      "properties": {
+        "op": { "const": "dismiss_view_suggestion" },
+        "suggestion_id": { "$ref": "#/$defs/object_id" },
+        "dismissed": { "type": "boolean", "default": true },
+        "page_id": { "$ref": "#/$defs/page_id" }
+      },
+      "required": ["op", "suggestion_id"],
+      "additionalProperties": false,
+      "examples": [{ "op": "dismiss_view_suggestion", "suggestion_id": "vs-1", "page_id": "p0" }]
     },
     "add_connector": {
       "description": "Place a connector on top of the z-order: a line between start and end, each bound to an object (it follows the object's box) or free. route straight or elbow; heads none, arrow, triangle, dot or bar; dash as strokes. An optional label (label, or rich label_blocks that win over it) wraps at label_width and sits centred on the route's midpoint on a knock-out of the page background. The routed points and the label box are in the snapshot layout, never stored.",
@@ -1069,7 +1150,7 @@
         "end": { "$ref": "#/$defs/connector_end" },
         "route": { "$ref": "#/$defs/route" },
         "color": { "$ref": "#/$defs/color", "default": "#111111" },
-        "width": { "$ref": "#/$defs/positive", "default": 2 },
+        "width": { "$ref": "#/$defs/size", "default": 2 },
         "dash": { "$ref": "#/$defs/dash" },
         "head_start": { "$ref": "#/$defs/head", "default": "none" },
         "head_end": { "$ref": "#/$defs/head", "default": "arrow" },
@@ -1162,7 +1243,7 @@
         "connector_id": { "$ref": "#/$defs/object_id" },
         "route": { "$ref": "#/$defs/route" },
         "color": { "$ref": "#/$defs/color" },
-        "width": { "$ref": "#/$defs/positive" },
+        "width": { "$ref": "#/$defs/size" },
         "dash": { "enum": ["solid", "dashed", "dotted", "dashdot"] },
         "head_start": { "$ref": "#/$defs/head" },
         "head_end": { "$ref": "#/$defs/head" },
@@ -1490,6 +1571,337 @@
       "examples": [
         { "op": "set_table_style", "table_id": "tb-loads", "page_id": "p0", "border_color": "#2f5d50", "border_width": 1.5, "cell_padding": 6, "font_size": 18, "header_rows": 1 },
         { "op": "set_table_style", "table_id": "tb-loads", "page_id": "p0", "header_fill": null }
+      ]
+    },
+    "page_name": {
+      "description": "A page name: one line, at most 80 characters, trimmed; control characters and bidirectional overrides are dropped. Empty: the page has no name (the board shows its number).",
+      "type": "string",
+      "maxLength": 80
+    },
+    "page_position": {
+      "description": "A place in the page order, counted from 0; past the end means the end.",
+      "type": "integer",
+      "minimum": 0
+    },
+    "add_page": {
+      "description": "Add an empty page at position in the page order (absent: the end), with the size and background of the board's default page. page_id is required: at most 64 letters, digits, _ or -, starting with a letter or digit, and not a name every JavaScript object already has (constructor, toString, ...); refused when it is a page already, and past 200 pages. Control characters and bidirectional overrides are dropped from name. Which page a device shows is the device's own (ADR 0006): no op moves anyone to a page.",
+      "type": "object",
+      "properties": {
+        "op": { "const": "add_page" },
+        "page_id": {
+          "type": "string",
+          "pattern": "^[A-Za-z0-9][A-Za-z0-9_-]{0,63}$",
+          "not": {
+            "enum": [
+              "constructor", "hasOwnProperty", "isPrototypeOf", "propertyIsEnumerable",
+              "toLocaleString", "toString", "valueOf"
+            ]
+          }
+        },
+        "name": { "$ref": "#/$defs/page_name", "default": "" },
+        "position": { "$ref": "#/$defs/page_position" }
+      },
+      "required": ["op", "page_id"],
+      "additionalProperties": false,
+      "examples": [
+        { "op": "add_page", "page_id": "p-loads", "name": "Loads", "position": 1 },
+        { "op": "add_page", "page_id": "p-notes", "name": "" }
+      ]
+    },
+    "rename_page": {
+      "description": "Give a page a name (empty: no name). Refused for an unknown page.",
+      "type": "object",
+      "properties": {
+        "op": { "const": "rename_page" },
+        "name": { "$ref": "#/$defs/page_name" },
+        "page_id": { "$ref": "#/$defs/page_id" }
+      },
+      "required": ["op", "name"],
+      "additionalProperties": false,
+      "examples": [{ "op": "rename_page", "page_id": "p0", "name": "Sketch" }]
+    },
+    "move_page": {
+      "description": "Move a page to position in the page order. Refused for an unknown page.",
+      "type": "object",
+      "properties": {
+        "op": { "const": "move_page" },
+        "position": { "$ref": "#/$defs/page_position" },
+        "page_id": { "$ref": "#/$defs/page_id" }
+      },
+      "required": ["op", "position"],
+      "additionalProperties": false,
+      "examples": [{ "op": "move_page", "page_id": "p0", "position": 0 }]
+    },
+    "delete_page": {
+      "description": "Delete a page. Refused while it holds objects unless force is true (then they go with it: a locked object refuses, and an agent needs allow_foreign for each object it did not create), and refused for the board's last page. A rollback (revert) brings the page back where it was, with its objects.",
+      "type": "object",
+      "properties": {
+        "op": { "const": "delete_page" },
+        "page_id": { "$ref": "#/$defs/object_id" },
+        "force": { "type": "boolean", "default": false }
+      },
+      "required": ["op", "page_id"],
+      "additionalProperties": false,
+      "examples": [
+        { "op": "delete_page", "page_id": "p-notes" },
+        { "op": "delete_page", "page_id": "p-loads", "force": true }
+      ]
+    },
+    "add_question": {
+      "description": "Ask a question (spec 14): a card at x, y, width wide, the prompt (content, or rich blocks that win over it; inline math as in text boxes) in a band prompt_height tall at its top, and the answer zone below the band (the rest of height). prompt_height defaults to what the prompt needs at that width (filled in when the op is read); height defaults to prompt_height + 200. A person's ink that ends, or text box placed, with its centre in the zone of an open question becomes its answer (answer_of). Moving, erasing and locking: the generic ops.",
+      "type": "object",
+      "properties": {
+        "op": { "const": "add_question" },
+        "question_id": { "$ref": "#/$defs/object_id" },
+        "content": { "type": "string", "default": "" },
+        "blocks": { "$ref": "#/$defs/blocks" },
+        "x": { "type": "number", "default": 0 },
+        "y": { "type": "number", "default": 0 },
+        "width": { "type": "number", "minimum": 40, "default": 480 },
+        "height": { "$ref": "#/$defs/size" },
+        "prompt_height": { "type": "number", "minimum": 16 },
+        "font_size": { "$ref": "#/$defs/positive", "default": 22 },
+        "color": { "$ref": "#/$defs/color", "default": "#111111" },
+        "status": { "$ref": "#/$defs/question_status", "default": "open" },
+        "author": { "$ref": "#/$defs/author" },
+        "layer": { "$ref": "#/$defs/layer", "default": "questions" },
+        "page_id": { "$ref": "#/$defs/page_id" }
+      },
+      "required": ["op", "question_id"],
+      "additionalProperties": false,
+      "examples": [
+        {
+          "op": "add_question",
+          "question_id": "q3",
+          "content": "Which load case governs the wall design?",
+          "x": 80,
+          "y": 600,
+          "width": 480,
+          "height": 260,
+          "prompt_height": 60,
+          "font_size": 22,
+          "color": "#111111",
+          "status": "open",
+          "author": "agent:claude",
+          "layer": "questions",
+          "page_id": "p0"
+        },
+        {
+          "op": "add_question",
+          "question_id": "q4",
+          "content": "",
+          "blocks": [{ "kind": "p", "indent": 0, "runs": [{ "text": "Sketch the moment diagram for " }, { "text": "w L^2 / 8", "math": true }] }],
+          "x": 600,
+          "y": 600,
+          "width": 520,
+          "height": 340,
+          "prompt_height": 48,
+          "font_size": 22,
+          "color": "#111111",
+          "status": "open",
+          "author": "",
+          "layer": "questions",
+          "page_id": "p0"
+        }
+      ]
+    },
+    "set_question": {
+      "description": "Change a question: its prompt (content / blocks), card (x, y, width, height), band (prompt_height, which moves the zone's top), style or status (answered closes it to new answers; open opens it again). Absent fields stay; the card must still leave a zone of at least 20 below the band. Refused on a locked question.",
+      "type": "object",
+      "properties": {
+        "op": { "const": "set_question" },
+        "question_id": { "$ref": "#/$defs/object_id" },
+        "content": { "type": "string" },
+        "blocks": { "$ref": "#/$defs/blocks" },
+        "x": { "type": "number" },
+        "y": { "type": "number" },
+        "width": { "type": "number", "minimum": 40 },
+        "height": { "$ref": "#/$defs/size" },
+        "prompt_height": { "type": "number", "minimum": 16 },
+        "font_size": { "$ref": "#/$defs/positive" },
+        "color": { "$ref": "#/$defs/color" },
+        "status": { "$ref": "#/$defs/question_status" },
+        "page_id": { "$ref": "#/$defs/page_id" }
+      },
+      "required": ["op", "question_id"],
+      "minProperties": 3,
+      "additionalProperties": false,
+      "examples": [
+        { "op": "set_question", "question_id": "q3", "page_id": "p0", "status": "answered" },
+        { "op": "set_question", "question_id": "q3", "page_id": "p0", "content": "Which load case governs?", "x": 60, "y": 580, "width": 520, "height": 300 }
+      ]
+    },
+    "set_answer_of": {
+      "description": "Link strokes and text boxes to a question as its answers (question_id), or unlink them (null), whatever the question's status. Every id must be a stroke or a text box on the page and question_id a question there, or nothing changes. Refused on a locked answer; an agent names the person's ink in allow_foreign.",
+      "type": "object",
+      "properties": {
+        "op": { "const": "set_answer_of" },
+        "ids": { "$ref": "#/$defs/ids" },
+        "question_id": { "type": ["string", "null"], "pattern": "\\S" },
+        "page_id": { "$ref": "#/$defs/page_id" }
+      },
+      "required": ["op", "ids", "question_id"],
+      "additionalProperties": false,
+      "examples": [
+        { "op": "set_answer_of", "ids": ["s-7", "t-2"], "question_id": "q3", "page_id": "p0" },
+        { "op": "set_answer_of", "ids": ["s-9"], "question_id": null, "page_id": "p0" }
+      ]
+    },
+    "set_recognised_text": {
+      "description": "Store what an agent read in a stroke or a group of strokes (the same text on each); null clears it. apeSketch recognises nothing: the text is stored as written. Every id must be a stroke on the page. An agent names the person's ink in allow_foreign.",
+      "type": "object",
+      "properties": {
+        "op": { "const": "set_recognised_text" },
+        "ids": { "$ref": "#/$defs/ids" },
+        "text": { "type": ["string", "null"], "maxLength": 10000 },
+        "page_id": { "$ref": "#/$defs/page_id" }
+      },
+      "required": ["op", "ids", "text"],
+      "additionalProperties": false,
+      "examples": [
+        { "op": "set_recognised_text", "ids": ["s-7", "s-8"], "text": "LC2: 1.2D + 1.6L", "page_id": "p0" },
+        { "op": "set_recognised_text", "ids": ["s-7"], "text": null, "page_id": "p0" }
+      ]
+    },
+    "length_units": { "enum": ["m", "cm", "mm", "ft-in"] },
+    "dimension_units": { "enum": ["auto", "m", "cm", "mm", "ft-in"] },
+    "length_precision": { "type": "integer", "minimum": 0, "maximum": 4 },
+    "px_per_m": { "type": "number", "minimum": 0.01, "maximum": 1000000 },
+    "page_point": { "type": "array", "items": { "type": "number" }, "minItems": 2, "maxItems": 2 },
+    "ref_points": {
+      "description": "The reference line drawn to calibrate a scale: two points on the page.",
+      "type": "array",
+      "items": { "$ref": "#/$defs/page_point" },
+      "minItems": 2,
+      "maxItems": 2
+    },
+    "dimension_end": {
+      "description": "A dimension's point. Bound: {object_id, u, v}, the point at fractions u (left to right) and v (top to bottom) of the object's box, following it as it moves or is resized (object_id may be \"$<k>\" in a batch; the object must be on the page, have a box, and not be a connector, scale or dimension; binding to another actor's object needs no allow_foreign). Free: {x, y}. Erasing a bound object frees the point where it was.",
+      "oneOf": [
+        {
+          "type": "object",
+          "properties": {
+            "object_id": { "$ref": "#/$defs/object_id" },
+            "u": { "type": "number", "minimum": 0, "maximum": 1, "default": 0.5 },
+            "v": { "type": "number", "minimum": 0, "maximum": 1, "default": 0.5 }
+          },
+          "required": ["object_id"],
+          "additionalProperties": false
+        },
+        {
+          "type": "object",
+          "properties": { "x": { "type": "number" }, "y": { "type": "number" } },
+          "required": ["x", "y"],
+          "additionalProperties": false
+        }
+      ]
+    },
+    "add_scale": {
+      "description": "Place a drawing scale: px_per_m page px per metre, or (leaving px_per_m out) ref_points, a line drawn on the page, with ref_length, its real length in metres. image_id binds it to an image (a plan): the scale then follows the image when it is resized, and one image takes one scale. units and precision are how dimensions under this scale show lengths unless they say otherwise. bar draws a small scale bar at x, y (page; by default below the image's bottom left, or below the reference line). Which scale a dimension uses: the one it names, else the scale of the image a point is bound to, else that of the topmost scaled image holding both points, else the page scale (one bound to no image).",
+      "type": "object",
+      "properties": {
+        "op": { "const": "add_scale" },
+        "scale_id": { "$ref": "#/$defs/object_id" },
+        "px_per_m": { "$ref": "#/$defs/px_per_m" },
+        "image_id": { "oneOf": [{ "$ref": "#/$defs/object_id" }, { "type": "null" }], "default": null },
+        "x": { "type": "number" },
+        "y": { "type": "number" },
+        "ref_points": { "$ref": "#/$defs/ref_points" },
+        "ref_length": { "$ref": "#/$defs/positive" },
+        "units": { "$ref": "#/$defs/length_units", "default": "m" },
+        "precision": { "$ref": "#/$defs/length_precision", "default": 2 },
+        "bar": { "type": "boolean", "default": true },
+        "author": { "$ref": "#/$defs/author" },
+        "layer": { "$ref": "#/$defs/layer", "default": "scales" },
+        "page_id": { "$ref": "#/$defs/page_id" }
+      },
+      "required": ["op", "scale_id"],
+      "additionalProperties": false,
+      "examples": [
+        { "op": "add_scale", "scale_id": "sc-plan", "image_id": "i-plan", "ref_points": [[120, 400], [720, 400]], "ref_length": 6.0, "units": "m", "precision": 2, "page_id": "p0" },
+        { "op": "add_scale", "scale_id": "sc-page", "px_per_m": 50, "units": "mm", "precision": 0, "bar": false, "page_id": "p0" }
+      ]
+    },
+    "set_scale": {
+      "description": "Recalibrate a scale (px_per_m, or ref_points with ref_length), bind it to another image or unbind it (image_id null), move its bar (x, y on the page) or change units, precision, bar. Absent fields stay. Rebinding or unbinding keeps the scale's current value, pulled into the px_per_m range; px_per_m on a bound scale holds at the image's current size, or at ref_width x ref_height when both are given (the scale's exact state, as the board's undo restores it).",
+      "type": "object",
+      "properties": {
+        "op": { "const": "set_scale" },
+        "scale_id": { "$ref": "#/$defs/object_id" },
+        "px_per_m": { "$ref": "#/$defs/px_per_m" },
+        "image_id": { "oneOf": [{ "$ref": "#/$defs/object_id" }, { "type": "null" }] },
+        "x": { "type": "number" },
+        "y": { "type": "number" },
+        "ref_points": { "oneOf": [{ "$ref": "#/$defs/ref_points" }, { "type": "null" }] },
+        "ref_length": { "oneOf": [{ "$ref": "#/$defs/positive" }, { "type": "null" }] },
+        "units": { "$ref": "#/$defs/length_units" },
+        "precision": { "$ref": "#/$defs/length_precision" },
+        "bar": { "type": "boolean" },
+        "ref_width": { "$ref": "#/$defs/size" },
+        "ref_height": { "$ref": "#/$defs/size" },
+        "page_id": { "$ref": "#/$defs/page_id" }
+      },
+      "dependentRequired": { "ref_width": ["ref_height", "px_per_m"], "ref_height": ["ref_width", "px_per_m"] },
+      "required": ["op", "scale_id"],
+      "additionalProperties": false,
+      "examples": [
+        { "op": "set_scale", "scale_id": "sc-plan", "ref_points": [[100, 380], [700, 380]], "ref_length": 7.5, "page_id": "p0" },
+        { "op": "set_scale", "scale_id": "sc-plan", "image_id": null, "page_id": "p0" },
+        { "op": "set_scale", "scale_id": "sc-plan", "px_per_m": 80, "ref_width": 640, "ref_height": 400, "page_id": "p0" }
+      ]
+    },
+    "add_dimension": {
+      "description": "Place a dimension: the length between start and end (each bound to an object or free) shown on a dimension line offset px off the segment (positive is above a dimension drawn left to right), with extension lines and arrow, tick or dot ends. The text is the length under the governing scale (see add_scale) in units (auto: the scale's) at precision (null: the scale's); with no scale, page px. text overrides it; <> in text stands for the measurement. The length text is derived, never stored: it follows bound objects and scales.",
+      "type": "object",
+      "properties": {
+        "op": { "const": "add_dimension" },
+        "dimension_id": { "$ref": "#/$defs/object_id" },
+        "start": { "$ref": "#/$defs/dimension_end" },
+        "end": { "$ref": "#/$defs/dimension_end" },
+        "offset": { "type": "number", "default": 0 },
+        "text": { "type": "string", "maxLength": 200, "default": "" },
+        "units": { "$ref": "#/$defs/dimension_units", "default": "auto" },
+        "precision": { "oneOf": [{ "$ref": "#/$defs/length_precision" }, { "type": "null" }], "default": null },
+        "style": { "enum": ["arrow", "tick", "dot"], "default": "arrow" },
+        "color": { "$ref": "#/$defs/color", "default": "#111111" },
+        "width": { "$ref": "#/$defs/size", "default": 1.25 },
+        "text_size": { "$ref": "#/$defs/positive", "default": 14 },
+        "scale_id": { "oneOf": [{ "$ref": "#/$defs/object_id" }, { "type": "null" }], "default": null },
+        "author": { "$ref": "#/$defs/author" },
+        "layer": { "$ref": "#/$defs/layer", "default": "dimensions" },
+        "page_id": { "$ref": "#/$defs/page_id" }
+      },
+      "required": ["op", "dimension_id", "start", "end"],
+      "additionalProperties": false,
+      "examples": [
+        { "op": "add_dimension", "dimension_id": "dim-span", "start": { "object_id": "i-plan", "u": 0.12, "v": 0.4 }, "end": { "object_id": "i-plan", "u": 0.58, "v": 0.4 }, "offset": 30, "page_id": "p0" },
+        { "op": "add_dimension", "dimension_id": "dim-free", "start": { "x": 100, "y": 500 }, "end": { "x": 400, "y": 500 }, "offset": -20, "text": "<> typ.", "units": "mm", "precision": 0, "style": "tick", "page_id": "p0" }
+      ]
+    },
+    "set_dimension": {
+      "description": "Move or rebind a dimension's points, change its offset, text, units, precision (null: the scale's), style, colour, width, text_size or the scale it names (scale_id null: the rule's). Absent fields stay.",
+      "type": "object",
+      "properties": {
+        "op": { "const": "set_dimension" },
+        "dimension_id": { "$ref": "#/$defs/object_id" },
+        "start": { "$ref": "#/$defs/dimension_end" },
+        "end": { "$ref": "#/$defs/dimension_end" },
+        "offset": { "type": "number" },
+        "text": { "type": "string", "maxLength": 200 },
+        "units": { "$ref": "#/$defs/dimension_units" },
+        "precision": { "oneOf": [{ "$ref": "#/$defs/length_precision" }, { "type": "null" }] },
+        "style": { "enum": ["arrow", "tick", "dot"] },
+        "color": { "$ref": "#/$defs/color" },
+        "width": { "$ref": "#/$defs/size" },
+        "text_size": { "$ref": "#/$defs/positive" },
+        "scale_id": { "oneOf": [{ "$ref": "#/$defs/object_id" }, { "type": "null" }] },
+        "page_id": { "$ref": "#/$defs/page_id" }
+      },
+      "required": ["op", "dimension_id"],
+      "additionalProperties": false,
+      "examples": [
+        { "op": "set_dimension", "dimension_id": "dim-span", "offset": 45, "units": "mm", "precision": 0, "page_id": "p0" },
+        { "op": "set_dimension", "dimension_id": "dim-free", "end": { "object_id": "sh-col", "u": 0.5, "v": 0.5 }, "text": "", "scale_id": null, "page_id": "p0" }
       ]
     }
   }

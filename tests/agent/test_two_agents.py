@@ -3,7 +3,8 @@
 Distinct actors; ``changes_since`` names each; a claim by A shows in B's
 ``page_get`` and expires; a forged actor is refused; and both agents filling
 their half of a page while the person draws lose no write, every conflict
-being ``STALE`` and retried. Per-author undo is Phase 2 (item 15): xfail.
+being ``STALE`` and retried. Undoing one agent's batch leaves the other's
+objects and the person's ink (spec item 2.0, ``revert``).
 """
 
 from __future__ import annotations
@@ -12,9 +13,7 @@ import random
 import threading
 import time
 from pathlib import Path
-from typing import Any
 
-import pytest
 from agentkit import ok, refused, stamped_host, stroke_op, text_op
 
 from apeSketch.agent import bodies
@@ -171,14 +170,21 @@ def test_two_agents_fill_two_halves_while_the_person_draws(tmp_path: Path) -> No
         assert history["revision"] == 41 == len(history["revisions"])
 
 
-@pytest.mark.xfail(reason="per-author undo is Phase 2, item 15 (revert_batch)", strict=True)
 def test_undoing_a_leaves_bs_objects(tmp_path: Path) -> None:
-    with stamped_host(tmp_path / "root"):
+    with stamped_host(tmp_path / "root") as host:
         a = AttachBackend(tmp_path / "root", client="a")
         b = AttachBackend(tmp_path / "root", client="b")
         made = ok(a, "apply", ops=[text_op("A", 0, 0, 90, 40)], base_revision=0)
         ok(b, "apply", ops=[text_op("B", 0, 60, 90, 40)], base_revision=0)
-        revert: dict[str, Any] = {"op": "revert_batch", "rev": made["rev"]}
-        ok(a, "apply", ops=[revert], base_revision=2)
+        pen = {**stroke_op([(0, 200), (50, 250)]), "stroke_id": "s-h", "author": "nico"}
+        host.post("/api/op", pen)
+        undone = ok(a, "revert", rev=made["rev"])
+        assert undone["reverted"] == made["rev"] and undone["revision"] == 4
+        # A's text is gone; B's text and the person's ink are as they were.
         authors = [o["author"] for o in ok(b, "page_get")["objects"]]
-        assert authors == ["agent:b#1"]
+        assert authors == ["agent:b#1", "nico"]
+        # The rollback is a revision of A's, and A cannot undo B's without saying so.
+        last = ok(b, "changes_since", rev=3)["revisions"][-1]
+        assert last["author"] == "agent:a#1" and last["reverts"] == made["rev"]
+        error = refused(a, "revert", "REFUSED", rev=2)
+        assert error["foreign"] == [ok(b, "page_get")["objects"][0]["id"]]

@@ -9,6 +9,7 @@
  * undo inverses).
  */
 
+import { answersChanged, linkAnswer, namedAnswer } from "./answers.js";
 import { headPad, headSize, isDecorated, styleExtras } from "./linestyle.js";
 import { erasable } from "./structure.js";
 
@@ -202,7 +203,17 @@ function strokeSnapshot(stroke, pageId) {
     },
   };
   if (stroke.layer) op.layer = stroke.layer;
+  if (stroke.answer_of) op.answer_of = stroke.answer_of;
   return op;
+}
+
+/** The ops that bring a stroke back: add_stroke, and what an agent read in it (spec item 14). */
+function strokeRestoreOps(stroke, pageId) {
+  const ops = [strokeSnapshot(stroke, pageId)];
+  if (stroke.recognised_text != null) {
+    ops.push({ op: "set_recognised_text", ids: [stroke.stroke_id], text: stroke.recognised_text, page_id: pageId });
+  }
+  return ops;
 }
 
 // ---------------------------------------------------------------- the kind
@@ -307,7 +318,10 @@ export default {
     },
     end_stroke(page, op) {
       const stroke = page.strokes[op.stroke_id];
-      if (stroke) stroke.open = false;
+      if (!stroke) return;
+      stroke.open = false;
+      // A person's stroke ending in an open question's zone answers it (answers.js).
+      linkAnswer(page, "stroke", stroke);
     },
     erase_stroke(page, op, b) {
       // A locked stroke, or one a locked frame holds, refuses the erase (as the host).
@@ -325,6 +339,13 @@ export default {
         layer: op.layer || "default",
         open: false,
       };
+      // Never linked by the zone rule: only the answer_of it names, while that
+      // question is on the page (spec item 14, answers.js namedAnswer).
+      const answerOf = namedAnswer(page, op.answer_of);
+      if (answerOf) {
+        stroke.answer_of = answerOf;
+        answersChanged();
+      }
       // "above": directly above that object instead of on top (a partial-erase
       // split piece stays under what was over the original stroke).
       if (op.above) b.insertZAbove(page, op.stroke_id, "stroke", stroke, op.above);
@@ -381,9 +402,7 @@ export default {
 
   /** Undo (ADR 0015): ops that re-create an object, and each op's inverse. */
   undo: {
-    snapshot(stroke, pageId) {
-      return [strokeSnapshot(stroke, pageId)];
-    },
+    snapshot: strokeRestoreOps,
     invert: {
       begin_stroke: (op, page, pageId) => [{ op: "erase_stroke", stroke_id: op.stroke_id, page_id: pageId }],
       add_stroke: (op, page, pageId) => [{ op: "erase_stroke", stroke_id: op.stroke_id, page_id: pageId }],
@@ -391,12 +410,12 @@ export default {
       end_stroke: () => [],
       erase_stroke(op, page, pageId) {
         const s = strokesOf(page)[op.stroke_id];
-        return s ? [strokeSnapshot(s, pageId)] : [];
+        return s ? strokeRestoreOps(s, pageId) : [];
       },
       replace_stroke_points(op, page, pageId) {
         const s = strokesOf(page)[op.stroke_id];
         if (!s) return [];
-        if (!op.points || op.points.length === 0) return [strokeSnapshot(s, pageId)];
+        if (!op.points || op.points.length === 0) return strokeRestoreOps(s, pageId);
         return [{
           op: "replace_stroke_points",
           stroke_id: op.stroke_id,

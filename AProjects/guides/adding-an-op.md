@@ -53,7 +53,18 @@ edited (ADR 0011). Checklist:
    - add behavior tests for the Document handler in the matching
      `tests/test_*.py`;
    - add the op's numeric fields to `_cases` in `tests/test_limits.py`: a
-     number past its bound, and a huge integer, must each be a refusal.
+     number past its bound, and a huge integer, must each be a refusal;
+   - add a batch using the op to `SCENARIOS` in `tests/revkit.py` (a
+     coverage test fails until you do): it proves the revision records
+     name every object the op changes and that `revert_batch` puts the
+     page back (ADR 0016 A2). Rollback reads the records, so an op needs
+     no inverse of its own on the host, but the records only watch what
+     the footprint names: an object the op changes without naming it is
+     not rolled back.
+     The boards need nothing for it: a rollback reaches them as the objects
+     in their new state (`revert.rollback_patch`, applied by
+     `static/rollback.js`), never as the inverse of your op, and never as a
+     snapshot.
 6. **Client**: mirror the op in its kind's board module
    (`static/kinds/<kind>.js`, `ops`), give it an undo inverse there
    (`undo.invert`, `undo.applicable`; ADR 0015), and emit it where the

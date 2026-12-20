@@ -16,12 +16,19 @@ Constant              Value       Applies to
 ``FONT_SIZE_MAX``     ``1000``    ``font_size``, ``label_size``
 ``WIRE_NUMBER_MAX``   ``1e15``    any other number in an op (an ink point's time, an
                                   opacity, a revision): finite, ``|v| <= WIRE_NUMBER_MAX``
+``SIZE_MIN``          ``1e-3``    the smallest positive ``width``, ``height``,
+                                  ``ref_width``, ``ref_height`` (``LOWER_KEYS``)
+``PX_PER_M_MIN``      ``0.01``    the smallest ``px_per_m`` (a drawing scale)
 ====================  ==========  =====================================================
 
 The lower end of each range stays with the op that owns the field (a width is
-positive, an opacity is 0 to 1); this module only closes the top, and refuses what
-is not a number a float can hold (``NaN``, ``Infinity``, a JSON integer past
-``1.8e308``, which ``float()`` raises ``OverflowError`` on).
+positive, an opacity is 0 to 1); this module closes the top, and refuses what is
+not a number a float can hold (``NaN``, ``Infinity``, a JSON integer past
+``1.8e308``, which ``float()`` raises ``OverflowError`` on). It also closes the
+bottom of the few fields another number is divided by: a box's size is at least
+``SIZE_MIN`` (a drawing scale bound to a picture divides by the picture's size,
+and ``1e-318`` made that ``Infinity``), and ``px_per_m`` at least
+``PX_PER_M_MIN``. A size of 0 or less is still the op's to refuse, in its words.
 
 Three entry points use the same table, keyed by the wire field name
 (:func:`limit_for`):
@@ -53,12 +60,36 @@ FONT_SIZE_MAX: Final = 1000.0
 """Largest font size, in board px (a table's ``font_size`` already stops here)."""
 WIRE_NUMBER_MAX: Final = 1e15
 """Largest magnitude of any number in an op (room for a millisecond timestamp)."""
+SIZE_MIN: Final = 1e-3
+"""Smallest positive width or height, in board px (any ratio of two sizes stays in 1e-9..1e9)."""
+PX_PER_M_MIN: Final = 0.01
+"""Smallest drawing scale, page px per metre (1 px per 100 m; ``measure.PX_PER_M_MIN``)."""
 MAX_DEPTH: Final = 64
 """Deepest nesting of an op or a saved page that is walked."""
 
 COORD_KEYS: Final = frozenset({"x", "y", "dx", "dy"})
-SIZE_KEYS: Final = frozenset({"width", "height", "label_width", "stroke_width"})
-FONT_KEYS: Final = frozenset({"font_size", "label_size"})
+SIZE_KEYS: Final = frozenset(
+    {
+        "width",
+        "height",
+        "label_width",
+        "stroke_width",
+        "prompt_height",
+        "offset",
+        "px_per_m",
+        "ref_width",
+        "ref_height",
+    }
+)
+FONT_KEYS: Final = frozenset({"font_size", "label_size", "text_size"})
+LOWER_KEYS: Final = {
+    "width": SIZE_MIN,
+    "height": SIZE_MIN,
+    "ref_width": SIZE_MIN,
+    "ref_height": SIZE_MIN,
+    "px_per_m": PX_PER_M_MIN,
+}
+"""Fields with a positive floor: a positive number below it is refused (repaired on load)."""
 
 log = logging.getLogger("apeSketch")
 
@@ -76,6 +107,20 @@ def limit_for(key: str) -> float:
 
 def _is_number(value: object) -> bool:
     return isinstance(value, (int, float)) and not isinstance(value, bool)
+
+
+def below_floor(key: str, value: object) -> bool:
+    """Whether ``value`` is a positive number under the floor of field ``key`` (``LOWER_KEYS``)."""
+    floor = LOWER_KEYS.get(key)
+    return floor is not None and _is_number(value) and 0 < cast("float", value) < floor
+
+
+def clamp_coord(value: float) -> float:
+    """``value`` inside ``±COORD_MAX`` (``NaN`` is 0): a position derived by division stays
+    one a saved file loads back unchanged."""
+    if value != value:  # NaN
+        return 0.0
+    return max(-COORD_MAX, min(COORD_MAX, value))
 
 
 def out_of_range(value: object, limit: float) -> bool:
@@ -164,6 +209,8 @@ def check_wire_numbers(data: object, *, key: str = "", depth: int = 0) -> None:
         return
     if _is_number(data) and out_of_range(data, limit_for(key)):
         _refuse(key or "number", data)
+    if below_floor(key, data):
+        raise DocumentError(f"{key} must be at least {LOWER_KEYS[key]:g}")
 
 
 def _refuse(name: str, value: object) -> None:
@@ -198,8 +245,9 @@ def repair_numbers(data: Any, *, key: str = "", depth: int = 0) -> Any:
 
     For a saved file written before these bounds: each number is judged by its
     field name as in :func:`check_wire_numbers` and, instead of refusing, pulled
-    to the nearest bound (``NaN`` to 0, or to 1 for a size). Nothing is changed in
-    place: a changed list or object is a copy. Strings and the rest pass through.
+    to the nearest bound (``NaN`` to 0, or to 1 for a size); a positive size under its
+    floor (``LOWER_KEYS``) is raised to it. Nothing is changed in place: a changed
+    list or object is a copy. Strings and the rest pass through.
     """
     if depth > MAX_DEPTH:
         return data
@@ -232,6 +280,8 @@ def repair_numbers(data: Any, *, key: str = "", depth: int = 0) -> Any:
         limit = limit_for(key)
         if out_of_range(data, limit):
             return _clamp(data, limit, key)
+        if below_floor(key, data):
+            return LOWER_KEYS[key]
     return data
 
 

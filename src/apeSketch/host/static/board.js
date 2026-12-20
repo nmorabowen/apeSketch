@@ -15,6 +15,7 @@ import {
 } from "./mathclient.js";
 import { createEquationEditor } from "./equationeditor.js";
 import { equationMath } from "./kinds/equation.js";
+import { typedAnswer } from "./kinds/answers.js";
 import { pointInBox as pointInImage, setBox } from "./kinds/box.js";
 import Kinds from "./kinds/index.js";
 import { dashArray, drawHeads, endDirection, headParts, isDecorated, styleExtras } from "./kinds/linestyle.js";
@@ -29,9 +30,17 @@ import { innerOf, insideShape, layoutShape, outlinePath } from "./kinds/shape.js
 import { flattenBlocksPlain } from "./kinds/text.js";
 import { blocksToFragment } from "./editordom.js";
 import { createResync } from "./resync.js";
+import { createPresence, drawCursors } from "./presence.js";
+import { applyRollback, inFlight } from "./rollback.js";
+import { JOURNAL_WINDOW, createAgentPanel, objectLabel } from "./agentpanel.js";
 import { createShapeDock } from "./shapedock.js";
+import { createHistoryPanel } from "./historypanel.js";
 import { createConnectorDock } from "./connectordock.js";
 import { createConnectorTool } from "./connectortool.js";
+import { createDimensionDock } from "./dimensiondock.js";
+import { createDimensionTool } from "./dimensiontool.js";
+import { useZVersion as useDimensionZVersion } from "./kinds/dimension.js";
+import { effectivePxPerM } from "./kinds/scale.js";
 import {
   LABEL_SIZE as CONNECTOR_LABEL_SIZE,
   LABEL_WIDTH as CONNECTOR_LABEL_WIDTH,
@@ -42,6 +51,23 @@ import {
 import { midpoint as routeMidpoint } from "./kinds/routing.js";
 import { cellAt as tableCellAt, resetLayouts as resetTableLayouts } from "./kinds/table.js";
 import { createTableTool, tidyBlocks as tidyCellBlocks } from "./tabletool.js";
+import {
+  PAGE_OPS,
+  applyPageOp,
+  applyPageStructure,
+  createPageStrip,
+  formatDeepLink,
+  hardenPages,
+  pageAfterDelete,
+  pageLabel,
+  pageOrder,
+  parseDeepLink,
+  rememberPage,
+  storedPage,
+  structureDrops,
+  takesPage,
+} from "./pages.js";
+import { createViewSuggestions } from "./viewsuggestions.js";
 
 (() => {
   const canvas = document.getElementById("board");
@@ -62,6 +88,9 @@ import { createTableTool, tidyBlocks as tidyCellBlocks } from "./tabletool.js";
   const dockShape = document.getElementById("dock-shape");
   const btnConnector = document.getElementById("btn-connector");
   const dockConnector = document.getElementById("dock-connector");
+  const btnDimension = document.getElementById("btn-dimension");
+  const btnScale = document.getElementById("btn-scale");
+  const dockDimension = document.getElementById("dock-dimension");
   const btnTable = document.getElementById("btn-table");
   const dockTable = document.getElementById("dock-table");
   const tableMenu = document.getElementById("table-menu");
@@ -122,6 +151,17 @@ import { createTableTool, tidyBlocks as tidyCellBlocks } from "./tabletool.js";
   let authToken = null;
   const PAIR_STORAGE_KEY = "apeSketch.pair";
   let documentState = null;
+  // The page this device shows (spec item 17): the device's own, never an op
+  // (ADR 0006). Every op and read of the board goes through pageId().
+  let viewPageId = null;
+  let viewPageBoard = null; // the session viewPageId belongs to
+
+  /** The page this device shows: its own choice while that page exists, else the default page. */
+  function pageId() {
+    const pages = documentState && documentState.pages;
+    if (viewPageId && pages && pages[viewPageId]) return viewPageId;
+    return (documentState && documentState.active_page_id) || "p0";
+  }
   /**
    * Agents' "working here" regions (spec 0.7, ADR 0016 §9): drawn as dashed,
    * labelled boxes on the overlay; display only, nothing here enforces them.
@@ -132,6 +172,12 @@ import { createTableTool, tidyBlocks as tidyCellBlocks } from "./tabletool.js";
    */
   let claims = [];
   let claimTimer = null;
+  /**
+   * Agents' cursors (spec item 15): display only, painted on the overlay, never
+   * on the board canvas, so no export, recording or save can carry them.
+   */
+  const presence = createPresence();
+  let presenceTimer = null;
   let currentStrokeId = null;
   let flushTimer = null;
   /**
@@ -154,6 +200,9 @@ import { createTableTool, tidyBlocks as tidyCellBlocks } from "./tabletool.js";
   let activeSessionTitle = "Untitled";
   let sessionCatalog = [];
   let sessionsDockOpen = false;
+  // Page-space boxes the history panel highlights (the objects of the revision it shows).
+  let historyBoxes = [];
+  let historyPanel = null;
 
   const view = { x: 0, y: 0, scale: 1 };
   const MIN_SCALE = 0.1;
@@ -162,6 +211,7 @@ import { createTableTool, tidyBlocks as tidyCellBlocks } from "./tabletool.js";
 
   /** @type {"pen"|"erase-stroke"|"erase-partial"|"text"|"select"|"rule"} */
   let tool = "pen";
+  let viewSuggestions = null; // view suggestions: the list and the person's own camera move
   let toolBeforeEraserTip = "pen";
   let eraserTipActive = false;
 
@@ -266,6 +316,12 @@ import { createTableTool, tidyBlocks as tidyCellBlocks } from "./tabletool.js";
   const CONNECTOR_STYLE_KEYS = Object.keys(connectorDefaults);
   let connectorDock = null;
   let connectorTool = null;
+  /** What a new dimension looks like (the dimension panel changes it); spec item 18. */
+  const dimensionDefaults = { units: "auto", precision: null, style: "arrow", text: "" };
+  let dimensionDock = null;
+  let dimensionTool = null;
+  /** The units the set-scale panel last used for a typed length. */
+  let scaleLengthUnits = "m";
   /** Tables (spec item 13): the tool, the gestures and the panel (tabletool.js). */
   let tableTool = null;
   /** The cell the text editor is on, {rowId, colId}, while editingKind is "table". */
@@ -331,6 +387,16 @@ import { createTableTool, tidyBlocks as tidyCellBlocks } from "./tabletool.js";
    * }}
    */
   let partialSession = null;
+
+  // What this board sent and when (rollback.js inFlight): each op with the
+  // newest revision the board had heard of then. A rollback re-applies the
+  // ones still on their way to the host; a snapshot clears it.
+  const SENT_LOG_LIMIT = 256;
+  /** @type {{op: object, seen: number}[]} */
+  const sentLog = [];
+  let seenRev = 0;
+  // True while the board applies what the host sent (not what this device does).
+  let applyingRemote = false;
 
   // Strokes are baked into cached layers, one per run of consecutive strokes
   // in the page's z_order; images and text between runs are drawn directly.
@@ -418,7 +484,7 @@ import { createTableTool, tidyBlocks as tidyCellBlocks } from "./tabletool.js";
       };
     },
     scene() {
-      const page = documentState && documentState.pages && documentState.pages.p0;
+      const page = documentState && documentState.pages && documentState.pages[pageId()];
       if (!page) return { strokes: 0, points: 0 };
       let points = 0;
       const sids = strokeIdsOf(page);
@@ -595,6 +661,7 @@ import { createTableTool, tidyBlocks as tidyCellBlocks } from "./tabletool.js";
       scheduleOverlay();
     }
     if (connectorTool) connectorTool.cancel();
+    if (dimensionTool) dimensionTool.cancel();
     if (tableTool) tableTool.cancel();
     if (next !== "rule") ruleGesture = null;
     if (selectDrag) {
@@ -610,6 +677,8 @@ import { createTableTool, tidyBlocks as tidyCellBlocks } from "./tabletool.js";
     if (btnText) btnText.classList.toggle("active", tool === "text");
     if (btnShape) btnShape.classList.toggle("active", tool === "shape");
     if (btnConnector) btnConnector.classList.toggle("active", tool === "connector");
+    if (btnDimension) btnDimension.classList.toggle("active", tool === "dimension");
+    if (btnScale) btnScale.classList.toggle("active", tool === "scale");
     if (btnTable) btnTable.classList.toggle("active", tool === "table");
     if (btnEquation) btnEquation.classList.toggle("active", tool === "equation");
     if (equationEditor && equationEditor.isOpen) equationEditor.close();
@@ -627,6 +696,7 @@ import { createTableTool, tidyBlocks as tidyCellBlocks } from "./tabletool.js";
     updateCursor();
     syncShapeDock();
     syncConnectorDock();
+    syncDimensionDock();
     if (tableTool) tableTool.sync();
     scheduleOverlay();
   }
@@ -1447,13 +1517,17 @@ import { createTableTool, tidyBlocks as tidyCellBlocks } from "./tabletool.js";
 
   function applySnapshotMessage(msg) {
     if (!msg || !msg.document) return;
-    documentState = msg.document;
+    // Page ids off the wire key a map without a prototype (pages.js hardenPages).
+    documentState = hardenPages(msg.document);
+    seenRev = typeof msg.rev === "number" ? msg.rev : 0;
+    sentLog.length = 0;
     setClaims(msg.claims);
     if (documentState.pages) {
       for (const pid of Object.keys(documentState.pages)) ensureZOrder(documentState.pages[pid]);
     }
     touchZ();
     undoHistory.clear();
+    if (historyPanel) historyPanel.pageChanged();
     if (msg.session) {
       activeSessionId = msg.session.id || null;
       activeSessionTitle = msg.session.title || "Untitled";
@@ -1474,23 +1548,145 @@ import { createTableTool, tidyBlocks as tidyCellBlocks } from "./tabletool.js";
     currentStrokeId = null;
     openStroke = null;
     baseFrameValid = false;
+    // This device's page: a deep link, else the page it showed last, else the default.
+    const kept = viewPageBoard === activeSessionId ? viewPageId : null;
+    const wanted = (pendingDeepLink && pendingDeepLink.page) || kept || storedPage(activeSessionId);
+    viewPageId = wanted && documentState.pages && documentState.pages[wanted] ? wanted : null;
+    viewPageBoard = activeSessionId;
+    if (viewPageId) rememberPage(activeSessionId, viewPageId);
     const page =
       documentState &&
       documentState.pages &&
-      documentState.pages[documentState.active_page_id || "p0"];
+      documentState.pages[pageId()];
     if (page && page.background) {
       applyPageBackground(page.background);
     }
-    if (page) {
-      for (const kind of Kinds.KINDS) {
-        if (!kind.onLoad) continue;
-        const objs = Kinds.objectsOf(page, kind);
-        for (const id of idsOfKind(page, kind.name)) {
-          if (objs[id]) kind.onLoad(objs[id], kindServices);
-        }
+    if (page) loadKinds(page);
+    if (historyPanel) historyPanel.pageChanged();
+    renderPageStrip();
+    revealDeepLink();
+    scheduleRedraw();
+  }
+
+  /** Let each kind set up what it loads with a page (images, math). */
+  function loadKinds(page) {
+    for (const kind of Kinds.KINDS) {
+      if (!kind.onLoad) continue;
+      const objs = Kinds.objectsOf(page, kind);
+      for (const id of idsOfKind(page, kind.name)) {
+        if (objs[id]) kind.onLoad(objs[id], kindServices);
       }
     }
+  }
+
+  // ---------------------------------------------------------------- pages (spec item 17)
+
+  // A deep link (#page=..&obj=..&region=x,y,w,h), read before loadPair clears
+  // the address; applied once the snapshot it names has arrived.
+  let pendingDeepLink = parseDeepLink(location.hash);
+  // (A QR fragment, #room=&token=, is loadPair's to clear.)
+  if (pendingDeepLink && !readPairFragment()) history.replaceState(null, "", location.pathname + location.search);
+  window.addEventListener("hashchange", () => {
+    const link = parseDeepLink(location.hash);
+    if (!link) return;
+    history.replaceState(null, "", location.pathname + location.search);
+    pendingDeepLink = link;
+    if (link.page && link.page !== pageId()) showPage(link.page);
+    revealDeepLink();
+  });
+
+  const pageStrip = createPageStrip({
+    el: document.getElementById("dock-pages"),
+    doc: () => documentState,
+    current: () => pageId(),
+    show: (pid) => showPage(pid),
+    send: (op) => sendOp(op),
+    status: (msg) => setStatus(msg),
+    link: (pid) => `${location.origin}${location.pathname}${formatDeepLink({ page: pid })}`,
+  });
+
+  function renderPageStrip() {
+    if (documentState) pageStrip.render();
+  }
+
+  /** A page's label in the strip, also for a page just deleted (its place in `order`). */
+  function pageLabelOf(pid, order) {
+    const page = documentState && documentState.pages && documentState.pages[pid];
+    if (page) return pageLabel(documentState, pid);
+    const at = order.indexOf(pid);
+    return at >= 0 ? `Page ${at + 1}` : pid;
+  }
+
+  /**
+   * Show page `pid` on this device (never an op: ADR 0006). The stroke and the
+   * text being edited finish on the page they began on; the selection clears.
+   */
+  function showPage(pid, { why = "", force = false } = {}) {
+    const page = pid && documentState && documentState.pages && documentState.pages[pid];
+    if (!page) return;
+    if (force || pid !== pageId() || viewPageId !== pid) {
+      endStrokeIfAny();
+      if (partialSession) commitPartialSession();
+      if (editingTextId) commitTextEditor();
+      viewPageId = pid;
+      setSelectedImage(null);
+      setSelectedText(null);
+      clearSelection();
+      ensureZOrder(page);
+      touchZ();
+      baseFrameValid = false;
+      applyPageBackground(page.background);
+      loadKinds(page);
+      invalidateSpatial();
+      invalidateInk();
+      invalidateGrid();
+      if (historyPanel) historyPanel.pageChanged();
+    }
+    rememberPage(activeSessionId, pid);
+    renderPageStrip();
     scheduleRedraw();
+    scheduleOverlay();
+    if (why) setStatus(`${why}: now on "${pageLabel(documentState, pid)}"`);
+  }
+
+  /** Select and frame what a deep link names on the page shown, once. */
+  function revealDeepLink() {
+    const link = pendingDeepLink;
+    if (!link || !documentState) return;
+    pendingDeepLink = null;
+    if (link.page && link.page !== pageId()) {
+      setStatus(`no page "${link.page}" on this board`);
+      return;
+    }
+    const page = getPage();
+    let box = link.region
+      ? { minX: link.region.x, minY: link.region.y, maxX: link.region.x + link.region.width, maxY: link.region.y + link.region.height }
+      : null;
+    if (link.obj && page) {
+      const kind = Kinds.kindOf(page, link.obj);
+      if (kind) {
+        setSelection([Sel.refKey(kind.name, link.obj)]);
+        if (!box) box = kind.bounds(page[kind.collection][link.obj]);
+      } else {
+        setStatus(`no object "${link.obj}" on this page`);
+      }
+    }
+    if (box) frameBox(box);
+  }
+
+  /** Pan and zoom this device's camera so `box` (page px) fills most of the view. */
+  function frameBox(box) {
+    const w = Math.max(1, box.maxX - box.minX);
+    const h = Math.max(1, box.maxY - box.minY);
+    const cw = canvas.clientWidth || 1;
+    const ch = canvas.clientHeight || 1;
+    view.scale = clampScale(Math.min((cw * 0.8) / w, (ch * 0.8) / h, 2));
+    view.x = cw / 2 - (box.minX + w / 2) * view.scale;
+    view.y = ch / 2 - (box.minY + h / 2) * view.scale;
+    invalidateInk();
+    invalidateGrid();
+    scheduleRedraw();
+    scheduleOverlay();
   }
 
   function syncInkKindButtons() {
@@ -1574,7 +1770,7 @@ import { createTableTool, tidyBlocks as tidyCellBlocks } from "./tabletool.js";
     const page =
       documentState &&
       documentState.pages &&
-      documentState.pages[documentState.active_page_id || "p0"];
+      documentState.pages[pageId()];
     if (page) page.background = hex;
     syncBgButtons();
     applyChromeTheme(hex);
@@ -1620,7 +1816,7 @@ import { createTableTool, tidyBlocks as tidyCellBlocks } from "./tabletool.js";
 
   function setBackground(color) {
     const hex = normalizeHex(color) || "#fafaf7";
-    sendOp({ op: "set_background", color: hex, page_id: "p0" });
+    sendOp({ op: "set_background", color: hex, page_id: pageId() });
   }
 
   function updateCursor() {
@@ -1703,7 +1899,7 @@ import { createTableTool, tidyBlocks as tidyCellBlocks } from "./tabletool.js";
     if (!pts) return;
     const page =
       documentState && documentState.pages
-        ? documentState.pages[documentState.active_page_id || "p0"]
+        ? documentState.pages[pageId()]
         : null;
     const stroke = page && page.strokes && page.strokes[openStroke.strokeId];
     const style = stroke
@@ -1830,9 +2026,36 @@ import { createTableTool, tidyBlocks as tidyCellBlocks } from "./tabletool.js";
 
   function pageClaims() {
     if (!claims.length) return claims;
-    const pid = (documentState && documentState.active_page_id) || "p0";
+    const pid = pageId();
     const now = performance.now();
     return claims.filter((c) => c.page_id === pid && c.until > now);
+  }
+
+  function setPresence(list) {
+    presence.set(list);
+    schedulePresenceExpiry();
+    paintPresence();
+  }
+
+  function schedulePresenceExpiry() {
+    if (presenceTimer !== null) clearTimeout(presenceTimer);
+    presenceTimer = null;
+    const wait = presence.nextExpiry();
+    if (wait === null) return;
+    presenceTimer = setTimeout(() => {
+      presenceTimer = null;
+      schedulePresenceExpiry();
+      paintPresence();
+    }, wait + 20);
+  }
+
+  /** Repaint the overlay for a cursor, but never while a stroke is being drawn (IQ-1). */
+  function paintPresence() {
+    if (!currentStrokeId) scheduleOverlay();
+  }
+
+  function pageCursors() {
+    return presence.size ? presence.live(pageId()) : [];
   }
 
   function drawClaims(list) {
@@ -1856,6 +2079,21 @@ import { createTableTool, tidyBlocks as tidyCellBlocks } from "./tabletool.js";
       octx.fillRect(r.x, r.y - h, w, h);
       octx.fillStyle = "#ffffff";
       octx.fillText(label, r.x + 4 * px, r.y - 2 * px);
+    }
+    octx.restore();
+  }
+
+  /** The objects a revision touched, as the history panel shows it: a terracotta box each. */
+  function drawHistoryBoxes(boxes) {
+    const px = 1 / view.scale;
+    octx.save();
+    octx.lineWidth = 2 * px;
+    octx.strokeStyle = "rgba(198, 74, 26, 0.95)";
+    octx.fillStyle = "rgba(198, 74, 26, 0.10)";
+    const pad = 3 * px;
+    for (const b of boxes) {
+      octx.fillRect(b.minX - pad, b.minY - pad, b.maxX - b.minX + 2 * pad, b.maxY - b.minY + 2 * pad);
+      octx.strokeRect(b.minX - pad, b.minY - pad, b.maxX - b.minX + 2 * pad, b.maxY - b.minY + 2 * pad);
     }
     octx.restore();
   }
@@ -1994,7 +2232,7 @@ import { createTableTool, tidyBlocks as tidyCellBlocks } from "./tabletool.js";
           width: info.width,
           height: info.height,
           author,
-          page_id: "p0",
+          page_id: pageId(),
         });
         setTool("select");
         setSelection([Sel.refKey("equation", equationId)]);
@@ -2030,7 +2268,7 @@ import { createTableTool, tidyBlocks as tidyCellBlocks } from "./tabletool.js";
           font_size,
           width: info.width * scale,
           height: info.height * scale,
-          page_id: "p0",
+          page_id: pageId(),
         });
       },
     });
@@ -2390,26 +2628,26 @@ import { createTableTool, tidyBlocks as tidyCellBlocks } from "./tabletool.js";
   function textStyleOp(id, partial) {
     if (getObject("table", id)) {
       // A table's text defaults: its size and colour (bold and italic are per run).
-      const op = { op: "set_table_style", table_id: id, page_id: "p0" };
+      const op = { op: "set_table_style", table_id: id, page_id: pageId() };
       if (partial.font_size != null) op.font_size = partial.font_size;
       if (partial.color != null) op.text_color = partial.color;
       return op;
     }
     if (getObject("connector", id)) {
       // A label's defaults: its size and colour (bold and italic are per run).
-      const op = { op: "set_connector_style", connector_id: id, page_id: "p0" };
+      const op = { op: "set_connector_style", connector_id: id, page_id: pageId() };
       if (partial.font_size != null) op.label_size = partial.font_size;
       if (partial.color != null) op.label_color = partial.color;
       return op;
     }
     if (getObject("shape", id)) {
-      const op = { op: "set_shape_text", shape_id: id, page_id: "p0" };
+      const op = { op: "set_shape_text", shape_id: id, page_id: pageId() };
       for (const [key, value] of Object.entries(partial)) {
         op[key === "color" ? "text_color" : key] = value;
       }
       return op;
     }
-    return { op: "set_text_style", text_id: id, page_id: "p0", ...partial };
+    return { op: "set_text_style", text_id: id, page_id: pageId(), ...partial };
   }
 
   function setSelectedText(textId) {
@@ -2516,7 +2754,9 @@ import { createTableTool, tidyBlocks as tidyCellBlocks } from "./tabletool.js";
     const textId = `t-${Date.now().toString(36)}-${Math.random().toString(36).slice(2, 6)}`;
     const fontSize = textFontSize || DEFAULT_TEXT_FONT;
     const blocks = [{ kind: "p", indent: 0, runs: [{ text: "" }] }];
-    const w = Math.max(MIN_TEXT_SIZE, width != null ? width : DEFAULT_TEXT_WIDTH);
+    // A click in a question's zone types an answer to it (spec item 14, kinds/answers.js).
+    const answer = width == null ? typedAnswer(getPage(), worldX, worldY, DEFAULT_TEXT_WIDTH, MIN_TEXT_SIZE) : null;
+    const w = Math.max(MIN_TEXT_SIZE, answer ? answer.width : width != null ? width : DEFAULT_TEXT_WIDTH);
     const h = Math.max(
       MIN_TEXT_SIZE,
       height != null ? height : Math.max(fontSize * 2.2, DEFAULT_TEXT_HEIGHT)
@@ -2535,7 +2775,8 @@ import { createTableTool, tidyBlocks as tidyCellBlocks } from "./tabletool.js";
       italic: textItalic,
       blocks,
       author,
-      page_id: "p0",
+      ...(answer ? { answer_of: answer.answer_of } : {}),
+      page_id: pageId(),
     });
     setSelectedText(textId);
     return textId;
@@ -2597,7 +2838,7 @@ import { createTableTool, tidyBlocks as tidyCellBlocks } from "./tabletool.js";
       ...rect,
       content: "",
       author,
-      page_id: "p0",
+      page_id: pageId(),
     });
     setTool("select");
     setSelection([Sel.refKey("shape", shapeId)]);
@@ -2643,10 +2884,10 @@ import { createTableTool, tidyBlocks as tidyCellBlocks } from "./tabletool.js";
     const ops = [];
     for (const shape of shapes) {
       if (Object.keys(style).length) {
-        ops.push({ op: "set_shape_style", shape_id: shape.shape_id, page_id: "p0", ...style });
+        ops.push({ op: "set_shape_style", shape_id: shape.shape_id, page_id: pageId(), ...style });
       }
       if (Object.keys(text).length) {
-        ops.push({ op: "set_shape_text", shape_id: shape.shape_id, page_id: "p0", ...text });
+        ops.push({ op: "set_shape_text", shape_id: shape.shape_id, page_id: pageId(), ...text });
       }
     }
     if (ops.length) sendOps(ops, { paint: true });
@@ -2703,7 +2944,7 @@ import { createTableTool, tidyBlocks as tidyCellBlocks } from "./tabletool.js";
     const ops = conns.map((c) => ({
       op: "set_connector_style",
       connector_id: c.connector_id,
-      page_id: "p0",
+      page_id: pageId(),
       ...partial,
     }));
     sendOps(ops, { paint: true });
@@ -2712,6 +2953,7 @@ import { createTableTool, tidyBlocks as tidyCellBlocks } from "./tabletool.js";
 
   connectorTool = createConnectorTool({
     page: () => getPage(),
+    pageId: () => pageId(),
     scale: () => view.scale,
     hidden: (page) => hiddenOn(page),
     sendOp: (op) => sendOp(op),
@@ -2729,6 +2971,118 @@ import { createTableTool, tidyBlocks as tidyCellBlocks } from "./tabletool.js";
 
   // Connectors find the page they are on to read their bound objects' boxes.
   useConnectorPages(() => (documentState && documentState.pages ? Object.values(documentState.pages) : []));
+
+  // ---- dimensions and scales (spec item 18): the tools, the point handles and the panel.
+
+  /** The selected objects of kind `name` ("dimension" or "scale"), in selection order. */
+  function selectedOfKind(name) {
+    const out = [];
+    for (const key of selectedIds) {
+      const { kind, id } = Sel.parseRef(key);
+      const obj = kind === name ? getObject(name, id) : null;
+      if (obj) out.push(obj);
+    }
+    return out;
+  }
+
+  /** The id of the one selected object when it is a dimension (its points get handles), else null. */
+  function soleSelectedDimensionId() {
+    if (selectedIds.size !== 1) return null;
+    const { kind, id } = Sel.parseRef([...selectedIds][0]);
+    return kind === "dimension" && getObject("dimension", id) ? id : null;
+  }
+
+  dimensionDock = dockDimension
+    ? createDimensionDock(dockDimension, {
+        onChange: onDimensionDockChange,
+        onLength(metres, units) {
+          scaleLengthUnits = units;
+          dimensionTool.applyLength(metres, units);
+          syncDimensionDock();
+        },
+        onCancel() {
+          dimensionTool.cancel();
+          setStatus("scale cancelled");
+          syncDimensionDock();
+        },
+      })
+    : null;
+
+  /** The panel's face: the length prompt, the tool's defaults, a selected dimension or scale. */
+  function syncDimensionDock() {
+    if (!dimensionDock || !dimensionTool) return;
+    const line = dimensionTool.pendingLine();
+    if (line) {
+      dimensionDock.sync("length", { px: line.px, units: scaleLengthUnits }, "Set scale");
+      return;
+    }
+    if (tool === "dimension") {
+      dimensionDock.sync("dimension", dimensionDefaults, "New dimensions");
+      return;
+    }
+    if (tool === "select") {
+      const dims = selectedOfKind("dimension");
+      if (dims.length) {
+        dimensionDock.sync("dimension", dims[0], "Dimension");
+        return;
+      }
+      const scales = selectedOfKind("scale");
+      if (scales.length) {
+        const s = scales[0];
+        const values = { units: s.units, precision: s.precision, bar: s.bar, px_per_m_now: effectivePxPerM(s, getPage()) };
+        dimensionDock.sync("scale", values, "Scale");
+        return;
+      }
+    }
+    dimensionDock.sync("", null, "");
+  }
+
+  /** The panel changed a field: the tool's defaults, or the selected dimensions or scales. */
+  function onDimensionDockChange(partial) {
+    if (tool === "dimension") {
+      Object.assign(dimensionDefaults, partial);
+      syncDimensionDock();
+      scheduleOverlay();
+      return;
+    }
+    const dims = selectedOfKind("dimension").filter((d) => !d.locked);
+    const ops = dims.map((d) => ({ op: "set_dimension", dimension_id: d.dimension_id, page_id: pageId(), ...partial }));
+    if (!dims.length) {
+      const keep = ["units", "precision", "bar"];
+      for (const s of selectedOfKind("scale").filter((one) => !one.locked)) {
+        const op = { op: "set_scale", scale_id: s.scale_id, page_id: pageId() };
+        for (const key of keep) if (partial[key] !== undefined && partial[key] !== null) op[key] = partial[key];
+        if (Object.keys(op).length > 3) ops.push(op);
+      }
+    }
+    if (ops.length) sendOps(ops, { paint: true });
+    syncDimensionDock();
+  }
+
+  dimensionTool = createDimensionTool({
+    page: () => getPage(),
+    pageId: () => pageId(),
+    scale: () => view.scale,
+    hidden: (page) => hiddenOn(page),
+    sendOp: (op) => sendOp(op),
+    author: () => author,
+    defaults: () => {
+      const out = { style: dimensionDefaults.style, units: dimensionDefaults.units, text: dimensionDefaults.text };
+      if (dimensionDefaults.precision != null) out.precision = dimensionDefaults.precision;
+      return out;
+    },
+    created(id) {
+      setTool("select");
+      setSelection([Sel.refKey("dimension", id)]);
+      scheduleOverlay();
+    },
+    askLength() {
+      syncDimensionDock();
+    },
+    status: (msg) => setStatus(msg),
+    overlay: () => scheduleOverlay(),
+    redraw: () => scheduleRedraw(),
+  });
 
   /** A connector's label as the text editor sees it: a box label_width wide on the route's midpoint. */
   function connectorTextView(conn) {
@@ -2770,6 +3124,7 @@ import { createTableTool, tidyBlocks as tidyCellBlocks } from "./tabletool.js";
 
   tableTool = createTableTool({
     page: () => getPage(),
+    pageId: () => pageId(),
     scale: () => view.scale,
     tool: () => tool,
     selectedTables,
@@ -3040,7 +3395,7 @@ import { createTableTool, tidyBlocks as tidyCellBlocks } from "./tabletool.js";
           row_id: cell.rowId,
           col_id: cell.colId,
           blocks,
-          page_id: "p0",
+          page_id: pageId(),
         });
       } else {
         scheduleRedraw();
@@ -3049,7 +3404,7 @@ import { createTableTool, tidyBlocks as tidyCellBlocks } from "./tabletool.js";
     }
     if (kind === "connector") {
       if (text && canonicalJson(blocks) !== baseline) {
-        sendOp({ op: "set_connector_style", connector_id: textId, label: content, label_blocks: blocks, page_id: "p0" });
+        sendOp({ op: "set_connector_style", connector_id: textId, label: content, label_blocks: blocks, page_id: pageId() });
       } else {
         scheduleRedraw();
       }
@@ -3058,7 +3413,7 @@ import { createTableTool, tidyBlocks as tidyCellBlocks } from "./tabletool.js";
     if (kind === "shape") {
       // The host (and this board's mirror) grow the shape to fit; only the text is sent.
       if (text && canonicalJson(blocks) !== baseline) {
-        sendOp({ op: "set_shape_text", shape_id: textId, content, blocks, page_id: "p0" });
+        sendOp({ op: "set_shape_text", shape_id: textId, content, blocks, page_id: pageId() });
       } else {
         scheduleRedraw();
       }
@@ -3066,6 +3421,13 @@ import { createTableTool, tidyBlocks as tidyCellBlocks } from "./tabletool.js";
     }
     if (!text) {
       scheduleRedraw();
+      return;
+    }
+    if (!content.trim() && !text.locked) {
+      // Nothing but blank lines is no text: a box left so is taken away, not
+      // kept as an invisible object (Phase 2 acceptance).
+      if (selectedTextId === textId) setSelectedText(null);
+      sendOp({ op: "erase_text", text_id: textId, page_id: pageId() });
       return;
     }
     const needed = measureContentHeight({ ...text, blocks, content });
@@ -3077,7 +3439,7 @@ import { createTableTool, tidyBlocks as tidyCellBlocks } from "./tabletool.js";
         y: text.y,
         width: text.width,
         height: needed,
-        page_id: "p0",
+        page_id: pageId(),
       });
     }
     const serialized = canonicalJson(blocks);
@@ -3087,7 +3449,7 @@ import { createTableTool, tidyBlocks as tidyCellBlocks } from "./tabletool.js";
         text_id: textId,
         content,
         blocks,
-        page_id: "p0",
+        page_id: pageId(),
       });
     } else {
       scheduleRedraw();
@@ -3117,7 +3479,7 @@ import { createTableTool, tidyBlocks as tidyCellBlocks } from "./tabletool.js";
 
   function getPage() {
     return documentState && documentState.pages
-      ? documentState.pages[documentState.active_page_id || "p0"]
+      ? documentState.pages[pageId()]
       : null;
   }
 
@@ -3139,6 +3501,7 @@ import { createTableTool, tidyBlocks as tidyCellBlocks } from "./tabletool.js";
   // helpers, which bump zVersion so the per-kind id lists below are recomputed.
 
   let zVersion = 0;
+  useDimensionZVersion(() => zVersion); // a dimension's scale lookup keeps its z index per version
   /** @type {{page: any, version: number, lists: Record<string, string[]>} | null} */
   let zKindCache = null;
 
@@ -3483,7 +3846,7 @@ import { createTableTool, tidyBlocks as tidyCellBlocks } from "./tabletool.js";
       const ids = [];
       for (const kind of Kinds.KINDS) for (const [id] of gesture.orig[kind.name] || []) ids.push(id);
       if (!ids.length) return;
-      const op = { op: "move", ids, dx, dy, page_id: "p0" };
+      const op = { op: "move", ids, dx, dy, page_id: pageId() };
       sendOps([op], { paint: true, undo: inversesAgainst([op], page) });
       return;
     }
@@ -3494,8 +3857,8 @@ import { createTableTool, tidyBlocks as tidyCellBlocks } from "./tabletool.js";
       if (!entries.length) continue;
       // A relative op (move_strokes) puts the board's copy back first, or this
       // tab would move it twice; absolute boxes need no reset (ADR 0015).
-      ops.push(...kind.move.commit(entries, Kinds.objectsOf(page, kind), "p0", dx, dy));
-      const states = {};
+      ops.push(...kind.move.commit(entries, Kinds.objectsOf(page, kind), pageId(), dx, dy));
+      const states = Object.create(null); // keyed by wire ids (kinds/index.js safeMap)
       for (const [id, snap] of entries) states[id] = kind.move.before(snap);
       before[kind.collection] = states;
     }
@@ -3516,7 +3879,7 @@ import { createTableTool, tidyBlocks as tidyCellBlocks } from "./tabletool.js";
     }
     const ops = [];
     for (const kind of Kinds.KINDS) {
-      ops.push(...kind.styleOps(ids[kind.name], partial, Kinds.objectsOf(page, kind), "p0"));
+      ops.push(...kind.styleOps(ids[kind.name], partial, Kinds.objectsOf(page, kind), pageId()));
     }
     if (ops.length) sendOps(ops, { paint: true });
     setStatus(`updated ${selectedIds.size} selected`);
@@ -3618,7 +3981,7 @@ import { createTableTool, tidyBlocks as tidyCellBlocks } from "./tabletool.js";
       const { kind: kindName, id } = Sel.parseRef(key);
       const kind = Kinds.KIND_BY_NAME.get(kindName);
       if (!kind || gone.has(id) || !getObject(kindName, id)) continue;
-      ops.push(kind.eraseOp(id, "p0", { children: withContents && holders.includes(key) }));
+      ops.push(kind.eraseOp(id, pageId(), { children: withContents && holders.includes(key) }));
     }
     if (ops.length) {
       sendOps(ops, { paint: true });
@@ -3642,7 +4005,7 @@ import { createTableTool, tidyBlocks as tidyCellBlocks } from "./tabletool.js";
       const obj = Kinds.objectOf(page, id);
       return obj && obj.locked;
     });
-    sendOp({ op: "set_lock", ids, locked: next, page_id: "p0" });
+    sendOp({ op: "set_lock", ids, locked: next, page_id: pageId() });
     setStatus(`${next ? "locked" : "unlocked"} ${ids.length}`);
     scheduleOverlay();
   }
@@ -3657,10 +4020,10 @@ import { createTableTool, tidyBlocks as tidyCellBlocks } from "./tabletool.js";
     const groups = new Set(ids.map((id) => Kinds.objectOf(page, id).group_id).filter((g) => g != null));
     if (groups.size) {
       // Groups do not nest: regroup the members of the selected groups as one.
-      sendOp({ op: "ungroup", ids: [...groups], page_id: "p0" });
+      sendOp({ op: "ungroup", ids: [...groups], page_id: pageId() });
     }
     const groupId = `g-${Date.now().toString(36)}-${Math.random().toString(36).slice(2, 6)}`;
-    sendOp({ op: "group", group_id: groupId, ids, page_id: "p0" });
+    sendOp({ op: "group", group_id: groupId, ids, page_id: pageId() });
     setStatus(`grouped ${ids.length}`);
     scheduleOverlay();
   }
@@ -3674,7 +4037,7 @@ import { createTableTool, tidyBlocks as tidyCellBlocks } from "./tabletool.js";
       setStatus("nothing grouped in the selection");
       return;
     }
-    sendOp({ op: "ungroup", ids: groups, page_id: "p0" });
+    sendOp({ op: "ungroup", ids: groups, page_id: pageId() });
     setStatus(`ungrouped ${groups.length}`);
     scheduleOverlay();
   }
@@ -3687,7 +4050,7 @@ import { createTableTool, tidyBlocks as tidyCellBlocks } from "./tabletool.js";
     }
     // forward / backward go out resolved to explicit places, so every device
     // and the host stack the same way (structure.js reorderOps).
-    const ops = Kinds.reorderOps(getPage(), ids, to, "p0");
+    const ops = Kinds.reorderOps(getPage(), ids, to, pageId());
     if (!ops.length) {
       setStatus(`nothing to move ${to}`);
       return;
@@ -3736,7 +4099,7 @@ import { createTableTool, tidyBlocks as tidyCellBlocks } from "./tabletool.js";
       children,
       author,
       layer: "frames",
-      page_id: "p0",
+      page_id: pageId(),
     }];
     // Objects that all sat in one frame: the new frame goes in that frame.
     const holders = new Set(children.map((id) => Kinds.containerOf(page, id)));
@@ -3744,7 +4107,7 @@ import { createTableTool, tidyBlocks as tidyCellBlocks } from "./tabletool.js";
       const [holder] = holders;
       const outer = holder ? Kinds.objectOf(page, holder) : null;
       if (outer && !outer.locked) {
-        ops.push({ op: "set_frame", frame_id: holder, add: [frameId], remove: [], page_id: "p0" });
+        ops.push({ op: "set_frame", frame_id: holder, add: [frameId], remove: [], page_id: pageId() });
       }
     }
     sendOps(ops, { paint: true });
@@ -3768,7 +4131,7 @@ import { createTableTool, tidyBlocks as tidyCellBlocks } from "./tabletool.js";
     }
     const collapsed = !frames.every((frame) => frame.collapsed);
     sendOps(frames.map((frame) => ({
-      op: "set_frame", frame_id: frame.frame_id, collapsed, add: [], remove: [], page_id: "p0",
+      op: "set_frame", frame_id: frame.frame_id, collapsed, add: [], remove: [], page_id: pageId(),
     })), { paint: true });
     setStatus(collapsed ? "frame collapsed" : "frame expanded");
     scheduleOverlay();
@@ -3782,14 +4145,14 @@ import { createTableTool, tidyBlocks as tidyCellBlocks } from "./tabletool.js";
     }
     const title = window.prompt("Frame title", frame.title || "");
     if (title === null || title === frame.title) return;
-    sendOp({ op: "set_frame", frame_id: frame.frame_id, title, add: [], remove: [], page_id: "p0" });
+    sendOp({ op: "set_frame", frame_id: frame.frame_id, title, add: [], remove: [], page_id: pageId() });
   }
 
   /** Send a box kind's transform from its current box; undo goes back to `orig`. */
   function commitBoxTransform(kind, id, orig = null) {
     const obj = getObject(kind.name, id);
     if (!obj || obj.locked) return;
-    const op = kind.transformOp(id, obj, "p0");
+    const op = kind.transformOp(id, obj, pageId());
     const undo = orig
       ? inversesAgainst([op], pageWith({ [kind.collection]: { [id]: orig } }))
       : null;
@@ -3801,7 +4164,7 @@ import { createTableTool, tidyBlocks as tidyCellBlocks } from "./tabletool.js";
     if (!obj) return;
     // sendOp applies the op locally first, so read the new state before it.
     const next = !obj.locked;
-    sendOp(kind.lockOp(id, next, "p0"));
+    sendOp(kind.lockOp(id, next, pageId()));
     setStatus(next ? `${kind.name} locked` : `${kind.name} unlocked`);
   }
 
@@ -4091,7 +4454,7 @@ import { createTableTool, tidyBlocks as tidyCellBlocks } from "./tabletool.js";
       op: "begin_stroke",
       stroke_id: currentStrokeId,
       author,
-      page_id: "p0",
+      page_id: pageId(),
       style: {
         color: inkColor,
         width: inkKind === "chalk" ? inkWidth * 1.35 : inkKind === "fountain" ? inkWidth * 1.1 : inkWidth,
@@ -4266,7 +4629,7 @@ import { createTableTool, tidyBlocks as tidyCellBlocks } from "./tabletool.js";
       width: natural.width,
       height: natural.height,
       author,
-      page_id: "p0",
+      page_id: pageId(),
     });
     setSelectedImage(imageId);
     setStatus(`image added · ${uploaded.mime}`);
@@ -4912,6 +5275,7 @@ import { createTableTool, tidyBlocks as tidyCellBlocks } from "./tabletool.js";
   function drawOverlay() {
     syncShapeDock();
     syncConnectorDock();
+    syncDimensionDock();
     if (tableTool) tableTool.sync();
     const screenW = overlay.clientWidth;
     const screenH = overlay.clientHeight;
@@ -4922,6 +5286,7 @@ import { createTableTool, tidyBlocks as tidyCellBlocks } from "./tabletool.js";
     const hasSelectionUi =
       selectedIds.size > 0 || selectDrag || singleBox || selectedImageId || selectedTextId;
     const shownClaims = pageClaims();
+    const shownCursors = pageCursors();
     if (
       !hasSelectionUi &&
       !eraserCursor &&
@@ -4929,7 +5294,10 @@ import { createTableTool, tidyBlocks as tidyCellBlocks } from "./tabletool.js";
       !shapeCreateDrag &&
       !rule &&
       !shownClaims.length &&
+      !historyBoxes.length &&
+      !shownCursors.length &&
       !(connectorTool && connectorTool.showing()) &&
+      !(dimensionTool && dimensionTool.showing()) &&
       !(tableTool && tableTool.showing())
     ) {
       return;
@@ -4939,6 +5307,8 @@ import { createTableTool, tidyBlocks as tidyCellBlocks } from "./tabletool.js";
     octx.scale(view.scale, view.scale);
 
     if (shownClaims.length) drawClaims(shownClaims);
+    if (historyBoxes.length) drawHistoryBoxes(historyBoxes);
+    if (shownCursors.length) drawCursors(octx, shownCursors, view.scale, (size) => textFontCss(size, true, false));
 
     if (textCreateDrag) {
       const rect = normalizeCreateRect(
@@ -4975,6 +5345,8 @@ import { createTableTool, tidyBlocks as tidyCellBlocks } from "./tabletool.js";
 
     // The connector tool's anchors and preview, and a selected connector's end handles.
     if (connectorTool) connectorTool.draw(octx, tool === "select" ? soleSelectedConnectorId() : null);
+    // The dimension tool's snap and preview, a calibration line, a selected dimension's handles.
+    if (dimensionTool) dimensionTool.draw(octx, tool === "select" ? soleSelectedDimensionId() : null);
     // The table tool's preview, a column being resized and the selected table's focus cell.
     if (tableTool) tableTool.draw(octx);
 
@@ -5370,7 +5742,7 @@ import { createTableTool, tidyBlocks as tidyCellBlocks } from "./tabletool.js";
     ctx.clearRect(0, 0, screenW, screenH);
     const page =
       documentState && documentState.pages
-        ? documentState.pages[documentState.active_page_id || "p0"]
+        ? documentState.pages[pageId()]
         : null;
     pageBackground = (page && page.background) || pageBackground || "#fafaf7";
     ctx.fillStyle = pageBackground;
@@ -5442,6 +5814,7 @@ import { createTableTool, tidyBlocks as tidyCellBlocks } from "./tabletool.js";
     }
 
     updateZoomLabel();
+    if (viewSuggestions) viewSuggestions.refresh();
     Perf.counters.redraws += 1;
     Perf.mark("redraw_ms", performance.now() - t0);
     if (!Perf.hud) {
@@ -5563,7 +5936,32 @@ import { createTableTool, tidyBlocks as tidyCellBlocks } from "./tabletool.js";
     get textFontsReady() {
       return textFontsReady;
     },
+    /** The camera's zoom: a kind that keeps one screen size at any zoom (view suggestions). */
+    get viewScale() {
+      return view.scale;
+    },
+    /** The page being drawn, and the z_order's version: a question card counts its answers (kinds/question.js). */
+    currentPage: () => getPage(),
+    get zVersion() {
+      return zVersion;
+    },
   };
+
+  viewSuggestions = createViewSuggestions({
+    view,
+    canvas,
+    getPage: () => currentPage(),
+    getPageId: () => pageId(),
+    getTool: () => tool,
+    clampScale: (s) => clampScale(s),
+    sendOp: (op) => sendOp(op),
+    invalidate() {
+      invalidateInk();
+      invalidateGrid();
+    },
+    scheduleRedraw: () => scheduleRedraw(),
+    setStatus: (msg) => setStatus(msg),
+  });
 
   /**
    * The local mirror of the Document's ops (schema v1: one z_order per page).
@@ -5571,13 +5969,23 @@ import { createTableTool, tidyBlocks as tidyCellBlocks } from "./tabletool.js";
    */
   function applyLocalOp(op, { paint = true } = {}) {
     if (!documentState) {
-      documentState = { active_page_id: "p0", pages: { p0: emptyPage("p0") } };
+      documentState = hardenPages({ active_page_id: "p0", pages: { p0: emptyPage("p0") } });
     }
-    const pageId = op.page_id || "p0";
-    if (!documentState.pages[pageId]) {
-      documentState.pages[pageId] = emptyPage(pageId);
+    if (PAGE_OPS.has(op.op)) {
+      applyLocalPageOp(op);
+      return;
     }
-    const page = ensureZOrder(documentState.pages[pageId]);
+    const opPage = op.page_id || "p0";
+    if (!documentState.pages[opPage]) {
+      documentState.pages[opPage] = emptyPage(opPage);
+    }
+    const page = ensureZOrder(documentState.pages[opPage]);
+    // An op on a page this device does not show changes only the copy: no
+    // cache, selection or paint here (pages.js; showPage reloads on switch).
+    if (opPage !== pageId()) {
+      applyOffPage(page, op);
+      return;
+    }
     const handler = Kinds.OP_HANDLERS[op.op];
     // A connector end bound to an object this op erases is freed where it was
     // drawn, as the host does (kinds/connector.js). Only an op that erases
@@ -5603,6 +6011,149 @@ import { createTableTool, tidyBlocks as tidyCellBlocks } from "./tabletool.js";
     if (pins) Kinds.releaseBindings(page, pins);
     if (paint) scheduleRedraw();
     bumpDoc(op.op, op.stroke_id);
+  }
+
+  /** Kind services for a page this device does not show: the page changes, the board does not. */
+  const offPageServices = {
+    ...kindServices,
+    touchZ() {},
+    objectErased() {},
+    textStyleChanged() {},
+    get editingTextId() {
+      return null;
+    },
+    get editingCell() {
+      return null;
+    },
+    get textFontsReady() {
+      return textFontsReady;
+    },
+  };
+
+  /** An op on a page this device does not show (another device drew there). */
+  function applyOffPage(page, op) {
+    const handler = Kinds.OP_HANDLERS[op.op];
+    const pins = PEN_OPS.has(op.op) ? null : Kinds.pinErased(page, op);
+    if (handler) handler(page, op, offPageServices);
+    else if (op.op === "clear_page") Kinds.clearPage(page, offPageServices);
+    else if (op.op === "set_background") page.background = normalizeHex(op.color) || "#fafaf7";
+    if (pins) Kinds.releaseBindings(page, pins);
+  }
+
+  /**
+   * add_page .. delete_page (pages.js applyPageOp). This device stays on its
+   * page; a device on a page another device deleted moves to the page now in
+   * its place.
+   */
+  function applyLocalPageOp(op) {
+    const shown = pageId();
+    if (takesPage(documentState, op, shown)) {
+      // What is in progress on the page goes first: this device's own delete
+      // sends it before the delete_page; another device's delete already took
+      // the page off the host, so it is dropped here, never sent there.
+      if (applyingRemote) dropPageWork();
+      else finishPageWork();
+    }
+    const result = applyPageOp(documentState, op, emptyPage);
+    if (result && result.deleted && result.deleted === shown) {
+      showPage(pageAfterDelete(result.before, shown, pageOrder(documentState)), {
+        why: `page "${pageLabelOf(result.deleted, result.before)}" was deleted`,
+      });
+      return;
+    }
+    renderPageStrip();
+  }
+
+  /** The stroke, erase or text edit in progress on this device's page, sent now. */
+  function finishPageWork() {
+    endStrokeIfAny();
+    if (partialSession) commitPartialSession();
+    if (editingTextId) commitTextEditor();
+    flushSyncOps();
+  }
+
+  /**
+   * The stroke, erase or text edit in progress on this device's page, dropped:
+   * the page is gone on the host, so ending them there would only be refused
+   * (and a refusal reloads the board).
+   */
+  function dropPageWork() {
+    const gone = pageId();
+    if (currentStrokeId) {
+      if (flushTimer) clearInterval(flushTimer);
+      flushTimer = null;
+      currentStrokeId = null;
+      openStroke = null;
+      baseFrameValid = false;
+      inkLockedToRule = false;
+    }
+    partialSession = null;
+    if (editingTextId) closeTextEditorDom(editingKind);
+    for (let i = pendingSyncOps.length - 1; i >= 0; i--) {
+      if ((pendingSyncOps[i].page_id || "p0") === gone) pendingSyncOps.splice(i, 1);
+    }
+  }
+
+  /** A page this device added that the host has not applied yet (rollback.js inFlight). */
+  function pagePending(msg) {
+    const later = inFlight(sentLog, msg);
+    return (pid) => later.some(({ op }) => op.op === "add_page" && op.page_id === pid);
+  }
+
+  /** A rollback's `structure` (pages.js applyPageStructure); this device's page follows. */
+  function applyRollbackStructure(headers, keep = () => false) {
+    const before = applyPageStructure(documentState, headers, emptyPage, keep);
+    // The page this device showed was taken away: the page now in its place.
+    if (before && viewPageId && !documentState.pages[viewPageId]) {
+      viewPageId = pageAfterDelete(before, viewPageId, pageOrder(documentState));
+    }
+    renderPageStrip();
+  }
+
+  /** Apply a `rollback` message to the board's copy (rollback.js). */
+  function applyRollbackMessage(msg) {
+    if (!documentState) return;
+    const shown = pageId();
+    // Pages it added, renamed, moved or took away come first (spec item 17); a
+    // page this device just added and the host has not applied yet stays.
+    if (Array.isArray(msg.structure)) {
+      const keep = pagePending(msg);
+      if (structureDrops(msg.structure, shown, keep)) dropPageWork();
+      applyRollbackStructure(msg.structure, keep);
+    }
+    // A patch for a page this board no longer has (taken away since) is dropped;
+    // one for a page it does not show changes only the copy (no selection, no paint).
+    const here = (patch) => patch.page_id === pageId();
+    const known = (msg.pages || []).filter((patch) => documentState.pages[patch.page_id]);
+    // This device's ops still on their way land after the rollback: they apply
+    // again on what it set (rollback.js inFlight).
+    const off = applyRollback(
+      Kinds,
+      documentState,
+      { ...msg, pages: known.filter((patch) => !here(patch)) },
+      offPageServices,
+      emptyPage,
+      sentLog
+    );
+    const { backgrounds, touched } = applyRollback(
+      Kinds,
+      documentState,
+      { ...msg, pages: known.filter(here) },
+      kindServices,
+      emptyPage,
+      sentLog
+    );
+    touched.push(...off.touched);
+    if (backgrounds[pageId()]) applyPageBackground(backgrounds[pageId()]);
+    if (!documentState.pages[shown]) {
+      showPage(pageId(), { why: "the page this device showed was taken away", force: true });
+    }
+    bumpDoc("rollback");
+    scheduleRedraw();
+    setStatus(
+      `${msg.author || "someone"} ${msg.restore ? "restored the page to" : "undid"} r${msg.reverts}` +
+        (touched.length ? ` · ${touched.length} changed` : "")
+    );
   }
 
   // A refusal from the host reloads the board (resync.js): the sender never
@@ -5651,6 +6202,11 @@ import { createTableTool, tidyBlocks as tidyCellBlocks } from "./tabletool.js";
     if (!ops.length) return;
     if (resync.hold(ops)) return;
     resync.sent(ops.length);
+    for (const op of ops) {
+      if (PEN_OPS.has(op.op)) continue;
+      sentLog.push({ op, seen: seenRev });
+    }
+    if (sentLog.length > SENT_LOG_LIMIT) sentLog.splice(0, sentLog.length - SENT_LOG_LIMIT);
     const t0 = performance.now();
     if (ws && ws.readyState === WebSocket.OPEN) {
       if (ops.length === 1) {
@@ -5778,8 +6334,9 @@ import { createTableTool, tidyBlocks as tidyCellBlocks } from "./tabletool.js";
   function pageWith(before = {}) {
     const page = currentPage() || {};
     const merge = (live, changed) => {
-      if (!changed) return live || {};
-      const out = { ...(live || {}) };
+      if (!changed) return live || Object.create(null);
+      const out = Kinds.safeMap(null);
+      Object.assign(out, live || {});
       for (const [id, value] of Object.entries(changed)) out[id] = { ...(out[id] || {}), ...value };
       return out;
     };
@@ -5794,12 +6351,14 @@ import { createTableTool, tidyBlocks as tidyCellBlocks } from "./tabletool.js";
     return (
       documentState &&
       documentState.pages &&
-      documentState.pages[documentState.active_page_id || "p0"]
+      documentState.pages[pageId()]
     ) || null;
   }
 
   const undoHistory = History.create({
-    page: () => currentPage() || {},
+    // Each op's own page (history.js), so undo stays right across page switches.
+    page: (pid) => (documentState && documentState.pages && documentState.pages[pid || pageId()]) || null,
+    doc: () => documentState,
     applyLocal: (op) => applyLocalOp(op, { paint: false }),
     emit: (ops) => emitOps(ops),
     repaint: () => scheduleRedraw(),
@@ -5824,10 +6383,13 @@ import { createTableTool, tidyBlocks as tidyCellBlocks } from "./tabletool.js";
     clearSelection();
     setSelectedImage(null);
     setSelectedText(null);
+    // A step on another page changes that page; say where (pages.js).
+    const elsewhere = (result.pages || []).filter((pid) => pid !== pageId() && documentState.pages[pid]);
+    const where = elsewhere.length ? ` on "${pageLabel(documentState, elsewhere[0])}"` : "";
     setStatus(
       result.applied < result.total
-        ? `${which}: part of this step was changed elsewhere and was skipped`
-        : which
+        ? `${which}${where}: part of this step was changed elsewhere and was skipped`
+        : `${which}${where}`
     );
     scheduleOverlay();
   }
@@ -5897,18 +6459,53 @@ import { createTableTool, tidyBlocks as tidyCellBlocks } from "./tabletool.js";
         setClaims(msg.claims);
         return;
       }
+      if (msg.type === "presence") {
+        setPresence(msg.cursors);
+        return;
+      }
+      // The host forgot its history (a person asked, here or on another board):
+      // this device's undo steps hold the same erased objects, so they go too.
+      if (msg.type === "history_purged") {
+        undoHistory.clear();
+        if (historyPanel) historyPanel.purged();
+        agentPanel.heard({});
+        setStatus(`room ${pair.room} · live · history forgotten (undo history cleared)`);
+        return;
+      }
+      // A rollback that puts objects back (ADR 0016 A2): applied in place, like a
+      // batch. No snapshot, so a stroke or edit in progress and this device's undo
+      // history stay as they are (rollback.js).
+      if (msg.type === "rollback") {
+        heardRemote(msg, () => applyRollbackMessage(msg));
+        agentPanel.heard(msg);
+        return;
+      }
       if (msg.type === "op" && msg.op) {
-        applyLocalOp(msg.op);
+        heardRemote(msg, () => applyLocalOp(msg.op));
         return;
       }
       // A batch is one revision: every op of it through the same local path.
       if ((msg.type === "batch" || msg.type === "ops") && Array.isArray(msg.ops)) {
-        for (const op of msg.ops) {
-          applyLocalOp(op, { paint: false });
-        }
+        heardRemote(msg, () => {
+          for (const op of msg.ops) {
+            applyLocalOp(op, { paint: false });
+          }
+        });
         scheduleRedraw();
+        if (msg.type === "batch") agentPanel.heard(msg);
       }
     };
+  }
+
+  /** Apply what the host sent (a revision `msg.rev`), marked as remote. */
+  function heardRemote(msg, apply) {
+    applyingRemote = true;
+    try {
+      apply();
+    } finally {
+      applyingRemote = false;
+    }
+    if (typeof msg.rev === "number" && msg.rev > seenRev) seenRev = msg.rev;
   }
 
   function flushPoints() {
@@ -5923,7 +6520,7 @@ import { createTableTool, tidyBlocks as tidyCellBlocks } from "./tabletool.js";
     sendOp({
       op: "append_points",
       stroke_id: currentStrokeId,
-      page_id: "p0",
+      page_id: pageId(),
       points,
     }, { paint: false });
   }
@@ -5937,13 +6534,13 @@ import { createTableTool, tidyBlocks as tidyCellBlocks } from "./tabletool.js";
     currentStrokeId = null;
     openStroke = null;
     baseFrameValid = false;
-    sendOp({ op: "end_stroke", stroke_id: sid, page_id: "p0" });
+    sendOp({ op: "end_stroke", stroke_id: sid, page_id: pageId() });
     inkLockedToRule = false;
   }
 
   /** Erase the topmost object under (x, y) in the page's z_order, any kind. */
   function eraseWholeAt(x, y) {
-    const page = documentState && documentState.pages.p0;
+    const page = documentState && documentState.pages[pageId()];
     if (!page) return false;
     const candidates = USE_SPATIAL
       ? querySpatialIds(page, x, y, eraserRadiusWorld)
@@ -5964,7 +6561,7 @@ import { createTableTool, tidyBlocks as tidyCellBlocks } from "./tabletool.js";
       }
       if (!kind.hit(page[kind.collection][id], x, y, eraserRadiusWorld)) continue;
       if (kind.ink) erasedStrokeIds.add(id);
-      queueSyncOp(kind.eraseOp(id, "p0"));
+      queueSyncOp(kind.eraseOp(id, pageId()));
       return true;
     }
     return false;
@@ -5997,7 +6594,7 @@ import { createTableTool, tidyBlocks as tidyCellBlocks } from "./tabletool.js";
 
   function adoptNearby(cx, cy) {
     if (!partialSession) return false;
-    const page = documentState && documentState.pages.p0;
+    const page = documentState && documentState.pages[pageId()];
     if (!page) return false;
     const margin = eraserAdoptRadius();
     const candidates = USE_SPATIAL
@@ -6118,14 +6715,14 @@ import { createTableTool, tidyBlocks as tidyCellBlocks } from "./tabletool.js";
       }
 
       if (runs.length === 0) {
-        outOps.push({ op: "erase_stroke", stroke_id: sid, page_id: "p0" });
+        outOps.push({ op: "erase_stroke", stroke_id: sid, page_id: pageId() });
         continue;
       }
 
       outOps.push({
         op: "replace_stroke_points",
         stroke_id: sid,
-        page_id: "p0",
+        page_id: pageId(),
         points: runs[0],
       });
 
@@ -6134,18 +6731,23 @@ import { createTableTool, tidyBlocks as tidyCellBlocks } from "./tabletool.js";
       // above the stroke (an add_stroke without "above" lands on top).
       let below = sid;
       const pieces = [];
+      // The pieces still answer the stroke's question (spec item 14).
+      const answerPage = getPage();
+      const answerOf = answerPage && answerPage.strokes && answerPage.strokes[sid]
+        ? answerPage.strokes[sid].answer_of : null;
       for (let r = 1; r < runs.length; r++) {
         const newId = `s-${Date.now().toString(36)}-${Math.random().toString(36).slice(2, 6)}`;
         outOps.push({
           op: "add_stroke",
           stroke_id: newId,
-          page_id: "p0",
+          page_id: pageId(),
           author: orig.author || author,
           layer: orig.layer || "default",
           // Every style field (colour, width, dash, heads, closed, fill: item 9).
           style: { ...orig.style },
           points: runs[r],
           above: below,
+          ...(answerOf ? { answer_of: answerOf } : {}),
         });
         below = newId;
         pieces.push(newId);
@@ -6154,14 +6756,14 @@ import { createTableTool, tidyBlocks as tidyCellBlocks } from "./tabletool.js";
       const livePage = getPage();
       const live = livePage && livePage.strokes ? livePage.strokes[sid] : null;
       if (pieces.length && live && live.group_id != null) {
-        outOps.push({ op: "group", group_id: live.group_id, ids: pieces, page_id: "p0" });
+        outOps.push({ op: "group", group_id: live.group_id, ids: pieces, page_id: pageId() });
       }
       const holder = pieces.length && livePage ? Kinds.containerOf(livePage, sid) : null;
       // A locked frame refuses set_frame: the pieces then stay outside it.
-      if (holder && !Kinds.objectOf(livePage, holder).locked) outOps.push({ op: "set_frame", frame_id: holder, add: pieces, remove: [], page_id: "p0" });
+      if (holder && !Kinds.objectOf(livePage, holder).locked) outOps.push({ op: "set_frame", frame_id: holder, add: pieces, remove: [], page_id: pageId() });
     }
 
-    const before = {};
+    const before = Object.create(null); // keyed by wire ids (kinds/index.js safeMap)
     for (const sid of touched) {
       const orig = originals.get(sid);
       if (orig) before[sid] = { ...orig, stroke_id: sid };
@@ -6272,6 +6874,13 @@ import { createTableTool, tidyBlocks as tidyCellBlocks } from "./tabletool.js";
 
     // Text tool: drag to size a new box, or click existing to edit.
     if (tool === "text") {
+      if (editingTextId) {
+        // A click away from the box being typed in finishes it; it does not
+        // start another box there too (Phase 2 acceptance).
+        commitTextEditor();
+        ev.preventDefault();
+        return;
+      }
       const hitText = hitTopTextAt(p.x, p.y);
       if (hitText) {
         setSelectedText(hitText);
@@ -6301,6 +6910,16 @@ import { createTableTool, tidyBlocks as tidyCellBlocks } from "./tabletool.js";
         canvas.setPointerCapture(ev.pointerId);
       } catch (_) {}
       connectorTool.begin(raw, ev.pointerId);
+      ev.preventDefault();
+      return;
+    }
+
+    // Dimension and set-scale tools (spec item 18): two points, then the offset; a line, then its length.
+    if (tool === "dimension" || tool === "scale") {
+      try {
+        canvas.setPointerCapture(ev.pointerId);
+      } catch (_) {}
+      dimensionTool.begin(raw, ev.pointerId, tool);
       ev.preventDefault();
       return;
     }
@@ -6414,6 +7033,15 @@ import { createTableTool, tidyBlocks as tidyCellBlocks } from "./tabletool.js";
       // The end handles of a selected connector: drag one to bind it or free it.
       const soleConnector = soleSelectedConnectorId();
       if (soleConnector && connectorTool.beginEnd(raw, ev.pointerId, soleConnector)) {
+        try {
+          canvas.setPointerCapture(ev.pointerId);
+        } catch (_) {}
+        ev.preventDefault();
+        return;
+      }
+      // The point and text handles of a selected dimension: bind / free a point, or set the offset.
+      const soleDimension = soleSelectedDimensionId();
+      if (soleDimension && dimensionTool.beginEdit(raw, ev.pointerId, soleDimension)) {
         try {
           canvas.setPointerCapture(ev.pointerId);
         } catch (_) {}
@@ -6670,6 +7298,10 @@ import { createTableTool, tidyBlocks as tidyCellBlocks } from "./tabletool.js";
       ev.preventDefault();
       return;
     }
+    if (dimensionTool && dimensionTool.move(raw, ev.pointerId, tool)) {
+      ev.preventDefault();
+      return;
+    }
 
     if (tableTool) {
       if (tableTool.move(p, ev.pointerId)) {
@@ -6864,6 +7496,14 @@ import { createTableTool, tidyBlocks as tidyCellBlocks } from "./tabletool.js";
       try {
         canvas.releasePointerCapture(ev.pointerId);
       } catch (_) {}
+      ev.preventDefault();
+      return;
+    }
+    if (dimensionTool && dimensionTool.up(ev.pointerId)) {
+      try {
+        canvas.releasePointerCapture(ev.pointerId);
+      } catch (_) {}
+      syncDimensionDock();
       ev.preventDefault();
       return;
     }
@@ -7087,6 +7727,12 @@ import { createTableTool, tidyBlocks as tidyCellBlocks } from "./tabletool.js";
         ev.preventDefault();
         return;
       }
+      if (dimensionTool && dimensionTool.cancel()) {
+        setStatus(tool === "scale" ? "scale cancelled" : "dimension cancelled");
+        syncDimensionDock();
+        ev.preventDefault();
+        return;
+      }
       if (tableTool && tableTool.cancel()) {
         setStatus("table cancelled");
         ev.preventDefault();
@@ -7139,7 +7785,7 @@ import { createTableTool, tidyBlocks as tidyCellBlocks } from "./tabletool.js";
           ev.preventDefault();
           return;
         }
-        sendOp({ op: "erase_text", text_id: textId, page_id: "p0" });
+        sendOp({ op: "erase_text", text_id: textId, page_id: pageId() });
         setSelectedText(null);
         ev.preventDefault();
         return;
@@ -7151,7 +7797,7 @@ import { createTableTool, tidyBlocks as tidyCellBlocks } from "./tabletool.js";
           ev.preventDefault();
           return;
         }
-        sendOp({ op: "erase_image", image_id: imageId, page_id: "p0" });
+        sendOp({ op: "erase_image", image_id: imageId, page_id: pageId() });
         setSelectedImage(null);
         ev.preventDefault();
       }
@@ -7199,6 +7845,14 @@ import { createTableTool, tidyBlocks as tidyCellBlocks } from "./tabletool.js";
     }
     if (key === "c") {
       setTool("connector");
+      ev.preventDefault();
+    }
+    if (key === "d") {
+      setTool("dimension");
+      ev.preventDefault();
+    }
+    if (key === "k") {
+      setTool("scale");
       ev.preventDefault();
     }
     if (key === "m") {
@@ -7249,7 +7903,7 @@ import { createTableTool, tidyBlocks as tidyCellBlocks } from "./tabletool.js";
   document.getElementById("btn-clear").onclick = () => {
     if (partialSession) partialSession = null;
     flushSyncOps();
-    sendOp({ op: "clear_page", page_id: "p0" });
+    sendOp({ op: "clear_page", page_id: pageId() });
   };
 
   document.getElementById("btn-undo").onclick = () => runHistory("undo");
@@ -7274,6 +7928,41 @@ import { createTableTool, tidyBlocks as tidyCellBlocks } from "./tabletool.js";
     location.href = "/pair";
   };
 
+  // The history panel (historypanel.js): lazy, nothing runs until it is opened.
+  const dockHistory = document.getElementById("dock-history");
+  const btnHistory = document.getElementById("btn-history");
+  historyPanel =
+    dockHistory && btnHistory
+      ? createHistoryPanel({
+          root: dockHistory,
+          me: author,
+          getPageId: () => pageId(),
+          pageLabel: (pid) => `"${pageLabelOf(pid, documentState ? pageOrder(documentState) : [])}"`,
+          request: async (method, path, body) => {
+            const res = await fetch(path, {
+              method,
+              headers: authHeaders(body ? { "Content-Type": "application/json" } : {}),
+              body: body ? JSON.stringify(body) : undefined,
+            });
+            return { status: res.status, body: await res.json().catch(() => null) };
+          },
+          boundsOf: (id) => {
+            const page = getPage();
+            const kind = page ? Kinds.kindOf(page, id) : null;
+            const obj = kind ? Kinds.objectsOf(page, kind)[id] : null;
+            return obj ? kind.bounds(obj) : null;
+          },
+          onHighlight: (boxes) => {
+            historyBoxes = boxes;
+            scheduleOverlay();
+          },
+          onOpenChange: (open) => btnHistory.classList.toggle("active", open),
+        })
+      : null;
+  if (historyPanel) {
+    btnHistory.onclick = () => historyPanel.toggle();
+  }
+
   document.getElementById("btn-image").onclick = () => {
     if (fileImageInput) fileImageInput.click();
   };
@@ -7295,6 +7984,62 @@ import { createTableTool, tidyBlocks as tidyCellBlocks } from "./tabletool.js";
   document.getElementById("btn-export").onclick = () => toggleExportDock();
   const btnSessions = document.getElementById("btn-sessions");
   if (btnSessions) btnSessions.onclick = () => toggleSessionsDock();
+
+  // ---- Agents panel (spec item 15): the recent agent batches, each with Undo.
+  const dockAgents = document.getElementById("dock-agents");
+  const btnAgents = document.getElementById("btn-agents");
+  const agentPanel = createAgentPanel({
+    list: document.getElementById("agent-list") || document.createElement("div"),
+    note: document.getElementById("agent-note"),
+    async fetchRevisions() {
+      // The journal has no times: read the tail of it (the current revision first).
+      const head = await fetch("/api/changes?since=2147483647", { headers: authHeaders() });
+      if (!head.ok) throw new Error("no history");
+      const current = (await head.json()).revision;
+      const since = Math.max(0, current - JOURNAL_WINDOW);
+      const res = await fetch(`/api/changes?since=${since}`, { headers: authHeaders() });
+      if (!res.ok) throw new Error("no history");
+      return (await res.json()).revisions || [];
+    },
+    async revert(rev) {
+      const res = await fetch("/api/revert", {
+        method: "POST",
+        headers: authHeaders({ "Content-Type": "application/json" }),
+        body: JSON.stringify({ rev, author }),
+      });
+      let body = {};
+      try {
+        body = await res.json();
+      } catch (_) {
+        // not JSON: refusalText falls back on the status
+      }
+      return { status: res.status, body };
+    },
+    labelOf: (id) => objectLabel(Kinds, getPage(), id),
+    selectIds(ids) {
+      const page = getPage();
+      const keys = [];
+      for (const id of ids) {
+        const kind = page ? Kinds.kindOf(page, id) : null;
+        if (kind) keys.push(Sel.refKey(kind.name, id));
+      }
+      if (keys.length) setSelection(keys);
+      return keys.length;
+    },
+    status: setStatus,
+  });
+
+  function setAgentsDockOpen(open) {
+    if (!dockAgents) return;
+    dockAgents.classList.toggle("open", !!open);
+    if (open) dockAgents.removeAttribute("hidden");
+    else dockAgents.setAttribute("hidden", "");
+    if (btnAgents) btnAgents.classList.toggle("active", !!open);
+    agentPanel.setOpen(!!open);
+  }
+  if (btnAgents) {
+    btnAgents.onclick = () => setAgentsDockOpen(dockAgents.hasAttribute("hidden"));
+  }
   const btnSessionSave = document.getElementById("btn-session-save");
   const btnSessionNew = document.getElementById("btn-session-new");
   const btnSessionOpen = document.getElementById("btn-session-open");
@@ -7325,10 +8070,23 @@ import { createTableTool, tidyBlocks as tidyCellBlocks } from "./tabletool.js";
   }
   document.getElementById("btn-export-png").onclick = () => exportViewportPng();
   document.getElementById("btn-export-svg").onclick = () => {
-    exportFromApi("/api/export/svg", `apesketch-${Date.now()}.svg`)
+    exportFromApi(`/api/export/svg?page=${encodeURIComponent(pageId())}`, `apesketch-${Date.now()}.svg`)
       .then(() => setStatus("exported SVG"))
       .catch((err) => setStatus(String(err.message || err)));
   };
+  // PDF: the page shown, or every page in order, one PDF page each (spec item 17).
+  for (const [id, query, what] of [
+    ["btn-export-pdf", () => `page=${encodeURIComponent(pageId())}`, "PDF"],
+    ["btn-export-pdf-all", () => "pages=all", "PDF of every page"],
+  ]) {
+    const btn = document.getElementById(id);
+    if (!btn) continue;
+    btn.onclick = () => {
+      exportFromApi(`/api/export/pdf?${query()}`, `apesketch-${Date.now()}.pdf`)
+        .then(() => setStatus(`exported ${what}`))
+        .catch((err) => setStatus(String(err.message || err)));
+    };
+  }
   document.getElementById("btn-export-json").onclick = () => {
     exportFromApi("/api/export/json", `apesketch-${Date.now()}.ape`)
       .then(() => setStatus("exported JSON"))
@@ -7501,6 +8259,8 @@ import { createTableTool, tidyBlocks as tidyCellBlocks } from "./tabletool.js";
   }
   if (btnShape) btnShape.onclick = () => setTool("shape");
   if (btnConnector) btnConnector.onclick = () => setTool("connector");
+  if (btnDimension) btnDimension.onclick = () => setTool("dimension");
+  if (btnScale) btnScale.onclick = () => setTool("scale");
   if (btnTable) btnTable.onclick = () => setTool("table");
   if (btnEquation) btnEquation.onclick = () => setTool("equation");
   if (textSizeInput) {
@@ -7762,7 +8522,7 @@ import { createTableTool, tidyBlocks as tidyCellBlocks } from "./tabletool.js";
       pointsPerStroke = 180,
       coalescedPerMove = 6,
     } = {}) {
-      sendOp({ op: "clear_page", page_id: "p0" }, { paint: false });
+      sendOp({ op: "clear_page", page_id: pageId() }, { paint: false });
       const seedOps = [];
       for (let s = 0; s < sceneStrokes; s++) {
         const sid = `bench-draw-bg-${s}`;
@@ -7775,7 +8535,7 @@ import { createTableTool, tidyBlocks as tidyCellBlocks } from "./tabletool.js";
         seedOps.push({
           op: "add_stroke",
           stroke_id: sid,
-          page_id: "p0",
+          page_id: pageId(),
           author: "bench",
           style: { color: "#111111", width: 2.5, kind: "pen", tip: "round" },
           points: pts,
@@ -7825,7 +8585,7 @@ import { createTableTool, tidyBlocks as tidyCellBlocks } from "./tabletool.js";
         rawTotal += openStroke ? openStroke.rawCount : 0;
         const sid = currentStrokeId;
         endStrokeIfAny();
-        const page = documentState && documentState.pages && documentState.pages.p0;
+        const page = documentState && documentState.pages && documentState.pages[pageId()];
         const stroke = page && page.strokes && page.strokes[sid];
         committedTotal += stroke && stroke.points ? stroke.points.length : 0;
       }
@@ -7885,7 +8645,7 @@ import { createTableTool, tidyBlocks as tidyCellBlocks } from "./tabletool.js";
     },
     snapshot: () => Perf.snapshot(),
     async runEraseBench({ strokes = 80, pointsPer = 24, stamps = 120 } = {}) {
-      sendOp({ op: "clear_page", page_id: "p0" }, { paint: false });
+      sendOp({ op: "clear_page", page_id: pageId() }, { paint: false });
       const seedOps = [];
       for (let s = 0; s < strokes; s++) {
         const sid = `bench-${s}`;
@@ -7898,7 +8658,7 @@ import { createTableTool, tidyBlocks as tidyCellBlocks } from "./tabletool.js";
         seedOps.push({
           op: "add_stroke",
           stroke_id: sid,
-          page_id: "p0",
+          page_id: pageId(),
           author: "bench",
           style: { color: "#111111", width: 2.5, kind: "pen" },
           points: pts,
