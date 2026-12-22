@@ -3,7 +3,7 @@
  *
  * Strokes are the one "ink" kind: board.js bakes runs of consecutive strokes
  * into cached layer canvases, indexes them spatially for the erasers, and
- * draws the live stroke with its brush engine (brush.js and drawStrokePoints).
+ * draws the live stroke with its brush engine (ink.js, tuned in brush.js).
  * Those hot paths stay direct in board.js; this module holds what every kind
  * has (geometry, hit test, selection behaviour, the local mirror of its ops,
  * undo inverses).

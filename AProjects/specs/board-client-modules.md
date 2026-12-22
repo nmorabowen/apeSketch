@@ -40,8 +40,8 @@ introducing façades produces circular imports.
 2. **Trivial extractions** to prove the plumbing: `geometry.js`
    (merge with `selection.js`), `recording.js`, `perf.js`
    (inject `getScene/getTool/getScale/getTier`).
-3. **`brush.js` absorbs the ink engine** (`widthAtSample`,
-   `synthesizeDisplayPoints`, `drawStrokePoints`, `applyTipCaps`,
+3. **`ink.js` holds the ink engine** (done 2026-12-22; `widthAtSample`,
+   `synthesizeDisplayPoints`, `paintStroke`, `applyTipCaps`,
    scratch buffers) — pure functions, highest test value.
 4. **Medium seams:** `rule.js` (ADR 0009 subsystem — cleanest seam,
    ~97/123 refs already internal), `net.js` (ws + sync queue +

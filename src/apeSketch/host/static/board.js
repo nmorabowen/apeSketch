@@ -18,7 +18,8 @@ import { equationMath } from "./kinds/equation.js";
 import { typedAnswer } from "./kinds/answers.js";
 import { pointInBox as pointInImage, setBox } from "./kinds/box.js";
 import Kinds from "./kinds/index.js";
-import { dashArray, drawHeads, endDirection, headParts, isDecorated, styleExtras } from "./kinds/linestyle.js";
+import { styleExtras } from "./kinds/linestyle.js";
+import { createLiveInk, guessNext, paintStroke, synthesizeDisplayPoints, trustNext, widthAtSample } from "./ink.js";
 import {
   bboxHitsCircle,
   dist2,
@@ -73,7 +74,17 @@ import { createViewSuggestions } from "./viewsuggestions.js";
 
 (() => {
   const canvas = document.getElementById("board");
-  const ctx = canvas.getContext("2d", { alpha: false });
+  // Every frame is composed on `ctx`, off screen, and then copied to the
+  // visible canvas (present, paintLiveFrame). So the visible one never shows a
+  // half-drawn frame, even when it skips the browser's compositor to cut the
+  // delay between pen and ink (desynchronized). `?lowlatency=0` turns that off.
+  const lowLatency =
+    navigator.maxTouchPoints > 0 &&
+    !(window.apeSketchBrush && window.apeSketchBrush.USE_LOW_LATENCY === false) &&
+    new URLSearchParams(location.search).get("lowlatency") !== "0";
+  const screenCtx = canvas.getContext("2d", { alpha: false, desynchronized: lowLatency });
+  const baseLayer = document.createElement("canvas");
+  const ctx = baseLayer.getContext("2d", { alpha: false });
   const overlay = document.getElementById("overlay");
   const octx = overlay.getContext("2d");
   const statusEl = document.getElementById("status");
@@ -404,15 +415,20 @@ import { createViewSuggestions } from "./viewsuggestions.js";
   // in the page's z_order; images and text between runs are drawn directly.
   // Runs past MAX_INK_LAYERS are drawn straight to the canvas each frame.
   const MAX_INK_LAYERS = 4;
+  /** How long a predicted tip may stand without a new sample (ms). */
+  const PREDICT_HOLD_MS = 50;
   /** @type {{canvas: HTMLCanvasElement, ctx: CanvasRenderingContext2D}[]} */
   const inkLayers = [];
   const gridLayer = document.createElement("canvas");
   const gridCtx = gridLayer.getContext("2d");
-  const baseLayer = document.createElement("canvas");
-  const baseCtx = baseLayer.getContext("2d", { alpha: false });
   const liveLayer = document.createElement("canvas");
   const liveCtx = liveLayer.getContext("2d");
+  const liveInk = createLiveInk();
+  let liveTail = null; // where the visible canvas shows ink that is not final yet
+  let predictTimer = null;
   let inkDirty = true;
+  let inkAppend = []; // finished strokes, the only thing the baked ink lacks
+  let inkStable = "";
   let inkViewKey = "";
   let inkBake = { x: 0, y: 0, scale: 1 };
   let gridDirty = true;
@@ -420,6 +436,7 @@ import { createViewSuggestions } from "./viewsuggestions.js";
   let gridBake = { x: 0, y: 0, scale: 1 };
   let baseFrameValid = false;
   let livePaintPending = false;
+  let overlayBlank = false;
   let docRevision = 0;
   let spatialIndex = null;
   let spatialRev = -1;
@@ -1871,11 +1888,9 @@ import { createViewSuggestions } from "./viewsuggestions.js";
         return;
       }
       const t0 = performance.now();
-      paintOpenStrokeLayer();
-      compositeLiveFrame();
+      paintLiveFrame(false);
       Perf.mark("live_stroke_ms", performance.now() - t0);
       Perf.mark("frame_ms", performance.now() - scheduledAt);
-      drawOverlay();
       if (Perf.hud) Perf.renderHud();
     });
   }
@@ -1891,42 +1906,91 @@ import { createViewSuggestions } from "./viewsuggestions.js";
   }
 
 
-  function captureBaseFrame() {
-    if (ensureScratchSize(baseLayer)) baseFrameValid = false;
-    baseCtx.setTransform(1, 0, 0, 1, 0, 0);
-    baseCtx.drawImage(canvas, 0, 0);
-    baseFrameValid = true;
+  /** Copy a page-space box (all of it when null) from the composed layers to the screen. */
+  function present(box) {
+    let x = 0;
+    let y = 0;
+    let w = canvas.width;
+    let h = canvas.height;
+    if (box) {
+      const k = dpr * view.scale;
+      x = Math.max(0, Math.floor(box.minX * k + view.x * dpr) - 1);
+      y = Math.max(0, Math.floor(box.minY * k + view.y * dpr) - 1);
+      w = Math.min(canvas.width, Math.ceil(box.maxX * k + view.x * dpr) + 1) - x;
+      h = Math.min(canvas.height, Math.ceil(box.maxY * k + view.y * dpr) + 1) - y;
+    }
+    if (w <= 0 || h <= 0) return;
+    screenCtx.setTransform(1, 0, 0, 1, 0, 0);
+    screenCtx.drawImage(baseLayer, x, y, w, h, x, y, w, h);
+    if (openStroke) screenCtx.drawImage(liveLayer, x, y, w, h, x, y, w, h);
   }
 
+  function joinBoxes(a, b) {
+    if (!a || !b) return a || b;
+    return {
+      minX: Math.min(a.minX, b.minX),
+      minY: Math.min(a.minY, b.minY),
+      maxX: Math.max(a.maxX, b.maxX),
+      maxY: Math.max(a.maxY, b.maxY),
+    };
+  }
 
-  function paintOpenStrokeLayer() {
-    ensureScratchSize(liveLayer);
-    liveCtx.setTransform(1, 0, 0, 1, 0, 0);
-    liveCtx.clearRect(0, 0, liveLayer.width, liveLayer.height);
-    const pts = livePackedPoints();
-    if (!pts) return;
-    const page =
-      documentState && documentState.pages
-        ? documentState.pages[pageId()]
-        : null;
+  function openStrokeStyle() {
+    const page = documentState && documentState.pages ? documentState.pages[pageId()] : null;
     const stroke = page && page.strokes && page.strokes[openStroke.strokeId];
-    const style = stroke
-      ? strokeStyleOf(stroke)
-      : {
-          color: inkColor,
-          width: inkWidth,
-          kind: inkKind,
-          tip: inkTip,
-        };
-    applyWorldTransform(liveCtx);
-    drawStrokePoints(pts, style, { ctx: liveCtx, fast: true, predict: true });
+    if (stroke) return strokeStyleOf(stroke);
+    return { color: inkColor, width: inkWidth, kind: inkKind, tip: inkTip };
   }
 
+  /** Forget what the live layer holds: the next live frame paints the stroke from its start. */
+  function resetLiveInk() {
+    liveInk.reset();
+    liveTail = null;
+    if (!ensureScratchSize(liveLayer)) {
+      liveCtx.setTransform(1, 0, 0, 1, 0, 0);
+      liveCtx.clearRect(0, 0, liveLayer.width, liveLayer.height);
+    }
+  }
 
-  function compositeLiveFrame() {
-    ctx.setTransform(1, 0, 0, 1, 0, 0);
-    ctx.drawImage(baseLayer, 0, 0);
-    ctx.drawImage(liveLayer, 0, 0);
+  /**
+   * One frame of the stroke being drawn. Only the new piece is painted, and
+   * only the part of the screen it touches is copied, so a long stroke costs
+   * what a short one does. `whole` copies the full frame (after a redraw).
+   */
+  function paintLiveFrame(whole) {
+    const points = livePackedPoints();
+    if (!points) {
+      if (whole) present(null);
+      return;
+    }
+    const style = openStrokeStyle();
+    applyWorldTransform(liveCtx);
+    const fresh = liveInk.settle(liveCtx, points, style);
+    if (whole) present(null);
+    else if (liveTail || fresh) present(joinBoxes(liveTail, fresh));
+    const next = nextPoint(points);
+    applyWorldTransform(screenCtx);
+    liveTail = liveInk.tail(screenCtx, points, style, next);
+    // A pen that stops sends nothing more: take the predicted tip back.
+    if (predictTimer) clearTimeout(predictTimer);
+    predictTimer = null;
+    if (next) {
+      const stroke = openStroke;
+      const seen = points.count;
+      predictTimer = setTimeout(() => {
+        predictTimer = null;
+        if (openStroke !== stroke || stroke.rawCount !== seen) return;
+        stroke.still = true;
+        scheduleLivePaint();
+      }, PREDICT_HOLD_MS);
+    }
+  }
+
+  function nextPoint(points) {
+    const table = window.apeSketchBrush;
+    if ((table && table.USE_INK_PREDICT === false) || openStroke.still) return null;
+    const told = openStroke.predicted;
+    return told ? trustNext(points, told, view.scale) : guessNext(points, view.scale);
   }
 
 
@@ -1942,6 +2006,8 @@ import { createViewSuggestions } from "./viewsuggestions.js";
       rawCount: 0,
       flushedCount: 0,
       lastSampleKey: "",
+      predicted: null, // the browser's guess at the next sample
+      still: false, // no news from the pen: show no guess
     };
   }
 
@@ -1997,16 +2063,36 @@ import { createViewSuggestions } from "./viewsuggestions.js";
     }
     if (!raw || !raw.length) raw = [ev];
     const samples = [];
+    const rect = canvas.getBoundingClientRect();
     let lastKey = openStroke ? openStroke.lastSampleKey : "";
     for (let i = 0; i < raw.length; i++) {
-      const p = pointerWorld(raw[i]);
+      const p = pointerWorld(raw[i], rect);
       const key = inkSampleKey(p);
       if (key === lastKey) continue;
       lastKey = key;
       samples.push(p);
     }
-    if (openStroke) openStroke.lastSampleKey = lastKey;
+    if (openStroke) {
+      openStroke.lastSampleKey = lastKey;
+      openStroke.predicted = predictedSample(ev, rect);
+      if (samples.length) openStroke.still = false;
+    }
     return samples;
+  }
+
+  /** The browser's prediction nearest to one frame ahead, or null. */
+  function predictedSample(ev, rect) {
+    let list = null;
+    try {
+      if (typeof ev.getPredictedEvents === "function") list = ev.getPredictedEvents();
+    } catch (_) {
+      list = null;
+    }
+    if (!list || !list.length) return null;
+    const ahead = (window.apeSketchBrush && window.apeSketchBrush.PREDICT_MS) || 16;
+    let best = list[0];
+    for (const e of list) if (e.timeStamp - ev.timeStamp <= ahead) best = e;
+    return pointerWorld(best, rect);
   }
 
 
@@ -2124,6 +2210,8 @@ import { createViewSuggestions } from "./viewsuggestions.js";
     const bh = Math.floor(h * dpr);
     canvas.width = bw;
     canvas.height = bh;
+    baseLayer.width = bw;
+    baseLayer.height = bh;
     overlay.width = bw;
     overlay.height = bh;
     baseFrameValid = false;
@@ -2162,8 +2250,7 @@ import { createViewSuggestions } from "./viewsuggestions.js";
     };
   }
 
-  function pointerScreen(ev) {
-    const rect = canvas.getBoundingClientRect();
+  function pointerScreen(ev, rect = canvas.getBoundingClientRect()) {
     return {
       sx: ev.clientX - rect.left,
       sy: ev.clientY - rect.top,
@@ -2181,8 +2268,8 @@ import { createViewSuggestions } from "./viewsuggestions.js";
     return ev.pressure > 0 ? ev.pressure : 0.5;
   }
 
-  function pointerWorldRaw(ev) {
-    const { sx, sy } = pointerScreen(ev);
+  function pointerWorldRaw(ev, rect) {
+    const { sx, sy } = pointerScreen(ev, rect);
     const w = screenToWorld(sx, sy);
     return {
       x: w.x,
@@ -2194,8 +2281,8 @@ import { createViewSuggestions } from "./viewsuggestions.js";
     };
   }
 
-  function pointerWorld(ev) {
-    return constrainInkPoint(pointerWorldRaw(ev));
+  function pointerWorld(ev, rect) {
+    return constrainInkPoint(pointerWorldRaw(ev, rect));
   }
 
   function applyViewTransform() {
@@ -4487,11 +4574,13 @@ import { createViewSuggestions } from "./viewsuggestions.js";
           fill: inkFill === "none" ? null : inkFill,
         }),
       },
-    });
+    }, { paint: false });
     openStroke = createOpenStroke(currentStrokeId);
     appendOpenStrokeSample(p);
     openStroke.lastSampleKey = inkSampleKey(p);
-    scheduleRedraw();
+    // The composed frame stays as it is: the stroke is painted over it.
+    resetLiveInk();
+    scheduleLivePaint();
     if (flushTimer) clearInterval(flushTimer);
     flushTimer = setInterval(flushPoints, 32);
   }
@@ -4855,418 +4944,8 @@ import { createViewSuggestions } from "./viewsuggestions.js";
     };
   }
 
-  function strokeLen(points) {
-    if (!points) return 0;
-    if (points.packed) return points.count | 0;
-    return points.length;
-  }
-
-  const _ptA = { x: 0, y: 0, t: 0, pressure: 0.5 };
-  const _ptB = { x: 0, y: 0, t: 0, pressure: 0.5 };
-
-  function strokeAt(points, i, out) {
-    if (points.packed) {
-      const o = i * 4;
-      out.x = points.packed[o];
-      out.y = points.packed[o + 1];
-      out.t = points.packed[o + 2];
-      out.pressure = points.packed[o + 3];
-      return out;
-    }
-    const p = points[i];
-    if (Array.isArray(p)) {
-      out.x = p[0];
-      out.y = p[1];
-      out.t = p[2] || 0;
-      out.pressure = p.length > 3 ? p[3] : 0.5;
-    } else {
-      out.x = p.x;
-      out.y = p.y;
-      out.t = p.t || 0;
-      out.pressure = typeof p.pressure === "number" ? p.pressure : 0.5;
-    }
-    return out;
-  }
-
-  function brushTable() {
-    return window.apeSketchBrush || {
-      USE_INK_PREDICT: true,
-      SPEED_REF: 3,
-      SPLIT_PX: 3,
-      STEP_PX: 1.5,
-      MAX_SPLITS: 8,
-      PREDICT_MS: 16,
-      PREDICT_MAX_PX: 8,
-      pen: {
-        round: { pressure: [0.35, 1.3], velocity: -0.15, inertia: 1 },
-        square: { pressure: [0.4, 1.2], velocity: -0.1, inertia: 1 },
-        chisel: { pressure: [0.5, 1.0], velocity: -0.05, inertia: 1 },
-      },
-      fountain: {
-        round: { pressure: [0.45, 1.8], velocity: -0.2, inertia: 0.35 },
-        square: { pressure: [0.45, 1.8], velocity: -0.2, inertia: 0.35 },
-        chisel: { pressure: [0.45, 1.8], velocity: -0.15, inertia: 0.35 },
-      },
-      chalk: {
-        round: { pressure: [0.55, 1.05], velocity: -0.08, inertia: 1 },
-        square: { pressure: [0.55, 1.05], velocity: -0.08, inertia: 1 },
-        chisel: { pressure: [0.55, 1.05], velocity: -0.06, inertia: 1 },
-      },
-    };
-  }
-
-  function brushConfig(kind, tip) {
-    const table = brushTable();
-    const group = table[kind] || table.pen;
-    return (group && (group[tip] || group.round)) || table.pen.round;
-  }
-
-  /** Map stylus pressure + speed to line width. */
-  function widthAtSample(baseWidth, pressure, speed, kind, tip) {
-    const cfg = brushConfig(kind, tip);
-    const p = Math.max(0, Math.min(1, pressure));
-    const lo = cfg.pressure[0];
-    const span = cfg.pressure[1];
-    let w = baseWidth * (lo + p * span);
-    const ref = brushTable().SPEED_REF || 3;
-    const sat = Math.min(Math.max(speed, 0) / ref, 1);
-    w *= 1 + (cfg.velocity || 0) * sat;
-    return w;
-  }
-
-  function segmentSpeed(a, b) {
-    const dt = Math.max(b.t - a.t, 0.5);
-    return Math.hypot(b.x - a.x, b.y - a.y) / dt;
-  }
-
-  const synth = { packed: new Float32Array(1024), count: 0, predicted: 0 };
-  const _c0 = { x: 0, y: 0, t: 0, pressure: 0.5 };
-  const _c1 = { x: 0, y: 0, t: 0, pressure: 0.5 };
-  const _c2 = { x: 0, y: 0, t: 0, pressure: 0.5 };
-  const _c3 = { x: 0, y: 0, t: 0, pressure: 0.5 };
-  const _cr = { x: 0, y: 0 };
-
-  function synthPush(x, y, t, pressure) {
-    const need = (synth.count + 1) * 4;
-    if (need > synth.packed.length) {
-      const next = new Float32Array(Math.max(need, synth.packed.length * 2));
-      next.set(synth.packed);
-      synth.packed = next;
-    }
-    const o = synth.count * 4;
-    synth.packed[o] = x;
-    synth.packed[o + 1] = y;
-    synth.packed[o + 2] = t;
-    synth.packed[o + 3] = pressure;
-    synth.count += 1;
-  }
-
-  function distPts(a, b) {
-    return Math.hypot(b.x - a.x, b.y - a.y);
-  }
-
-  const _mA1 = { x: 0, y: 0 };
-  const _mA2 = { x: 0, y: 0 };
-  const _mA3 = { x: 0, y: 0 };
-  const _mB1 = { x: 0, y: 0 };
-  const _mB2 = { x: 0, y: 0 };
-
-  function mix2(ax, ay, bx, by, ta, tb, tq, out) {
-    if (Math.abs(tb - ta) < 1e-9) {
-      out.x = ax;
-      out.y = ay;
-      return out;
-    }
-    const u = (tq - ta) / (tb - ta);
-    out.x = ax + (bx - ax) * u;
-    out.y = ay + (by - ay) * u;
-    return out;
-  }
-
-  /** Centripetal Catmull-Rom between p1 and p2; t in [0,1]. Writes _cr. */
-  function catmullCentripetal(p0, p1, p2, p3, t) {
-    const d01 = Math.pow(distPts(p0, p1), 0.5);
-    const d12 = Math.pow(distPts(p1, p2), 0.5);
-    const d23 = Math.pow(distPts(p2, p3), 0.5);
-    const t0 = 0;
-    const t1 = t0 + Math.max(d01, 1e-6);
-    const t2 = t1 + Math.max(d12, 1e-6);
-    const t3 = t2 + Math.max(d23, 1e-6);
-    const tt = t1 + t * (t2 - t1);
-    mix2(p0.x, p0.y, p1.x, p1.y, t0, t1, tt, _mA1);
-    mix2(p1.x, p1.y, p2.x, p2.y, t1, t2, tt, _mA2);
-    mix2(p2.x, p2.y, p3.x, p3.y, t2, t3, tt, _mA3);
-    mix2(_mA1.x, _mA1.y, _mA2.x, _mA2.y, t0, t2, tt, _mB1);
-    mix2(_mA2.x, _mA2.y, _mA3.x, _mA3.y, t1, t3, tt, _mB2);
-    return mix2(_mB1.x, _mB1.y, _mB2.x, _mB2.y, t1, t2, tt, _cr);
-  }
-
-  function controlAt(points, i, n, extra, out) {
-    if (i < 0) return strokeAt(points, 0, out);
-    if (i >= n) {
-      if (extra && i === n) {
-        out.x = extra.x;
-        out.y = extra.y;
-        out.t = extra.t;
-        out.pressure = extra.pressure;
-        return out;
-      }
-      return strokeAt(points, n - 1, out);
-    }
-    return strokeAt(points, i, out);
-  }
-
-  function predictedTail(points, n) {
-    const table = brushTable();
-    if (!table.USE_INK_PREDICT || n < 2) return null;
-    strokeAt(points, n - 2, _c0);
-    strokeAt(points, n - 1, _c1);
-    const dt = Math.max(_c1.t - _c0.t, 1);
-    let dx = ((_c1.x - _c0.x) / dt) * (table.PREDICT_MS || 16);
-    let dy = ((_c1.y - _c0.y) / dt) * (table.PREDICT_MS || 16);
-    const mag = Math.hypot(dx, dy);
-    const cap = table.PREDICT_MAX_PX || 8;
-    if (mag > cap) {
-      dx = (dx / mag) * cap;
-      dy = (dy / mag) * cap;
-    }
-    if (mag < 0.4) return null;
-    return {
-      x: _c1.x + dx,
-      y: _c1.y + dy,
-      t: _c1.t + (table.PREDICT_MS || 16),
-      pressure: _c1.pressure,
-    };
-  }
-
-  /**
-   * Display-only densification: inertia on pressure, centripetal spline,
-   * optional predicted tip. Does not mutate Document points.
-   */
-  function synthesizeDisplayPoints(points, opts) {
-    const n = strokeLen(points);
-    synth.count = 0;
-    synth.predicted = 0;
-    if (n < 1) return synth;
-    const kind = (opts && opts.kind) || "pen";
-    const tip = (opts && opts.tip) || "round";
-    const cfg = brushConfig(kind, tip);
-    const table = brushTable();
-    const extra = opts && opts.predict ? predictedTail(points, n) : null;
-    const end = n + (extra ? 1 : 0);
-    const alpha = cfg.inertia == null ? 1 : cfg.inertia;
-    const splitPx = table.SPLIT_PX || 3;
-    const stepPx = table.STEP_PX || 1.5;
-    const maxSplits = table.MAX_SPLITS || 8;
-
-    strokeAt(points, 0, _c1);
-    let pDisp = _c1.pressure;
-    synthPush(_c1.x, _c1.y, _c1.t, pDisp);
-
-    for (let i = 0; i < end - 1; i++) {
-      controlAt(points, i - 1, n, extra, _c0);
-      controlAt(points, i, n, extra, _c1);
-      controlAt(points, i + 1, n, extra, _c2);
-      controlAt(points, i + 2, n, extra, _c3);
-      const rawP = _c2.pressure;
-      pDisp = pDisp + (rawP - pDisp) * alpha;
-      const len = distPts(_c1, _c2);
-      const sharp =
-        (_c1.x - _c0.x) * (_c2.x - _c1.x) + (_c1.y - _c0.y) * (_c2.y - _c1.y) < 0;
-      let splits = 1;
-      if (!sharp && len > splitPx) {
-        splits = Math.min(maxSplits, Math.max(1, Math.ceil(len / stepPx)));
-      }
-      for (let s = 1; s <= splits; s++) {
-        const u = s / splits;
-        if (splits > 1) catmullCentripetal(_c0, _c1, _c2, _c3, u);
-        const x = splits > 1 ? _cr.x : _c1.x + (_c2.x - _c1.x) * u;
-        const y = splits > 1 ? _cr.y : _c1.y + (_c2.y - _c1.y) * u;
-        const t = _c1.t + (_c2.t - _c1.t) * u;
-        const pr = pDisp;
-        if (s === splits) {
-          synthPush(_c2.x, _c2.y, _c2.t, pr);
-        } else {
-          synthPush(x, y, t, pr);
-        }
-      }
-    }
-    if (extra) synth.predicted = 1;
-    return synth;
-  }
-
-  function drawPressureSegments(points, style, target, kind, tip, alpha) {
-    const n = strokeLen(points);
-    const pred = (points && points.predicted) || 0;
-    applyTipCaps(target, tip);
-    target.strokeStyle = style.color;
-    const baseA = alpha == null ? 1 : alpha;
-    for (let i = 1; i < n; i++) {
-      const a = strokeAt(points, i - 1, _ptA);
-      const b = strokeAt(points, i, _ptB);
-      target.globalAlpha = pred && i === n - 1 ? baseA * 0.6 : baseA;
-      target.beginPath();
-      target.lineWidth = widthAtSample(
-        style.width,
-        (a.pressure + b.pressure) * 0.5,
-        segmentSpeed(a, b),
-        kind,
-        tip
-      );
-      target.moveTo(a.x, a.y);
-      target.lineTo(b.x, b.y);
-      target.stroke();
-    }
-    target.globalAlpha = 1;
-  }
-
-  function applyTipCaps(target, tip) {
-    if (tip === "square") {
-      target.lineCap = "square";
-      target.lineJoin = "miter";
-    } else if (tip === "chisel") {
-      target.lineCap = "butt";
-      target.lineJoin = "bevel";
-    } else {
-      target.lineCap = "round";
-      target.lineJoin = "round";
-    }
-  }
-
-  /**
-   * A committed stroke with a dash, heads or a closed outline: one continuous
-   * path at its mean pressure (so the pattern runs on), then fill, heads. Never
-   * used for the live stroke (opts.fast), so drawing costs nothing extra.
-   */
-  function drawDecoratedStroke(points, style, target) {
-    const kind = style.kind || "pen";
-    const tip = style.tip || "round";
-    const display = synthesizeDisplayPoints(points, { kind, tip, predict: false });
-    const n = strokeLen(display);
-    if (!n) return;
-    const xy = [];
-    let sumP = 0;
-    for (let i = 0; i < n; i++) {
-      const p = strokeAt(display, i, _ptA);
-      xy.push([p.x, p.y]);
-      sumP += p.pressure;
-    }
-    const width = widthAtSample(style.width, sumP / n, 0, kind, tip);
-    const alpha = kind === "chalk" ? 0.7 : 1;
-    const closed = !!style.closed && n >= 3;
-    target.save();
-    target.globalAlpha = alpha;
-    applyTipCaps(target, tip);
-    if (style.dash === "dotted" || style.dash === "dashdot") target.lineCap = "round";
-    target.lineWidth = width;
-    target.strokeStyle = style.color;
-    target.setLineDash(dashArray(style.dash, width));
-    target.beginPath();
-    target.moveTo(xy[0][0], xy[0][1]);
-    for (let i = 1; i < n; i++) target.lineTo(xy[i][0], xy[i][1]);
-    if (closed) {
-      target.closePath();
-      if (style.fill) {
-        target.fillStyle = style.fill;
-        target.fill();
-      }
-    }
-    target.stroke();
-    target.restore();
-    if (!style.closed) {
-      target.save();
-      target.globalAlpha = alpha;
-      for (const [name, atStart] of [[style.head_start, true], [style.head_end, false]]) {
-        const end = name && name !== "none" ? endDirection(xy, atStart) : null;
-        if (end) drawHeads(target, headParts(name, end[0], end[1], end[2], end[3], width), style.color, width);
-      }
-      target.restore();
-    }
-  }
-
   function drawStrokePoints(points, style, opts) {
-    if (!(opts && opts.fast) && isDecorated(style)) {
-      drawDecoratedStroke(points, style, (opts && opts.ctx) || ctx);
-      return;
-    }
-    const kind = style.kind || "pen";
-    const tip = style.tip || "round";
-    const display = synthesizeDisplayPoints(points, {
-      kind,
-      tip,
-      predict: !!(opts && opts.predict),
-    });
-    const n = strokeLen(display);
-    if (!n) return;
-    const target = (opts && opts.ctx) || ctx;
-    const fast = opts && opts.fast;
-    const renderKind = fast && kind === "chalk" ? "pen" : kind;
-    const pred = display.predicted || 0;
-
-    if (renderKind === "fountain") {
-      drawPressureSegments(display, style, target, "fountain", tip, 0.92);
-      return;
-    }
-    if (renderKind === "chalk") {
-      applyTipCaps(target, tip);
-      target.strokeStyle = style.color;
-      const passDefs = [
-        { ox: 0, oy: 0, wMul: 1.7, a: 0.38 },
-        { ox: 0.8, oy: -0.6, wMul: 1.1, a: 0.28 },
-        { ox: -0.7, oy: 0.5, wMul: 0.9, a: 0.22 },
-      ];
-      for (const pass of passDefs) {
-        for (let i = 1; i < n; i++) {
-          const a = strokeAt(display, i - 1, _ptA);
-          const b = strokeAt(display, i, _ptB);
-          const segP = (a.pressure + b.pressure) * 0.5;
-          const baseW = widthAtSample(style.width, segP, segmentSpeed(a, b), "chalk", tip);
-          target.globalAlpha = (pred && i === n - 1 ? 0.6 : 1) * pass.a;
-          target.beginPath();
-          target.lineWidth = baseW * pass.wMul;
-          const j0 = ((i - 1) % 3) - 1;
-          const j1 = (i % 3) - 1;
-          target.moveTo(a.x + pass.ox + j0 * 0.35, a.y + pass.oy + j1 * 0.35);
-          target.lineTo(b.x + pass.ox + j1 * 0.35, b.y + pass.oy + ((i + 1) % 3 - 1) * 0.35);
-          target.stroke();
-        }
-      }
-      target.globalAlpha = 1;
-      return;
-    }
-    if (tip === "chisel") {
-      target.strokeStyle = style.color;
-      applyTipCaps(target, "chisel");
-      for (let i = 1; i < n; i++) {
-        const a = strokeAt(display, i - 1, _ptA);
-        const b = strokeAt(display, i, _ptB);
-        const dx = b.x - a.x;
-        const dy = b.y - a.y;
-        const len = Math.hypot(dx, dy) || 1;
-        const w = widthAtSample(
-          style.width,
-          (a.pressure + b.pressure) * 0.5,
-          segmentSpeed(a, b),
-          "pen",
-          "chisel"
-        );
-        const nx = (-dy / len) * w * 0.55;
-        const ny = (dx / len) * w * 0.55;
-        target.globalAlpha = pred && i === n - 1 ? 0.6 : 1;
-        target.beginPath();
-        target.lineWidth = w * 0.35;
-        target.moveTo(a.x - nx, a.y - ny);
-        target.lineTo(a.x + nx, a.y + ny);
-        target.lineTo(b.x + nx, b.y + ny);
-        target.lineTo(b.x - nx, b.y - ny);
-        target.closePath();
-        target.fillStyle = style.color;
-        target.fill();
-      }
-      target.globalAlpha = 1;
-      return;
-    }
-    drawPressureSegments(display, style, target, "pen", tip, 1);
+    paintStroke((opts && opts.ctx) || ctx, points, style, opts);
   }
 
   function runsFromAlive(points, alive) {
@@ -5291,6 +4970,13 @@ import { createViewSuggestions } from "./viewsuggestions.js";
     return runs;
   }
 
+  /** An empty overlay is hidden: nothing may lie on a canvas that skips the compositor. */
+  function setOverlayBlank(blank) {
+    if (overlayBlank === blank) return;
+    overlayBlank = blank;
+    overlay.style.visibility = blank ? "hidden" : "";
+  }
+
   function drawOverlay() {
     syncShapeDock();
     syncConnectorDock();
@@ -5299,7 +4985,7 @@ import { createViewSuggestions } from "./viewsuggestions.js";
     const screenW = overlay.clientWidth;
     const screenH = overlay.clientHeight;
     octx.setTransform(dpr, 0, 0, dpr, 0, 0);
-    octx.clearRect(0, 0, screenW, screenH);
+    if (!overlayBlank) octx.clearRect(0, 0, screenW, screenH);
     const singleBox = getSingleBoxSelection();
     const groupBounds = selectedIds.size > 0 ? getSelectionBounds() : null;
     const hasSelectionUi =
@@ -5319,8 +5005,10 @@ import { createViewSuggestions } from "./viewsuggestions.js";
       !(dimensionTool && dimensionTool.showing()) &&
       !(tableTool && tableTool.showing())
     ) {
+      setOverlayBlank(true);
       return;
     }
+    setOverlayBlank(false);
     octx.save();
     octx.translate(view.x, view.y);
     octx.scale(view.scale, view.scale);
@@ -5483,6 +5171,7 @@ import { createViewSuggestions } from "./viewsuggestions.js";
   }
 
   function invalidateInk() {
+    inkAppend = [];
     inkDirty = true;
   }
 
@@ -5656,8 +5345,39 @@ import { createViewSuggestions } from "./viewsuggestions.js";
       inkLayers[i].canvas.height = 0;
     }
     inkLayers.length = used;
+    inkAppend = [];
     inkDirty = false;
     inkBake = { x: view.x, y: view.y, scale: view.scale };
+  }
+
+  /**
+   * Add the strokes in `inkAppend` to the baked ink. False when that would not
+   * give what a rebuild does: the view moved, or they are not the top objects.
+   */
+  function appendInk(segs, stable, page) {
+    const count = inkAppend.length;
+    if (!count || !page || inkStable !== stable) return false;
+    if (inkBake.x !== view.x || inkBake.y !== view.y || inkBake.scale !== view.scale) return false;
+    const last = segs[segs.length - 1];
+    if (!last || last.kind !== "ink" || last.ids.length < count) return false;
+    const from = last.ids.length - count;
+    for (let i = 0; i < count; i++) if (last.ids[from + i] !== inkAppend[i]) return false;
+    const runs = segs.filter((seg) => seg.kind === "ink").length;
+    const newRun = from === 0;
+    if (runs > MAX_INK_LAYERS || inkLayers.length !== runs - (newRun ? 1 : 0)) return false;
+    const layer = inkLayerAt(runs - 1);
+    if (newRun) {
+      layer.canvas.width = canvas.width;
+      layer.canvas.height = canvas.height;
+    }
+    applyWorldTransform(layer.ctx);
+    for (const sid of inkAppend) {
+      const stroke = page.strokes[sid];
+      if (stroke) drawStrokePoints(stroke.points || [], strokeStyleOf(stroke), { ctx: layer.ctx });
+    }
+    inkAppend = [];
+    inkDirty = false;
+    return true;
   }
 
   function ensureSpatial(page) {
@@ -5781,14 +5501,17 @@ import { createViewSuggestions } from "./viewsuggestions.js";
     if (partialSession) {
       for (const sid of partialSession.originals.keys()) bakeSkip.add(sid);
     }
-    if (currentStrokeId) bakeSkip.add(currentStrokeId);
     if (provisional && provisional.strokeId) bakeSkip.add(provisional.strokeId);
+    const bakedSkip = [...bakeSkip].sort().join(",");
+    // The open stroke was never baked, so leaving it out changes no layer.
+    if (currentStrokeId) bakeSkip.add(currentStrokeId);
     const skipKey = [...bakeSkip].sort().join(",");
     const segs = cachedSegments(page, bakeSkip.size ? bakeSkip : null, skipKey);
-    const wantKey = stable + "#" + skipKey + "#" + segmentsKey(segs);
+    const wantKey = stable + "#" + bakedSkip + "#" + segmentsKey(segs);
     if (inkDirty || inkViewKey !== wantKey) {
-      rebuildInkLayers(page, segs);
+      if (!appendInk(segs, stable, page)) rebuildInkLayers(page, segs);
       inkViewKey = wantKey;
+      inkStable = stable;
     }
 
     // Every object in z_order: images and text directly, stroke runs from
@@ -5824,12 +5547,12 @@ import { createViewSuggestions } from "./viewsuggestions.js";
         for (const run of runs) drawStrokePoints(run, style, { fast: true });
       }
     }
+    baseFrameValid = true;
     if (openStroke) {
-      captureBaseFrame();
-      paintOpenStrokeLayer();
-      compositeLiveFrame();
+      resetLiveInk();
+      paintLiveFrame(true);
     } else {
-      baseFrameValid = false;
+      present(null);
     }
 
     updateZoomLabel();
@@ -6568,7 +6291,10 @@ import { createViewSuggestions } from "./viewsuggestions.js";
     currentStrokeId = null;
     openStroke = null;
     baseFrameValid = false;
+    const waiting = !inkDirty || inkAppend.length ? inkAppend : null;
     sendOp({ op: "end_stroke", stroke_id: sid, page_id: pageId() });
+    // The baked ink lacks this stroke and nothing else: add it, not all of it.
+    if (waiting) inkAppend = [...waiting, sid];
     inkLockedToRule = false;
   }
 
@@ -8601,8 +8327,7 @@ import { createViewSuggestions } from "./viewsuggestions.js";
       Perf.counters.coalesced_samples += list.length;
       const t0 = performance.now();
       if (openStroke && baseFrameValid) {
-        paintOpenStrokeLayer();
-        compositeLiveFrame();
+        paintLiveFrame(false);
       } else {
         redraw();
       }
