@@ -10,9 +10,15 @@ window.apeSketchBrush = {
   SPLIT_PX: 3,
   STEP_PX: 1.5,
   MAX_SPLITS: 8,
-  /** Predicted tip horizon (ms) and max extra length (px) */
+  /**
+   * Predicted tip: horizon (ms) and longest extra length (screen px), for our
+   * own straight guess and for the browser's prediction.
+   */
   PREDICT_MS: 16,
   PREDICT_MAX_PX: 8,
+  NATIVE_MAX_PX: 24,
+  /** Touch devices: let ink skip the browser's compositor (board.js). */
+  USE_LOW_LATENCY: true,
   pen: {
     round: { pressure: [0.35, 1.3], velocity: -0.15, inertia: 1 },
     square: { pressure: [0.4, 1.2], velocity: -0.1, inertia: 1 },

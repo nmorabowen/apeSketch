@@ -317,7 +317,7 @@ A new creation tool is a `board.js` change on top of the kind module.
 
 Live ink is the one exception to the registry: strokes are baked into
 cached layer canvases and indexed spatially, and the pen draws with
-`brush.js`. Those paths stay direct in `board.js` for speed
+`ink.js` (tuned in `brush.js`). Those paths stay direct in `board.js` for speed
 (`kinds/stroke.js` header); a new kind is never `ink`.
 
 ## Export, layout, tests

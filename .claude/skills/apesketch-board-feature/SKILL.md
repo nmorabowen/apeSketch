@@ -58,7 +58,8 @@ reasoning lives there, not here.
 - [ ] Touching duplicated code? Retire it using that spec's "Known duplication
       to retire along the way". Don't add a third copy.
 - [ ] No bundler and no framework. ADR 0011, "Alternatives rejected".
-- [ ] Brush feel goes in `brush.js`, capture and commit in `board.js`. ADR 0010,
+- [ ] Brush feel goes in `brush.js`, stroke painting in `ink.js`, capture and
+      commit in `board.js`. ADR 0010,
       "Consequences".
 - [ ] Adding a dependency? Check its license. AGPL stays out: ADR 0005,
       "Consequences".

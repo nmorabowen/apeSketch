@@ -48,3 +48,22 @@ Quality gates for Tier A (headless draw bench, medium tier):
 Tune feel in `host/static/brush.js`. Change capture/commit in `board.js`.
 Do not widen `InkPoint` (tilt, twist) until a client actually captures it.
 SVG export may stay per-segment pressure widths; canvas is the live truth.
+
+## Amendment A1 — a frame costs what is new (2026-12-22)
+
+Still Tier A: Canvas 2D, raw ops, the same gates. What changed is how the
+live stroke reaches the screen.
+
+- **Pieces.** All but the last two curve segments of a stroke are final once
+  the next point is in. `ink.js` (`createLiveInk`) paints those once onto the
+  live layer and only repaints the tail. The result must equal painting the
+  whole stroke (`tests/test_live_ink.py`).
+- **Pen down and up do not re-bake.** The page's baked ink stays valid while a
+  stroke is open; when it ends, only that stroke is added (`appendInk`).
+- **Frames are composed off screen** and copied to the visible canvas, so that
+  canvas may skip the browser's compositor (`desynchronized`) without showing
+  a half-drawn frame. On for touch devices; `USE_LOW_LATENCY` in `brush.js` or
+  `?lowlatency=0` turns it off.
+- **Prediction** uses the browser's (`getPredictedEvents`), else the straight
+  guess. Caps are in screen px, and a tip nothing confirms is taken back after
+  50 ms.
