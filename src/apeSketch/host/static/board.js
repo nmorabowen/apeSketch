@@ -7718,6 +7718,11 @@ import { createViewSuggestions } from "./viewsuggestions.js";
       }
       return;
     }
+    if ((ev.key === "PageUp" || ev.key === "PageDown") && !ev.ctrlKey && !ev.metaKey && !ev.altKey) {
+      if (documentState) pageStrip.step(ev.key === "PageUp" ? -1 : 1);
+      ev.preventDefault();
+      return;
+    }
     const key = shortcutKey(ev);
     if (ev.code === "Space" && !ev.repeat) {
       spaceHeld = true;
