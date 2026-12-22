@@ -31,6 +31,7 @@ import { flattenBlocksPlain } from "./kinds/text.js";
 import { blocksToFragment, splitBlocks } from "./editordom.js";
 import { createSaveAlert, createUndoToast } from "./savealert.js";
 import { createResync } from "./resync.js";
+import { createFingerChoice, createPenGuard } from "./penguard.js";
 import { createPresence, drawCursors } from "./presence.js";
 import { applyRollback, inFlight } from "./rollback.js";
 import { JOURNAL_WINDOW, createAgentPanel, objectLabel } from "./agentpanel.js";
@@ -2169,6 +2170,17 @@ import { createViewSuggestions } from "./viewsuggestions.js";
     };
   }
 
+  /**
+   * The pressure an event draws with. A pen's is taken as it is: 0 is a pen
+   * that has only just touched, and reading it as 0.5 started light strokes
+   * with a blob. A finger's is noise on most devices, so it draws evenly.
+   */
+  function inkPressure(ev) {
+    if (ev.pointerType === "pen") return Math.max(0, Math.min(1, ev.pressure || 0));
+    if (ev.pointerType === "touch") return 0.5;
+    return ev.pressure > 0 ? ev.pressure : 0.5;
+  }
+
   function pointerWorldRaw(ev) {
     const { sx, sy } = pointerScreen(ev);
     const w = screenToWorld(sx, sy);
@@ -2176,7 +2188,7 @@ import { createViewSuggestions } from "./viewsuggestions.js";
       x: w.x,
       y: w.y,
       t: ev.timeStamp || performance.now(),
-      pressure: ev.pressure > 0 ? ev.pressure : 0.5,
+      pressure: inkPressure(ev),
       sx,
       sy,
     };
@@ -5865,7 +5877,7 @@ import { createViewSuggestions } from "./viewsuggestions.js";
     if (panMode) return true;
     if (spaceHeld) return true;
     if (ev.buttons === 4 || ev.button === 1) return true;
-    if (ev.pointerType === "touch") return true;
+    if (ev.pointerType === "touch") return !penGuard.draws(ev);
     return false;
   }
 
@@ -6803,6 +6815,48 @@ import { createViewSuggestions } from "./viewsuggestions.js";
     Perf.counters.stamps = 0;
   }
 
+  const fingerChoice = createFingerChoice({
+    onPen: (changed) => {
+      syncFingerButton();
+      if (changed) setStatus("pen found: fingers now move the page");
+    },
+  });
+
+  function syncFingerButton() {
+    const btn = document.getElementById("btn-finger-draws");
+    if (!btn) return;
+    btn.classList.toggle("active", fingerChoice.draws);
+    btn.setAttribute("aria-pressed", String(fingerChoice.draws));
+  }
+
+  const penGuard = createPenGuard({
+    down: onDown,
+    move: onMove,
+    up: onUp,
+    drop(ids) {
+      for (const id of ids) pointers.delete(id);
+      pinch = null;
+      isPanning = false;
+      panLast = null;
+      updateCursor();
+    },
+    discard() {
+      if (!currentStrokeId) return;
+      endStrokeIfAny();
+      undoHistory.undo();
+    },
+    getView: () => ({ x: view.x, y: view.y, scale: view.scale }),
+    setView(was) {
+      if (was.x === view.x && was.y === view.y && was.scale === view.scale) return;
+      Object.assign(view, was);
+      invalidateInk();
+      invalidateGrid();
+      scheduleRedraw();
+    },
+    fingerDraws: () => fingerChoice.draws && !panMode && !spaceHeld,
+    penSeen: () => fingerChoice.penSeen(),
+  });
+
   function onDown(ev) {
     pointers.set(ev.pointerId, pointerScreen(ev));
 
@@ -6843,7 +6897,7 @@ import { createViewSuggestions } from "./viewsuggestions.js";
       return;
     }
 
-    if (ev.pointerType === "touch") return;
+    if (ev.pointerType === "touch" && !penGuard.draws(ev)) return;
 
     if (typeof canvas.focus === "function") {
       try {
@@ -7312,6 +7366,8 @@ import { createViewSuggestions } from "./viewsuggestions.js";
       ev.preventDefault();
       return;
     }
+    // The finger left over from a pinch uses no tool.
+    if (ev.pointerType === "touch" && !penGuard.draws(ev)) return;
 
     const raw = pointerWorldRaw(ev);
     const p = constrainInkPoint(raw);
@@ -8441,10 +8497,20 @@ import { createViewSuggestions } from "./viewsuggestions.js";
   };
 
   window.addEventListener("resize", resize);
-  canvas.addEventListener("pointerdown", onDown);
-  canvas.addEventListener("pointermove", onMove);
-  canvas.addEventListener("pointerup", onUp);
-  canvas.addEventListener("pointercancel", onUp);
+  canvas.addEventListener("pointerdown", penGuard.down);
+  canvas.addEventListener("pointermove", penGuard.move);
+  canvas.addEventListener("pointerup", penGuard.up);
+  canvas.addEventListener("pointercancel", penGuard.up);
+  const btnFinger = document.getElementById("btn-finger-draws");
+  if (btnFinger) {
+    document.getElementById("finger-row").hidden = !navigator.maxTouchPoints;
+    btnFinger.onclick = () => {
+      fingerChoice.set(!fingerChoice.draws);
+      syncFingerButton();
+      setStatus(fingerChoice.draws ? "one finger draws, two move the page" : "fingers move the page");
+    };
+    syncFingerButton();
+  }
   canvas.addEventListener("contextmenu", (ev) => {
     ev.preventDefault();
     // A right click on a table: the row / column menu for the cell under it.

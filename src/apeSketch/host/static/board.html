@@ -812,7 +812,8 @@
       height: 18px;
       fill: none;
     }
-    .dock-style .line-row button#btn-closed {
+    .dock-style .line-row button#btn-closed,
+    .dock-style .line-row button#btn-finger-draws {
       width: auto;
       padding: 0 10px;
     }
@@ -1310,6 +1311,12 @@
       <button type="button" class="swatch" data-color="#90caf9" title="Light blue" style="--swatch:#90caf9"></button>
     </div>
     <div class="sep" aria-hidden="true"></div>
+    <div id="finger-row" hidden>
+      <div class="label">Touch</div>
+      <div class="line-row">
+        <button type="button" class="style-toggle" id="btn-finger-draws" title="One finger draws, two move the page. When off, fingers only move the page.">Draw with finger</button>
+      </div>
+    </div>
     <div class="label">Board</div>
     <div class="bg-row">
       <button type="button" class="bg-swatch paper active" id="btn-bg-paper" data-bg="#f4f0e6" title="Paper"></button>

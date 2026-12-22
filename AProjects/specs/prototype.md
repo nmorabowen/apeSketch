@@ -153,6 +153,10 @@ WS stream and in `Document.to_dict()` on the server.
 ### UX minimum
 
 - Pen / finger draw, undo last stroke (maps to `erase_stroke` of last id), clear
+  - One finger draws and two move the page until the device sees a pen. After that
+    fingers only move the page, unless "Draw with finger" (pen panel) is on.
+  - A touch during a pen stroke, or within 300 ms of the pen, is a resting palm and
+    is ignored (`static/penguard.js`).
 - Status: connected / room code / rev
 - No infinite canvas chrome, no shape tools
 
