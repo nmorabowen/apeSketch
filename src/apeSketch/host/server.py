@@ -816,6 +816,20 @@ class SessionHttpHandler(BaseHTTPRequestHandler):
             except OSError as exc:
                 self._send_json(500, {"error": str(exc)})
             return
+        if parsed.path == "/api/sessions/restore":
+            # Undo of a delete: the session comes back from the trash.
+            try:
+                payload = self._read_json_object()
+                sid = payload.get("id")
+                if not isinstance(sid, str) or not sid:
+                    raise DocumentError("id required")
+                meta = self.server.store.restore(sid)
+                self._send_json(200, {"restored": meta.to_dict(), **self.server.session_payload()})
+            except DocumentError as exc:
+                self._send_json(400, {"error": str(exc)})
+            except OSError as exc:
+                self._send_json(500, {"error": str(exc)})
+            return
         if parsed.path == "/api/ops":
             # One atomic batch (ADR 0016 §3): 200 {rev, ids, applied}, 409 stale, 400 + index.
             try:

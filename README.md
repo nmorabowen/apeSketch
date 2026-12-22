@@ -98,6 +98,9 @@ It refuses to remove while a host runs on that root. A `--file` board kept
 outside the library must be named with `--also path/to/board.ape`, or its
 images count as unused.
 
+Deleting a session moves it to `sessions/.trash/` (git-ignored, the last 20 are
+kept), so the board can undo it. `gc-assets` counts those boards' images as used.
+
 From this checkout (shared OpenSees toolchain venv):
 
 ```powershell

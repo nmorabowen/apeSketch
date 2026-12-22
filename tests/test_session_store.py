@@ -3,11 +3,14 @@
 from __future__ import annotations
 
 import json
+import os
 from pathlib import Path
 
 import pytest
 
 from apeSketch.document import Document
+from apeSketch.errors import DocumentError
+from apeSketch.host import session_store
 from apeSketch.host.session_store import SessionStore
 from apeSketch.ops import AddText, BeginStroke, EndStroke
 from apeSketch.session import SketchSession
@@ -89,6 +92,40 @@ def test_session_store_save_rename_delete(tmp_path: Path) -> None:
 
     store.delete(meta.id)
     assert store.list() == []
+
+
+def test_a_deleted_session_can_be_restored(tmp_path: Path) -> None:
+    store = SessionStore(tmp_path / "sessions")
+    doc = Document()
+    _stroke(doc, "a")
+    meta = store.create(doc, title="Zapata")
+    store.delete(meta.id)
+    assert store.list() == [] and store.latest() is None
+
+    assert store.restore(meta.id) == meta
+    assert [m.id for m in store.list()] == [meta.id]
+    assert len(store.load(meta.id)[1].strokes()) == 1
+    with pytest.raises(DocumentError, match="not in the trash"):
+        store.restore(meta.id)
+    with pytest.raises(DocumentError, match="invalid session id"):
+        store.restore("../sessions")
+
+
+def test_the_trash_stays_out_of_git_and_keeps_the_last_deleted(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    monkeypatch.setattr(session_store, "TRASH_LIMIT", 2)
+    store = SessionStore(tmp_path / "sessions")
+    ids = [store.create(Document(), title=str(n)).id for n in range(3)]
+    for n, sid in enumerate(ids):
+        store.delete(sid)
+        os.utime(tmp_path / "sessions" / ".trash" / sid, (1000 + n, 1000 + n))
+    # A fourth delete trims by age, not by name.
+    last = store.create(Document(), title="last").id
+    store.delete(last)
+    trash = tmp_path / "sessions" / ".trash"
+    assert {p.name for p in trash.iterdir() if p.is_dir()} == {ids[2], last}
+    assert (trash / ".gitignore").read_text(encoding="utf-8") == "*\n"
 
 
 def test_replace_document_broadcasts_snapshot() -> None:

@@ -255,13 +255,17 @@ const STYLE = `
 .dock-pages {
   top: 12px;
   left: 50%;
-  transform: translateX(-50%);
+  /* Not transform: the dock-in-br animation owns that and would undo it. */
+  translate: -50% 0;
+  width: max-content;
   align-items: center;
+  touch-action: pan-x;
   max-width: min(720px, calc(100vw - 280px));
   overflow-x: auto;
   scrollbar-width: thin;
   animation-name: dock-in-br;
 }
+.dock-pages > * { flex: 0 0 auto; }
 .dock-pages .page-tab {
   width: auto;
   min-width: 0;

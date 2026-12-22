@@ -91,6 +91,7 @@ WRITES: list[tuple[str, object]] = [
     ("/api/sessions/open", {"document": {}}),
     ("/api/sessions/rename", {"id": "s", "title": "t"}),
     ("/api/sessions/delete", {"id": "s"}),
+    ("/api/sessions/restore", {"id": "s"}),
     ("/api/perf", {"fps": 60}),
     ("/api/agents/attach", {"client": "claude"}),
     ("/api/pair/start", {}),

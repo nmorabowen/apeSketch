@@ -28,7 +28,8 @@ import {
 } from "./kinds/stroke.js";
 import { innerOf, insideShape, layoutShape, outlinePath } from "./kinds/shape.js";
 import { flattenBlocksPlain } from "./kinds/text.js";
-import { blocksToFragment } from "./editordom.js";
+import { blocksToFragment, splitBlocks } from "./editordom.js";
+import { createSaveAlert, createUndoToast } from "./savealert.js";
 import { createResync } from "./resync.js";
 import { createPresence, drawCursors } from "./presence.js";
 import { applyRollback, inFlight } from "./rollback.js";
@@ -1505,8 +1506,14 @@ import { createViewSuggestions } from "./viewsuggestions.js";
 
   async function deleteSession(id) {
     if (!id || id === activeSessionId) return;
+    const gone = sessionCatalog.find((item) => item.id === id);
+    const title = (gone && gone.title) || "Untitled";
     await postSession("/api/sessions/delete", { id });
-    setStatus("session deleted");
+    undoToast.show(`Deleted "${title}"`, () => {
+      postSession("/api/sessions/restore", { id })
+        .then(() => setStatus(`restored · ${title}`))
+        .catch((err) => setStatus(String(err.message || err)));
+    });
   }
 
   async function renameActiveSession() {
@@ -2128,6 +2135,25 @@ import { createViewSuggestions } from "./viewsuggestions.js";
     statusEl.textContent = text;
   }
 
+  // The board's own copy as a file: what "Open file" reads back in.
+  function downloadBoardCopy() {
+    if (!documentState) return;
+    const name = (activeSessionTitle || "board").replace(/[\\/:*?"<>|]+/g, "-");
+    const blob = new Blob([JSON.stringify(documentState, null, 2)], { type: "application/json" });
+    downloadBlob(blob, `${name}.ape`);
+    setStatus("copy downloaded · open it with Sessions, Open file");
+  }
+
+  const saveAlert = createSaveAlert({
+    el: document.getElementById("save-alert"),
+    copy: downloadBoardCopy,
+    reload: () => location.reload(),
+  });
+  const undoToast = createUndoToast({ el: document.getElementById("undo-toast") });
+  window.addEventListener("beforeunload", (ev) => {
+    if (saveAlert.on && saveAlert.unsaved) ev.preventDefault();
+  });
+
   function screenToWorld(sx, sy) {
     return {
       x: (sx - view.x) / view.scale,
@@ -2408,33 +2434,14 @@ import { createViewSuggestions } from "./viewsuggestions.js";
       return 0;
     }
 
-    const children = [...root.childNodes];
-    if (!children.length) {
-      return [{ kind: "p", indent: 0, runs: [{ text: "" }] }];
-    }
-    for (const child of children) {
-      if (child.nodeType === Node.TEXT_NODE) {
-        const t = (child.textContent || "").trim();
-        if (t) pushParagraph(child, 0);
+    for (const { kind, el, from, depth } of splitBlocks(root)) {
+      const indent = Math.min(6, listIndent(from) + depth);
+      if (kind === "p") {
+        pushParagraph(el, indent);
         continue;
       }
-      if (child.nodeType !== Node.ELEMENT_NODE) continue;
-      const tag = child.tagName.toLowerCase();
-      if (tag === "ul" || tag === "ol") {
-        const kind = tag === "ul" ? "ul" : "ol";
-        for (const li of child.querySelectorAll(":scope > li")) {
-          const runs = parseInlineRuns(li, base);
-          blocks.push({
-            kind,
-            indent: listIndent(li),
-            runs: runs.length ? runs : [{ text: "" }],
-          });
-        }
-      } else if (tag === "p" || tag === "div") {
-        pushParagraph(child, listIndent(child));
-      } else {
-        pushParagraph(child, 0);
-      }
+      const runs = parseInlineRuns(el, base);
+      blocks.push({ kind, indent, runs: runs.length ? runs : [{ text: "" }] });
     }
     return blocks.length ? blocks : [{ kind: "p", indent: 0, runs: [{ text: "" }] }];
   }
@@ -6192,6 +6199,7 @@ import { createViewSuggestions } from "./viewsuggestions.js";
       .then((msg) => {
         if (!msg) throw new Error("no snapshot");
         applySnapshotMessage(msg);
+        saveAlert.clear();
         resync.snapshot();
         setStatus("reloaded from the host");
       })
@@ -6200,6 +6208,7 @@ import { createViewSuggestions } from "./viewsuggestions.js";
 
   function emitOps(ops) {
     if (!ops.length) return;
+    if (saveAlert.on) saveAlert.lost(ops.length);
     if (resync.hold(ops)) return;
     resync.sent(ops.length);
     for (const op of ops) {
@@ -6229,9 +6238,17 @@ import { createViewSuggestions } from "./viewsuggestions.js";
             } catch (_) {
               body = null;
             }
+            // Our credentials are no longer good: the host restarted.
+            if (res.status === 401 || res.status === 403) {
+              saveAlert.raise();
+              saveAlert.lost();
+            }
             resync.refused(body || { message: `HTTP ${res.status}` });
           })
-          .catch(() => {});
+          .catch(() => {
+            saveAlert.raise();
+            saveAlert.lost();
+          });
       }
     }
     Perf.counters.emits += 1;
@@ -6436,6 +6453,10 @@ import { createViewSuggestions } from "./viewsuggestions.js";
     };
     ws.onclose = (ev) => {
       resync.failed();
+      // Without the socket, ops go over HTTP: that still saves while the host
+      // answers, so only a refused or silent host is "not saving".
+      if (ev.code === 4401 || ev.code === 4403) saveAlert.raise();
+      else fetch("/api/host", { cache: "no-store" }).catch(() => saveAlert.raise());
       if (ev.code === 4401) setStatus(`room ${pair.room} · not paired: scan the QR again`);
       else if (ev.code === 4403) setStatus(`room ${pair.room} · pairing is off`);
       else setStatus(`room ${pair.room} · disconnected`);
@@ -6446,6 +6467,7 @@ import { createViewSuggestions } from "./viewsuggestions.js";
       if (msg.type === "snapshot") {
         const wasReloading = resync.reloading;
         applySnapshotMessage(msg);
+        saveAlert.clear();
         resync.snapshot();
         if (wasReloading) setStatus(`room ${pair.room} · live · reloaded from the host (undo history cleared)`);
         return;
@@ -8070,11 +8092,13 @@ import { createViewSuggestions } from "./viewsuggestions.js";
   }
   document.getElementById("btn-export-png").onclick = () => exportViewportPng();
   document.getElementById("btn-export-svg").onclick = () => {
-    exportFromApi(`/api/export/svg?page=${encodeURIComponent(pageId())}`, `apesketch-${Date.now()}.svg`)
+    exportFromApi(`/api/export/svg?fit=content&page=${encodeURIComponent(pageId())}`, `apesketch-${Date.now()}.svg`)
       .then(() => setStatus("exported SVG"))
       .catch((err) => setStatus(String(err.message || err)));
   };
   // PDF: the page shown, or every page in order, one PDF page each (spec item 17).
+  // fit=content: the default is the page rectangle, which the board never draws,
+  // so anything outside it would be cut without a word.
   for (const [id, query, what] of [
     ["btn-export-pdf", () => `page=${encodeURIComponent(pageId())}`, "PDF"],
     ["btn-export-pdf-all", () => "pages=all", "PDF of every page"],
@@ -8082,7 +8106,7 @@ import { createViewSuggestions } from "./viewsuggestions.js";
     const btn = document.getElementById(id);
     if (!btn) continue;
     btn.onclick = () => {
-      exportFromApi(`/api/export/pdf?${query()}`, `apesketch-${Date.now()}.pdf`)
+      exportFromApi(`/api/export/pdf?fit=content&${query()}`, `apesketch-${Date.now()}.pdf`)
         .then(() => setStatus(`exported ${what}`))
         .catch((err) => setStatus(String(err.message || err)));
     };
@@ -8453,7 +8477,10 @@ import { createViewSuggestions } from "./viewsuggestions.js";
   loadPair()
     .then(connectWs)
     .then(() => refreshSessions().catch(() => {}))
-    .catch((err) => setStatus(String(err)));
+    .catch((err) => {
+      saveAlert.raise();
+      setStatus(String(err));
+    });
 
   window.__apeSketchBench = {
     getTier: () => OPT_TIER,

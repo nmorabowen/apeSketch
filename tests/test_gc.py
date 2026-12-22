@@ -57,6 +57,15 @@ def test_removes_only_unreferenced_assets(tmp_path: Path) -> None:
     assert _files(root / "assets") == [f"{used}.mime", f"{used}.png"]
 
 
+def test_a_deleted_session_keeps_its_images_until_it_leaves_the_trash(tmp_path: Path) -> None:
+    root = tmp_path / "root"
+    used = _put(root, b"1")
+    store = SessionStore(root / "sessions")
+    store.delete(store.create(_doc_with_image(used), title="One").id)
+    report = gc_assets(root / "sessions", root / "assets", dry_run=False)
+    assert report.stale == ()
+
+
 def test_dry_run_removes_nothing(tmp_path: Path) -> None:
     root = tmp_path / "root"
     used, unused = _put(root, b"1"), _put(root, b"2")

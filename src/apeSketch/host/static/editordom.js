@@ -6,7 +6,8 @@
  * an agent puts in a run (a colour like `red"><img onerror=...>`) can become
  * markup. A colour the browser does not parse is simply not applied.
  *
- * The reverse (editor DOM -> blocks) stays in board.js (parseInlineRuns).
+ * The reverse (editor DOM -> blocks): `splitBlocks` here finds the paragraphs
+ * and list items, and board.js (parseInlineRuns) reads the runs of each.
  */
 
 import { resolveRunStyle } from "./textwrap.js";
@@ -95,4 +96,96 @@ export function blocksToFragment(doc, blocks, text) {
     frag.appendChild(p);
   }
   return frag;
+}
+
+const tagOf = (node) => (node.tagName ? node.tagName.toLowerCase() : "");
+const isList = (tag) => tag === "ul" || tag === "ol";
+
+function holdsList(el) {
+  for (const child of el.childNodes || []) {
+    if (isList(tagOf(child)) || holdsList(child)) return true;
+  }
+  return false;
+}
+
+function hasContent(nodes) {
+  return nodes.some((node) => (node.textContent || "").trim() !== "");
+}
+
+/**
+ * The editor's paragraphs and list items, in order: `[{kind, el, from, depth}]`.
+ *
+ * `el` holds one block's inline content, `from` is the element its indent is
+ * read from and `depth` counts the lists around it. Browsers do not keep lists
+ * at the top level: Chromium's insertUnorderedList leaves `<p><ul><li>..`, and
+ * pressing Tab or pasting nests lists in items. A list is found wherever it
+ * sits; the text around it stays a paragraph. The editor's DOM is not changed.
+ */
+export function splitBlocks(root) {
+  const out = [];
+
+  // `nodes` inside shallow copies of `chain`, so inherited styles still apply.
+  function wrapped(chain, nodes) {
+    let inner = null;
+    let outer = null;
+    for (const el of chain) {
+      const copy = el.cloneNode(false);
+      if (inner) inner.appendChild(copy);
+      else outer = copy;
+      inner = copy;
+    }
+    for (const node of nodes) inner.appendChild(node.cloneNode(true));
+    return outer;
+  }
+
+  function container(el, chain, depth) {
+    let inline = [];
+    const flush = () => {
+      if (hasContent(inline)) out.push({ kind: "p", el: wrapped(chain, inline), from: el, depth });
+      inline = [];
+    };
+    for (const child of el.childNodes) {
+      const tag = tagOf(child);
+      if (isList(tag)) {
+        flush();
+        list(child, tag, chain, depth);
+      } else if (tag && holdsList(child)) {
+        flush();
+        container(child, [...chain, child], depth);
+      } else if (tag === "p" || tag === "div") {
+        flush();
+        out.push({ kind: "p", el: child, from: child, depth });
+      } else {
+        inline.push(child);
+      }
+    }
+    flush();
+  }
+
+  function list(el, kind, chain, depth) {
+    for (const item of el.childNodes) {
+      const tag = tagOf(item);
+      if (isList(tag)) {
+        list(item, tag, chain, depth + 1);
+      } else if (tag === "li") {
+        if (!holdsList(item)) {
+          out.push({ kind, el: wrapped([...chain, item], [...item.childNodes]), from: item, depth });
+          continue;
+        }
+        const own = [];
+        const nested = [];
+        for (const child of item.childNodes) {
+          (isList(tagOf(child)) || holdsList(child) ? nested : own).push(child);
+        }
+        if (hasContent(own)) out.push({ kind, el: wrapped([...chain, item], own), from: item, depth });
+        for (const child of nested) {
+          if (isList(tagOf(child))) list(child, tagOf(child), chain, depth + 1);
+          else container(child, [...chain, child], depth + 1);
+        }
+      }
+    }
+  }
+
+  container(root, [root], 0);
+  return out;
 }

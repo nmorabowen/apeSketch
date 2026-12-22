@@ -7,8 +7,10 @@ not a WebM download. Assets stay in the shared AssetStore.
 from __future__ import annotations
 
 import json
+import os
 import re
 import secrets
+import shutil
 from dataclasses import dataclass
 from datetime import UTC, datetime
 from pathlib import Path
@@ -28,6 +30,11 @@ _DOC_NAME = SESSION_DOC_NAME
 # Read in this order after _DOC_NAME; the next save migrates (ADR 0014 D4).
 _LEGACY_DOC_NAMES = LEGACY_SESSION_DOC_NAMES
 _META_NAME = "meta.json"
+# Deleted sessions wait here for an undo. The dot keeps the folder out of
+# ``_ID_RE``, so no session id can name it; gc-assets still scans it, so a
+# restored board has its images.
+_TRASH_NAME = ".trash"
+TRASH_LIMIT = 20
 _ID_RE = re.compile(r"^[a-z0-9][a-z0-9_-]{1,63}$")
 
 
@@ -223,18 +230,50 @@ class SessionStore:
         self._write_meta(updated)
         return updated
 
+    def _trash_dir(self) -> Path:
+        return self.root / _TRASH_NAME
+
     def delete(self, session_id: str) -> None:
+        """Move the session to the trash. ``restore`` brings it back."""
         folder = self._dir(session_id)
         if not folder.is_dir():
             raise DocumentError(f"unknown session {session_id!r}")
-        for name in (_DOC_NAME, *_LEGACY_DOC_NAMES, _META_NAME):
-            path = folder / name
-            if path.is_file():
-                path.unlink()
+        trash = self._trash_dir()
+        target = trash / session_id
         try:
-            folder.rmdir()
+            trash.mkdir(parents=True, exist_ok=True)
+            # An instance root lives in git; what a person deleted does not.
+            ignore = trash / ".gitignore"
+            if not ignore.is_file():
+                write_text_atomic(ignore, "*\n")
+            if target.is_dir():
+                shutil.rmtree(target)
+            os.replace(folder, target)
+            os.utime(target)
         except OSError as exc:
             raise DocumentError(f"could not delete session {session_id!r}") from exc
+        self._trim_trash()
+
+    def restore(self, session_id: str) -> SessionMeta:
+        """Undo ``delete``: the session comes back as it was."""
+        folder = self._dir(session_id)
+        source = self._trash_dir() / session_id
+        if not source.is_dir():
+            raise DocumentError(f"session {session_id!r} is not in the trash")
+        if folder.exists():
+            raise DocumentError(f"session {session_id!r} already exists")
+        try:
+            os.replace(source, folder)
+        except OSError as exc:
+            raise DocumentError(f"could not restore session {session_id!r}") from exc
+        return self._read_meta(session_id)
+
+    def _trim_trash(self) -> None:
+        """Keep the ``TRASH_LIMIT`` sessions deleted last."""
+        kept = [p for p in self._trash_dir().iterdir() if p.is_dir()]
+        kept.sort(key=lambda p: p.stat().st_mtime_ns, reverse=True)
+        for old in kept[TRASH_LIMIT:]:
+            shutil.rmtree(old, ignore_errors=True)
 
     def latest(self) -> SessionMeta | None:
         items = self.list()
