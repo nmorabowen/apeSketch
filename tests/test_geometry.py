@@ -52,9 +52,11 @@ def test_chalk_is_drawn_wider_and_boxed_wider() -> None:
 
 
 def test_pressure_varying_stroke_is_boxed_by_its_widest_segment() -> None:
-    # Segment mid pressures 0.6 and 0.9: a round pen draws 4 * (0.35 + 0.9 * 1.3).
-    stroke = _stroke([(0, 0), (10, 0), (20, 0)], width=4, pressures=[0.2, 1.0, 0.8])
-    widest = 4 * (0.35 + 0.9 * 1.3)
+    # Segment mid pressures 0.6 and 0.9: a fountain pen draws 4 * (0.45 + 0.9 * 1.8).
+    stroke = _stroke(
+        [(0, 0), (10, 0), (20, 0)], width=4, kind="fountain", pressures=[0.2, 1.0, 0.8]
+    )
+    widest = 4 * (0.45 + 0.9 * 1.8)
     assert stroke_draw_width(stroke) == pytest.approx(widest)
     box = bbox(stroke)
     assert box is not None
@@ -71,7 +73,7 @@ def test_square_tip_pads_for_the_cap_corner() -> None:
     ("kind", "tip", "pressures"),
     [
         ("pen", "round", [0.5, 0.5]),
-        ("pen", "round", [0.1, 0.9]),
+        ("pen", "square", [0.1, 0.9]),
         ("fountain", "round", [0.3, 0.8]),
         ("chalk", "round", [0.5, 0.5]),
         ("chalk", "round", [0.2, 0.7]),

@@ -45,8 +45,16 @@ def test_pieces_paint_what_the_whole_stroke_would(ink: dict[str, Any], kind: str
 
 
 def test_a_frame_costs_the_same_however_long_the_stroke(ink: dict[str, Any]) -> None:
-    short, long = ink["pieces_per_frame"]
-    assert long <= 1.5 * short
+    for key in ("pieces_per_frame", "ribbon_pieces_per_frame"):
+        short, long = ink[key]
+        assert 0 < long <= 1.5 * short, key
+    assert ink["held_pieces"] < 200
+
+
+def test_a_long_ribbon_is_filled_in_bounded_paths(ink: dict[str, Any]) -> None:
+    largest, total = ink["long_fills"]
+    assert largest <= 64
+    assert total > 1500
 
 
 def test_a_predicted_tip_is_faint_and_never_kept(ink: dict[str, Any]) -> None:
@@ -63,3 +71,37 @@ def test_predictions_are_capped_on_screen(ink: dict[str, Any]) -> None:
         "at_rest": None,
         "first_point": None,
     }
+
+
+def test_the_ribbon_drawn_in_frames_is_the_whole_ribbon(ink: dict[str, Any]) -> None:
+    assert ink["ribbon_live"] == {"same": True, "boxed": True, "settles": True}
+    assert ink["ribbon_steps"] == {"changed": 0, "same": True, "settled": True}
+
+
+def test_plain_ink_goes_when_the_pressure_first_varies(ink: dict[str, Any]) -> None:
+    assert ink["ribbon_late"] == {
+        "plain_first": True, "wiped": True, "old_ink_boxed": True,
+        "same": True, "boxed": True, "settles": True,
+    }  # fmt: skip
+
+
+def test_the_ribbon_keeps_corners_and_its_ends_follow_the_hand(ink: dict[str, Any]) -> None:
+    assert ink["ribbon_corners"] is True
+    assert ink["ribbon_ends"] == {"careful": True, "flick": True, "no_time": True}
+
+
+def test_boxes_and_picks_cover_the_widest_ribbon(ink: dict[str, Any]) -> None:
+    assert ink["ribbon_reach"] == {
+        "widest": True, "boxes": True,
+        "picks": [[True, False]] * 3, "mouse_picks": [True, False],
+    }  # fmt: skip
+
+
+def test_a_decorated_pen_line_is_as_wide_as_its_ribbon(ink: dict[str, Any]) -> None:
+    assert ink["decorated"] == {"pen": True, "mouse": True}
+
+
+@pytest.mark.parametrize("kind", ["pen", "fountain", "chalk"])
+@pytest.mark.parametrize("tip", ["round", "square", "chisel"])
+def test_a_tap_is_a_dot(ink: dict[str, Any], kind: str, tip: str) -> None:
+    assert ink["dots"][f"{kind} {tip}"] is True

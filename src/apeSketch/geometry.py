@@ -5,6 +5,7 @@ in its ``apeSketch.kinds`` module (``KindSpec.bbox``):
 
 - **stroke**: its points, grown by half the widest width ``export.page_to_svg``
   draws it with (pressure, pen kind and tip as there; chalk is drawn wider).
+  A smooth ribbon (a real pen's round tip) counts as its full width throughout.
   Square caps reach ``sqrt(2)/2`` of the width past an end on a diagonal and
   chisel quads ``0.55``, so those pads are used instead of one half. A
   stroke with no points has no box (``None``).

@@ -311,7 +311,8 @@ def test_v0_fixture_loads_into_v1_with_the_same_draw_order(path: str, doc_valida
     assert again.page().z_order == V0_DRAW_ORDER
     assert again.to_dict()["pages"] == saved["pages"]
 
-    # SVG export is byte-identical to what the v0 code drew for this file.
+    # SVG export is byte-identical to what the v0 code drew for this file, except
+    # that the one-point stroke s-c is a dot now (ADR 0010 A2; it drew nothing).
     svg = page_to_svg(again.page())
     expected = (FIXTURES / "v0_interleaved.svg").read_text(encoding="utf-8")
     assert svg == expected

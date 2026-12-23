@@ -13,8 +13,9 @@ What is drawn, and where (spec 0.4):
   ``(x, y, width, height)`` region is that rectangle exactly. ``scale`` sets
   the output's ``width`` / ``height`` (CSS px for SVG, pixels for PNG, 0.75 pt
   per px for PDF) and never the geometry.
-- **Ink** is drawn as ``geometry`` measures it (one path, or one segment per
-  pressure change), in ``page.z_order``.
+- **Ink** is drawn as ``geometry`` measures it, in ``page.z_order``: a filled
+  ribbon for a real pen's round tip (``kinds/_ribbon.py``), a circle for a tap,
+  else one path, or one segment per pressure change.
 - **Frames** draw their border and title band; a *collapsed* frame draws only
   the band and hides its children (``structure.drawn_objects``), in the
   view, the bounds and every format.
