@@ -48,6 +48,9 @@ rejection, and the ported brush.
   eraser, lasso (move, recolour, delete), undo and redo (ADR 0015).
 - **S Pen:** pressure, hover cursor, side button as eraser. Fingers pan and
   zoom; palm rules follow `penguard.js`.
+- **Speed:** paint finished strokes into the page off the UI thread. On the
+  Tab S8 the A0 trial needs about 2 ms for a real stroke, but 60-70 ms for a
+  5 s scribble, and the next stroke waits for it.
 - **Storage:** one folder per note: `note.ape`, `assets/`, `source.pdf`.
   Finished strokes go to an append-only journal at once; `note.ape` is
   replaced atomically. A killed app loses at most the stroke in progress.
