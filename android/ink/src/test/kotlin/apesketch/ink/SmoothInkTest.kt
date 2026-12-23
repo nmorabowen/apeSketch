@@ -45,6 +45,22 @@ class SmoothInkTest {
     }
 
     @Test
+    fun `a flick ends finer than a careful stop`() {
+        fun end(lastStep: Float): Float {
+            val points = Samples()
+            var x = 0f
+            for (i in 0 until 60) {
+                points.add(x, 0f, i * 4f, if (i == 59) 0.03f else 0.3f)
+                x += if (i < 50) 1.5f else lastStep
+            }
+            val ink = SmoothInk(points, 2.5).apply { update(lifted = true) }
+            return ink.data[(ink.count - 1) * 3 + 2] / ink.data[ink.count / 2 * 3 + 2]
+        }
+        assertTrue("careful: ${end(0.3f)}", end(0.3f) > 0.7f)
+        assertTrue("flick: ${end(3f)}", end(3f) < 0.4f)
+    }
+
+    @Test
     fun `the tip is where the pen is, and jitter shrinks`() {
         val points = Samples()
         for (i in 0 until 60) points.add(i * 1.5f, if (i % 2 == 0) 10.3f else 9.7f, i * 4f, 0.3f)
