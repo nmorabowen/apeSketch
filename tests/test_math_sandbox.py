@@ -253,6 +253,22 @@ def test_the_compile_runs_in_another_process(renderer: Any) -> None:
 
 
 @needs_typst
+@pytest.mark.skipif(os.name != "nt", reason="Windows priority classes")
+def test_the_child_runs_at_the_hosts_priority(renderer: Any) -> None:
+    """Below normal, a busy PC gave the child no time: it never started, no equation rendered."""
+    import ctypes
+
+    renderer.render("x^2", 20.0, "#111111", False)
+    child = renderer._worker._proc  # pyright: ignore[reportPrivateUsage]
+    kernel32 = ctypes.WinDLL("kernel32")
+    kernel32.GetPriorityClass.argtypes = [ctypes.c_void_p]
+    kernel32.GetCurrentProcess.restype = ctypes.c_void_p
+    host = kernel32.GetPriorityClass(kernel32.GetCurrentProcess())
+    assert host != 0
+    assert kernel32.GetPriorityClass(int(child._handle)) == host
+
+
+@needs_typst
 def test_a_runaway_compile_is_killed_and_the_renderer_is_free_at_once(renderer: Any) -> None:
     renderer.render("x", 20.0, "#111111", False)  # warm
     started = time.monotonic()
