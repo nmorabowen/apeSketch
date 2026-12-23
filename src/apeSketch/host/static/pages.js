@@ -12,6 +12,8 @@
  * node too (tests/js/pages_board.mjs); createPageStrip needs a DOM.
  */
 
+import { createPageList } from "./pagelist.js";
+
 /** The ops that change the pages of a board rather than what is on one. */
 export const PAGE_OPS = new Set(["add_page", "rename_page", "move_page", "delete_page"]);
 
@@ -105,6 +107,12 @@ export function pageLabel(doc, pid) {
   if (page && page.name) return page.name;
   const at = pageOrder(doc).indexOf(pid);
   return at >= 0 ? `Page ${at + 1}` : pid;
+}
+
+/** The page `by` places from `pid` in `order`, or null at either end. */
+export function pageStep(order, pid, by) {
+  const at = order.indexOf(pid);
+  return at < 0 ? null : order[at + by] || null;
 }
 
 /** The page a device on `deleted` moves to: the one now in its place, else the last. */
@@ -259,45 +267,52 @@ const STYLE = `
   translate: -50% 0;
   width: max-content;
   align-items: center;
-  touch-action: pan-x;
   max-width: min(720px, calc(100vw - 280px));
-  overflow-x: auto;
-  scrollbar-width: thin;
+  box-sizing: border-box;
   animation-name: dock-in-br;
 }
-.dock-pages > * { flex: 0 0 auto; }
-.dock-pages .page-tab {
-  width: auto;
-  min-width: 0;
-  max-width: 160px;
-  height: 30px;
-  padding: 0 10px;
+.dock-pages .page-tabs { display: flex; gap: 4px; min-width: 0; overflow: hidden; }
+.dock-pages button {
+  flex: 0 0 auto;
+  height: 32px;
   font: inherit;
-  font-size: 12px;
-  white-space: nowrap;
-  overflow: hidden;
-  text-overflow: ellipsis;
-  display: block;
+  font-size: 13px;
   color: var(--muted);
 }
+.dock-pages .page-tab { width: auto; padding: 0 10px; white-space: nowrap; }
 .dock-pages .page-tab.active {
   color: var(--ink);
   background: var(--line);
   font-weight: 600;
 }
-.dock-pages .page-act {
-  width: 28px;
-  height: 30px;
-  font: inherit;
-  font-size: 14px;
-  line-height: 1;
+.dock-pages .page-act { width: 34px; font-size: 20px; line-height: 1; color: var(--ink); }
+.dock-pages .page-act svg { width: 16px; height: 16px; }
+.dock-pages .page-now {
+  flex: 0 1 auto;
+  width: auto;
+  min-width: 0;
+  padding: 0 8px;
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  color: var(--ink);
+  font-weight: 600;
+}
+.dock-pages .page-now .name { min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.dock-pages .page-now .count {
+  flex: 0 0 auto;
+  font-weight: 400;
+  font-variant-numeric: tabular-nums;
   color: var(--muted);
 }
-.dock-pages .sep { width: 1px; height: 20px; margin: 0 2px; background: var(--line); }
+.dock-pages .page-now svg { flex: 0 0 auto; width: 16px; height: 16px; }
+.dock-pages .sep { flex: 0 0 auto; width: 1px; height: 20px; margin: 0 2px; background: var(--line); }
 @media (max-width: 640px) {
   .dock-pages { max-width: calc(100vw - 24px); top: 52px; }
 }
 `;
+
+const CHEVRON = '<svg viewBox="0 0 24 24" aria-hidden="true"><path d="M6 9.5l6 6 6-6"/></svg>';
 
 function injectStyle() {
   if (document.getElementById("pages-style")) return;
@@ -318,12 +333,14 @@ function button(className, text, title, onClick) {
 }
 
 /**
- * The page strip: a tab per page (click to show it, double-click to rename),
- * and for the page shown rename, move left / right and delete (with a
- * confirm), then add.
+ * The page bar. While every tab fits it has a tab per page with its whole name
+ * (click to show, double-click to rename); once they do not, it becomes
+ * "previous, 8 / 30 name, next", so a name is never cut to fit beside others.
+ * Both forms open the page list (pagelist.js: search, rename, reorder, link,
+ * delete) and add a page.
  *
  * @param {object} deps
- * @param {HTMLElement} deps.el                  the strip's container (#dock-pages)
+ * @param {HTMLElement} deps.el                  the bar's container (#dock-pages)
  * @param {() => object} deps.doc                the board's copy of the Document
  * @param {() => string} deps.current            the page this device shows
  * @param {(pid: string) => void} deps.show      show a page on this device
@@ -334,24 +351,14 @@ function button(className, text, title, onClick) {
 export function createPageStrip(deps) {
   injectStyle();
   const el = deps.el;
+  let opener = null;
 
-  function rename(pid) {
-    const doc = deps.doc();
-    const page = pageOf(doc, pid);
+  function rename(pid, typed) {
+    const page = pageOf(deps.doc(), pid);
     if (!page) return;
-    const typed = window.prompt("Page name", page.name || pageLabel(doc, pid));
-    if (typed == null) return;
-    const name = cleanPageName(typed.replace(/[\r\n]+/g, " ")).slice(0, PAGE_NAME_MAX);
+    const name = cleanPageName(String(typed).replace(/[\r\n]+/g, " ")).slice(0, PAGE_NAME_MAX);
     if (name === (page.name || "")) return;
     deps.send({ op: "rename_page", page_id: pid, name });
-  }
-
-  function move(pid, by) {
-    const order = pageOrder(deps.doc());
-    const at = order.indexOf(pid);
-    const to = at + by;
-    if (at < 0 || to < 0 || to >= order.length) return;
-    deps.send({ op: "move_page", page_id: pid, position: to });
   }
 
   function remove(pid) {
@@ -378,51 +385,110 @@ export function createPageStrip(deps) {
     deps.show(pid);
   }
 
-  function render() {
-    if (!el) return;
-    const doc = deps.doc();
-    const order = pageOrder(doc);
-    const current = deps.current();
-    el.hidden = false;
-    el.replaceChildren();
-    for (const pid of order) {
-      const tab = button(
-        `page-tab${pid === current ? " active" : ""}`,
-        pageLabel(doc, pid),
-        `${pageLabel(doc, pid)} (double-click to rename)`,
-        () => deps.show(pid),
-      );
-      tab.setAttribute("aria-pressed", pid === current ? "true" : "false");
-      tab.addEventListener("dblclick", () => rename(pid));
-      el.appendChild(tab);
-    }
+  /** Show the page `by` places on, if there is one. */
+  function step(by) {
+    const next = pageStep(pageOrder(deps.doc()), deps.current(), by);
+    if (next) deps.show(next);
+  }
+
+  function copyLink(pid) {
+    navigator.clipboard.writeText(deps.link(pid)).then(
+      () => deps.status("link to this page copied"),
+      () => deps.status(deps.link(pid)),
+    );
+  }
+
+  const list = createPageList({
+    rows: () => {
+      const doc = deps.doc();
+      return pageOrder(doc).map((pid, at) => ({ pid, number: at + 1, label: pageLabel(doc, pid) }));
+    },
+    current: deps.current,
+    show: deps.show,
+    move: (pid, position) => deps.send({ op: "move_page", page_id: pid, position }),
+    rename,
+    remove,
+    copyLink: deps.link && navigator.clipboard ? copyLink : null,
+    opener: () => opener,
+    nameMax: PAGE_NAME_MAX,
+  });
+
+  function listButton(className, title) {
+    const btn = button(className, "", title, () => list.toggle());
+    btn.setAttribute("aria-label", title);
+    btn.setAttribute("aria-haspopup", "true");
+    btn.setAttribute("aria-expanded", String(list.isOpen));
+    opener = btn;
+    return btn;
+  }
+
+  function separator() {
     const sep = document.createElement("div");
     sep.className = "sep";
     sep.setAttribute("aria-hidden", "true");
-    el.appendChild(sep);
-    const at = order.indexOf(current);
-    const left = button("page-act", "\u2039", "Move this page left", () => move(current, -1));
-    const right = button("page-act", "\u203a", "Move this page right", () => move(current, 1));
-    left.disabled = at <= 0;
-    right.disabled = at < 0 || at >= order.length - 1;
-    el.appendChild(left);
-    el.appendChild(right);
-    el.appendChild(button("page-act", "\u270e", "Rename this page", () => rename(current)));
-    if (deps.link && navigator.clipboard) {
-      el.appendChild(
-        button("page-act", "#", "Copy a link to this page", () => {
-          navigator.clipboard.writeText(deps.link(current)).then(
-            () => deps.status("link to this page copied"),
-            () => deps.status(deps.link(current)),
-          );
-        }),
-      );
-    }
-    const del = button("page-act", "\u00d7", "Delete this page", () => remove(current));
-    del.disabled = order.length <= 1;
-    el.appendChild(del);
-    el.appendChild(button("page-act", "+", "Add a page after this one", () => add()));
+    return sep;
   }
 
-  return { render };
+  const adder = () => button("page-act", "+", "Add a page after this one", () => add());
+
+  function renderTabs(doc, order, current) {
+    const tabs = document.createElement("div");
+    tabs.className = "page-tabs";
+    for (const pid of order) {
+      const label = pageLabel(doc, pid);
+      const active = pid === current;
+      const tab = button(
+        `page-tab${active ? " active" : ""}`,
+        label,
+        `${label} (double-click to rename)`,
+        () => deps.show(pid),
+      );
+      tab.setAttribute("aria-pressed", String(active));
+      tab.addEventListener("dblclick", () => list.rename(pid));
+      tabs.appendChild(tab);
+    }
+    const more = listButton("page-act", "Page list: find, rename, reorder or delete");
+    more.innerHTML = CHEVRON;
+    el.replaceChildren(tabs, separator(), more, adder());
+    return tabs.scrollWidth <= tabs.clientWidth;
+  }
+
+  function renderCompact(doc, order, current) {
+    const at = order.indexOf(current);
+    const label = pageLabel(doc, current);
+    const prev = button("page-act", "\u2039", "Previous page (Page Up)", () => step(-1));
+    const next = button("page-act", "\u203a", "Next page (Page Down)", () => step(1));
+    prev.disabled = at <= 0;
+    next.disabled = at < 0 || at >= order.length - 1;
+    const now = listButton("page-now", `${label}, page ${at + 1} of ${order.length}. Open the page list`);
+    const count = document.createElement("span");
+    count.className = "count";
+    count.textContent = `${at + 1} / ${order.length}`;
+    const name = document.createElement("span");
+    name.className = "name";
+    name.textContent = label;
+    now.innerHTML = CHEVRON;
+    now.prepend(count, name);
+    el.replaceChildren(prev, now, next, separator(), adder());
+  }
+
+  function render() {
+    if (!el) return;
+    const doc = deps.doc();
+    if (!doc) return;
+    const order = pageOrder(doc);
+    const current = deps.current();
+    // The bar is rebuilt: a keyboard user keeps their place in it.
+    const held = el.contains(document.activeElement) ? document.activeElement.title : "";
+    el.hidden = false;
+    if (!renderTabs(doc, order, current)) renderCompact(doc, order, current);
+    if (held) {
+      const same = [...el.querySelectorAll("button")].find((btn) => btn.title === held && !btn.disabled);
+      (same || opener).focus();
+    }
+    list.render();
+  }
+
+  window.addEventListener("resize", render);
+  return { render, step };
 }
