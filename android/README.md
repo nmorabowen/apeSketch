@@ -27,7 +27,9 @@ Judge latency on the release build only: a debug build is slower.
 
 ## Filming the trial
 
-- Compare our ink, `androidx.ink` and the board in Chrome, all with the default
+- Choose by hand between our ink (the board's brush) and Smooth ink (`SmoothInk.kt`,
+  a trial: it matches no fixture and the board does not have it). Film the winner.
+- Compare it with `androidx.ink` and the board in Chrome, all with the default
   2.5 px pen. The app shows the screen's rate; it must say 120 Hz.
 - Film ours and Google's twice, with prediction off and on. Off compares the
   drawing paths. On is what the person feels, but the predictions differ: ours

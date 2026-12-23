@@ -25,8 +25,8 @@ interface InkSurface {
 }
 
 /**
- * Phase A0 (`AProjects/specs/android-app.md`): our ink and `androidx.ink`, one at
- * a time on the same screen, to film against the board in Chrome. Nothing is saved.
+ * Phase A0 (`AProjects/specs/android-app.md`): our ink, a smoother brush
+ * for it and `androidx.ink`, one at a time on the same screen, to film against the board in Chrome. Nothing is saved.
  */
 class TrialActivity : Activity() {
     private lateinit var page: FrameLayout
@@ -52,12 +52,22 @@ class TrialActivity : Activity() {
             setOnCheckedChangeListener { _, on -> surface?.prediction = on }
         }
         val ours = RadioButton(this).apply { id = View.generateViewId(); setText(R.string.ours) }
+        val smooth = RadioButton(this).apply { id = View.generateViewId(); setText(R.string.smooth) }
         val google = RadioButton(this).apply { id = View.generateViewId(); setText(R.string.google) }
         val which = RadioGroup(this).apply {
             orientation = LinearLayout.HORIZONTAL
             addView(ours)
+            addView(smooth)
             addView(google)
-            setOnCheckedChangeListener { _, id -> show(if (id == google.id) GoogleInk(context) else OurInk(context)) }
+            setOnCheckedChangeListener { _, id ->
+                show(
+                    when (id) {
+                        google.id -> GoogleInk(context)
+                        smooth.id -> OurInk.smooth(context)
+                        else -> OurInk.board(context)
+                    },
+                )
+            }
         }
         val bar = LinearLayout(this).apply {
             gravity = Gravity.CENTER_VERTICAL

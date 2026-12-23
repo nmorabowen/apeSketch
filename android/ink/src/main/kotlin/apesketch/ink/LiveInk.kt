@@ -113,8 +113,8 @@ class LiveInk(private val points: Samples, private val style: Style) {
                 else 1
             for (s in 1 until splits) {
                 val u = s.toDouble() / splits
-                spline(p0, p1, p2, p3, u)
-                push(sx, sy, p1.t + (p2.t - p1.t) * u, p)
+                curve.at(p0, p1, p2, p3, u)
+                push(curve.x, curve.y, p1.t + (p2.t - p1.t) * u, p)
             }
             push(p2.x, p2.y, p2.t, p)
         }
@@ -122,25 +122,7 @@ class LiveInk(private val points: Samples, private val style: Style) {
         return segments(predicted = next != null && to == points.count)
     }
 
-    private var sx = 0.0
-    private var sy = 0.0
-
-    /** Centripetal Catmull-Rom between p1 and p2 at u in 0..1, into [sx], [sy]. */
-    private fun spline(p0: Sample, p1: Sample, p2: Sample, p3: Sample, u: Double) {
-        val t1 = max(sqrt(hypot(p1.x - p0.x, p1.y - p0.y)), 1e-6)
-        val t2 = t1 + max(sqrt(hypot(p2.x - p1.x, p2.y - p1.y)), 1e-6)
-        val t3 = t2 + max(sqrt(hypot(p3.x - p2.x, p3.y - p2.y)), 1e-6)
-        val t = t1 + u * (t2 - t1)
-        fun mix(a: Double, b: Double, ta: Double, tb: Double) = if (tb - ta < 1e-9) a else a + (b - a) * ((t - ta) / (tb - ta))
-        fun axis(a: Double, b: Double, c: Double, d: Double): Double {
-            val ab = mix(a, b, 0.0, t1)
-            val bc = mix(b, c, t1, t2)
-            val cd = mix(c, d, t2, t3)
-            return mix(mix(ab, bc, 0.0, t2), mix(bc, cd, t1, t3), t1, t2)
-        }
-        sx = axis(p0.x, p1.x, p2.x, p3.x)
-        sy = axis(p0.y, p1.y, p2.y, p3.y)
-    }
+    private val curve = Curve()
 
     private fun segments(predicted: Boolean): Pieces {
         val n = shown - 1
@@ -165,6 +147,30 @@ class LiveInk(private val points: Samples, private val style: Style) {
             out[o + 5] = if (predicted && i == n - 1) base * 0.6f else base
         }
         return Pieces(out, n)
+    }
+}
+
+/** Centripetal Catmull-Rom between p1 and p2 at u in 0..1, into [x], [y]. */
+internal class Curve {
+    var x = 0.0
+        private set
+    var y = 0.0
+        private set
+
+    fun at(p0: Sample, p1: Sample, p2: Sample, p3: Sample, u: Double) {
+        val t1 = max(sqrt(hypot(p1.x - p0.x, p1.y - p0.y)), 1e-6)
+        val t2 = t1 + max(sqrt(hypot(p2.x - p1.x, p2.y - p1.y)), 1e-6)
+        val t3 = t2 + max(sqrt(hypot(p3.x - p2.x, p3.y - p2.y)), 1e-6)
+        val t = t1 + u * (t2 - t1)
+        fun mix(a: Double, b: Double, ta: Double, tb: Double) = if (tb - ta < 1e-9) a else a + (b - a) * ((t - ta) / (tb - ta))
+        fun axis(a: Double, b: Double, c: Double, d: Double): Double {
+            val ab = mix(a, b, 0.0, t1)
+            val bc = mix(b, c, t1, t2)
+            val cd = mix(c, d, t2, t3)
+            return mix(mix(ab, bc, 0.0, t2), mix(bc, cd, t1, t3), t1, t2)
+        }
+        x = axis(p0.x, p1.x, p2.x, p3.x)
+        y = axis(p0.y, p1.y, p2.y, p3.y)
     }
 }
 
