@@ -48,6 +48,9 @@ rejection, and the ported brush.
   eraser, lasso (move, recolour, delete), undo and redo (ADR 0015).
 - **S Pen:** pressure, hover cursor, side button as eraser. Fingers pan and
   zoom; palm rules follow `penguard.js`.
+- **Speed:** paint finished strokes into the page off the UI thread. On the
+  Tab S8 the A0 trial needs about 2 ms for a real stroke, but 60-70 ms for a
+  5 s scribble, and the next stroke waits for it.
 - **Storage:** one folder per note: `note.ape`, `assets/`, `source.pdf`.
   Finished strokes go to an append-only journal at once; `note.ape` is
   replaced atomically. A killed app loses at most the stroke in progress.
@@ -147,7 +150,7 @@ cloud accounts, iPad, phones, Boox, tilt, audio.
 
 | # | Question | Needed by |
 |---|---|---|
-| 1 | Android version on the Tab S8 (Settings → About tablet → Software information) | A0 |
+| 1 | Answered 2026-12-23: SM-X700, Android 16, 120 Hz | A0 |
 | 2 | Application id: permanent once installed | A1 |
 | 3 | The host's token changes at every start, so the QR is scanned again each time. Accept, or remember a paired tablet (a change to ADR 0016 §6)? | A2 |
 | 4 | Which host receives notes when several run (one per folder, ADR 0007)? Proposed: the one whose QR was scanned | A2 |
