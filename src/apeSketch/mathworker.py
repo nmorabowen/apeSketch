@@ -9,7 +9,9 @@ sandbox's last wall; the scanner (``mathrender.check_source``) is the first.
   then kills the child (``TerminateProcess`` / ``SIGKILL``). A runaway
   compile cannot be stopped from inside Typst, but its process can: the
   renderer's lock is free the moment the call returns, and the next compile
-  starts a fresh child.
+  starts a fresh child. The child runs at the host's priority: the limits are
+  wall-clock, and below normal a busy PC gave it no processor time at all, so
+  it never started and every equation failed.
 - **Memory.** On Windows the child runs in a Job Object whose
   ``ProcessMemoryLimit`` is ``memory`` bytes: an allocation past it fails and
   Typst aborts. The job is also ``KILL_ON_JOB_CLOSE`` (the child dies with the
@@ -229,8 +231,7 @@ class Worker:
         ]
         flags = 0
         if sys.platform == "win32":
-            # No console window; a runaway compile yields to the host.
-            flags = subprocess.CREATE_NO_WINDOW | subprocess.BELOW_NORMAL_PRIORITY_CLASS
+            flags = subprocess.CREATE_NO_WINDOW
         try:
             proc = subprocess.Popen(
                 args,
