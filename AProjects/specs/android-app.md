@@ -147,7 +147,7 @@ cloud accounts, iPad, phones, Boox, tilt, audio.
 
 | # | Question | Needed by |
 |---|---|---|
-| 1 | Android version on the Tab S8 (Settings → About tablet → Software information) | A0 |
+| 1 | Answered 2026-12-23: SM-X700, Android 16, 120 Hz | A0 |
 | 2 | Application id: permanent once installed | A1 |
 | 3 | The host's token changes at every start, so the QR is scanned again each time. Accept, or remember a paired tablet (a change to ADR 0016 §6)? | A2 |
 | 4 | Which host receives notes when several run (one per folder, ADR 0007)? Proposed: the one whose QR was scanned | A2 |
