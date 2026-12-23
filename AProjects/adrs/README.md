@@ -26,6 +26,7 @@ Status: `Proposed` → `Accepted` → `Amended` / `Superseded`.
 | [0014](0014-single-suffix-ape-extension.md) | Single-suffix `.ape` extension, so ape* files open on double-click (amends 0008, 0013) | Proposed |
 | [0015](0015-per-device-undo-redo.md) | Per-device undo and redo, built from inverse ops | Proposed |
 | [0016](0016-shared-engineering-whiteboard.md) | apeSketch grows into the shared engineering whiteboard (amends 0002, 0004 §3, 0013 §5) | Accepted |
+| [0017](0017-android-app-tablet-owned-notes.md) | Native Android app: the tablet owns its notes (amends 0003, 0010) | Proposed |
 
 ## Template
 
