@@ -42,7 +42,8 @@ introducing façades produces circular imports.
    (inject `getScene/getTool/getScale/getTier`).
 3. **`ink.js` holds the ink engine** (done 2026-12-22; `widthAtSample`,
    `synthesizeDisplayPoints`, `paintStroke`, `applyTipCaps`,
-   scratch buffers) — pure functions, highest test value.
+   scratch buffers) — pure functions, highest test value. Its smooth brush is
+   `ribbon.js`, and `samples.js` reads samples and splines for both.
 4. **Medium seams:** `rule.js` (ADR 0009 subsystem — cleanest seam,
    ~97/123 refs already internal), `net.js` (ws + sync queue +
    `applyLocalOp` as a handler table), `sessions.js` (REST CRUD +
@@ -64,7 +65,7 @@ introducing façades produces circular imports.
   `selectedImageId`/`selectedTextId` + `syncLegacySelectionIds`) —
   collapse to the Set.
 - `normalizeCreateRect` vs `Sel.normalizeRect`; `drawPadlockAt` vs
-  `drawLockIcon`; `decimateForCommit` vs `decimatePoints`;
+  `drawLockIcon`;
   `avg`/`p95` ×3; inline blob-download vs `downloadBlob`;
   `projectOntoSegment`/`projectOntoLine` ~80% shared.
 - Design tokens: `board.html` `:root` re-declares what

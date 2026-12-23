@@ -11,6 +11,7 @@
 
 import { answersChanged, linkAnswer, namedAnswer } from "./answers.js";
 import { headPad, headSize, isDecorated, styleExtras } from "./linestyle.js";
+import { isRibbon, ribbonRadius, ribbonReach } from "../ribbon.js";
 import { erasable } from "./structure.js";
 
 const DEFAULT_STYLE = { color: "#111111", width: 2, kind: "pen" };
@@ -126,17 +127,30 @@ function pressureVaries(stroke) {
   return false;
 }
 
+/** Whether every sample is on one spot: a tap. */
+function isDot(pts) {
+  if (!pts.length) return false;
+  const { x, y } = xyOf(pts[0]);
+  return pts.every((p) => xyOf(p).x === x && xyOf(p).y === y);
+}
+
 function drawWidth(stroke) {
   const style = stroke.style || {};
   const base = style.width != null ? style.width : 2;
   const kind = style.kind || "pen";
   const tip = tipOf(style);
   const pts = stroke.points || [];
+  if (!isDecorated(style) && isRibbon(pts, style)) return 2 * ribbonReach(base);
   if (!pressureVaries(stroke) || pts.length < 2) {
     if (kind === "chalk") return base * CHALK_WIDTH_FACTOR;
     let pressure = pts.length ? pressureOf(pts[0]) : 0.5;
     if (isDecorated(style) && pts.length) pressure = pts.reduce((sum, p) => sum + pressureOf(p), 0) / pts.length;
+    if (isRibbon(pts, style)) return 2 * ribbonRadius(base, pressure);
     return widthAtPressure(base, pressure, kind, tip);
+  }
+  // A tap is a dot as wide as its hardest press.
+  if (isDot(pts)) {
+    return widthAtPressure(base, Math.max(...pts.map(pressureOf)), kind, tip);
   }
   let widest = 0;
   for (let i = 1; i < pts.length; i++) {
@@ -177,7 +191,17 @@ export function hostStrokeBox(stroke) {
 
 function halfWidth(stroke) {
   const width = (stroke.style && stroke.style.width) || 2;
-  return Math.max(width / 2, headPad(stroke.style, width));
+  const half = isRibbon(stroke.points, stroke.style) ? ribbonReach(width) : width / 2;
+  return Math.max(half, headPad(stroke.style, width));
+}
+
+/**
+ * How far from its samples a tap still lands on the ink: for a real pen's
+ * ribbon and for a dot, all of the drawn width; other ink is picked by its line.
+ */
+export function inkReach(stroke) {
+  const pts = stroke.points || [];
+  return isDot(pts) || isRibbon(pts, stroke.style) ? drawWidth(stroke) / 2 : 0;
 }
 
 function strokesOf(page) {
@@ -245,7 +269,7 @@ export default {
   orderBounds: hostStrokeBox,
 
   hit(stroke, x, y, radius) {
-    return strokeHitsPoint(stroke, x, y, radius);
+    return strokeHitsPoint(stroke, x, y, radius + inkReach(stroke));
   },
 
   eraseOp(id, pageId) {

@@ -1,4 +1,4 @@
-"""The ``stroke`` kind: ink, a polyline of pressure samples.
+"""The ``stroke`` kind: ink, a polyline of pressure samples (``_ribbon`` has the smooth brush).
 
 The object (``InkPoint``, ``StrokeStyle``, ``Stroke``), the width rules the
 export draws it with and its box is grown by, and its SVG and PDF renderers.
@@ -38,6 +38,14 @@ from apeSketch.kinds._render import (
     rgb,
     svg_color,
     xml_escape,
+)
+from apeSketch.kinds._ribbon import (
+    Circle,
+    ribbon_circles,
+    ribbon_path,
+    ribbon_radius,
+    ribbon_to_pdf,
+    ribbon_widest,
 )
 
 
@@ -280,13 +288,32 @@ def stroke_tip(stroke: Stroke) -> str:
     return tip if tip in {"round", "square", "chisel"} else "round"
 
 
+def is_ribbon(stroke: Stroke) -> bool:
+    """True for ink a real pen drew with the plain brush: round pen tip, pressure not constant.
+
+    It is drawn as one smooth ribbon (``_ribbon``), or when decorated as one
+    path of the ribbon's width. The board tells them apart the same way.
+    """
+    if (stroke.style.kind or "pen") != "pen" or stroke_tip(stroke) != "round":
+        return False
+    return any(p.pressure != stroke.points[0].pressure for p in stroke.points)
+
+
+def is_dot(stroke: Stroke) -> bool:
+    """True when every sample is on one spot: a tap, drawn as a filled circle."""
+    if not stroke.points:
+        return False
+    first = stroke.points[0]
+    return all(p.x == first.x and p.y == first.y for p in stroke.points)
+
+
 def pressure_varies(stroke: Stroke) -> bool:
     """True when the export draws the stroke segment by segment (pressure changes).
 
     A decorated stroke (dash, heads, closed) is one path so its pattern runs on;
-    it is drawn at its mean pressure instead.
+    it is drawn at its mean pressure instead. A ribbon is one shape.
     """
-    if stroke.style.decorated:
+    if stroke.style.decorated or is_ribbon(stroke):
         return False
     pressures = [pt.pressure for pt in stroke.points]
     if not pressures:
@@ -301,17 +328,25 @@ def uniform_stroke_width(stroke: Stroke) -> float:
         return stroke.style.width * CHALK_WIDTH_FACTOR
     if stroke.style.decorated and stroke.points:
         pressure = sum(p.pressure for p in stroke.points) / len(stroke.points)
+        if is_ribbon(stroke):
+            return 2 * ribbon_radius(stroke.style.width, pressure)
     else:
         pressure = stroke.points[0].pressure if stroke.points else 0.5
     return width_at_pressure(stroke.style.width, pressure, kind, stroke_tip(stroke))
 
 
 def stroke_draw_width(stroke: Stroke) -> float:
-    """The widest width the SVG export draws ``stroke`` with."""
+    """The widest width the SVG export draws ``stroke`` with (for a ribbon, can draw)."""
+    if is_ribbon(stroke) and not stroke.style.decorated:
+        return ribbon_widest(stroke.style.width)
     if not pressure_varies(stroke) or len(stroke.points) < 2:
         return uniform_stroke_width(stroke)
     kind = stroke.style.kind or "pen"
     tip = stroke_tip(stroke)
+    if is_dot(stroke):
+        return width_at_pressure(
+            stroke.style.width, max(p.pressure for p in stroke.points), kind, tip
+        )
     return max(
         width_at_pressure(stroke.style.width, (a.pressure + b.pressure) * 0.5, kind, tip)
         for a, b in zip(stroke.points, stroke.points[1:], strict=False)
@@ -348,7 +383,10 @@ def stroke_bbox(stroke: Stroke) -> BBox | None:
 
 @dataclass(frozen=True, slots=True)
 class StrokeShape:
-    """One thing the ink draws: a stroked polyline or a filled quad."""
+    """One thing the ink draws: a stroked polyline, a filled quad or a filled ribbon.
+
+    ``circles`` are the ribbon's; a dot has one.
+    """
 
     stroke_id: str
     kind: str
@@ -364,6 +402,19 @@ class StrokeShape:
     closed: bool = False
     fill: str | None = None
     heads: tuple[HeadPart, ...] = ()
+    circles: tuple[Circle, ...] = ()
+
+
+def _circles(stroke: Stroke) -> tuple[Circle, ...]:
+    """The circles of a stroke drawn as a dot or a ribbon; empty for any other."""
+    dot = is_dot(stroke)
+    if is_ribbon(stroke) and not stroke.style.decorated:
+        samples = [(p.x, p.y, p.t, p.pressure) for p in stroke.points]
+        circles = ribbon_circles(samples, stroke.style.width)
+        return (max(circles, key=lambda c: c.r),) if dot else tuple(circles)
+    if dot:
+        return (Circle(stroke.points[0].x, stroke.points[0].y, stroke_draw_width(stroke) / 2),)
+    return ()
 
 
 def stroke_shapes(stroke: Stroke) -> list[StrokeShape]:
@@ -376,6 +427,8 @@ def stroke_shapes(stroke: Stroke) -> list[StrokeShape]:
     color = stroke.style.color
     sid = stroke.stroke_id
     pts = stroke.points
+    if circles := _circles(stroke):
+        return [StrokeShape(sid, kind, tip, (), color, opacity, filled=True, circles=circles)]
     if not pressure_varies(stroke) or len(pts) < 2:
         style = stroke.style
         width = uniform_stroke_width(stroke)
@@ -434,15 +487,22 @@ def stroke_svg(stroke: Stroke, out: SvgOut) -> None:
     if not stroke.points:
         return
     for shape in stroke_shapes(stroke):
+        tag = "circle" if len(shape.circles) == 1 else "path"
         head = (
-            f'<path data-stroke-id="{xml_escape(shape.stroke_id)}" '
+            f'<{tag} data-stroke-id="{xml_escape(shape.stroke_id)}" '
             f'data-kind="{xml_escape(shape.kind)}" data-tip="{xml_escape(shape.tip)}"'
         )
         if shape.filled:
-            pts = [f"{x:.2f},{y:.2f}" for x, y in shape.points]
-            d = f"M{pts[0]} L{pts[1]} L{pts[2]} L{pts[3]} Z"
+            if tag == "circle":
+                x, y, radius = shape.circles[0]
+                geometry = f'cx="{x:.2f}" cy="{y:.2f}" r="{radius:.3f}"'
+            elif shape.circles:
+                geometry = f'd="{ribbon_path(shape.circles)}"'
+            else:
+                pts = [f"{x:.2f},{y:.2f}" for x, y in shape.points]
+                geometry = f'd="M{pts[0]} L{pts[1]} L{pts[2]} L{pts[3]} Z"'
             out.parts.append(
-                f'{head} d="{d}" fill="{svg_color(shape.color)}" stroke="none" '
+                f'{head} {geometry} fill="{svg_color(shape.color)}" stroke="none" '
                 f'fill-opacity="{shape.opacity}"/>'
             )
             continue
@@ -509,11 +569,14 @@ def stroke_pdf(stroke: Stroke, out: PdfOut) -> None:
             pdf.setFillColorRGB(*rgb(shape.color))
             pdf.setFillAlpha(alpha)
             path = pdf.beginPath()
-            path.moveTo(*shape.points[0])
-            for point in shape.points[1:]:
-                path.lineTo(*point)
-            path.close()
-            pdf.drawPath(path, stroke=0, fill=1)
+            if shape.circles:
+                ribbon_to_pdf(shape.circles, path)
+            else:
+                path.moveTo(*shape.points[0])
+                for point in shape.points[1:]:
+                    path.lineTo(*point)
+                path.close()
+            pdf.drawPath(path, stroke=0, fill=1, fillMode=1)  # nonzero; the default is even-odd
         elif len(shape.points) >= 2:
             pdf.setStrokeColorRGB(*rgb(shape.color))
             pdf.setStrokeAlpha(alpha)

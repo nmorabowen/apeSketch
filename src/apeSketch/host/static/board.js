@@ -19,11 +19,12 @@ import { typedAnswer } from "./kinds/answers.js";
 import { pointInBox as pointInImage, setBox } from "./kinds/box.js";
 import Kinds from "./kinds/index.js";
 import { styleExtras } from "./kinds/linestyle.js";
-import { createLiveInk, guessNext, paintStroke, synthesizeDisplayPoints, trustNext, widthAtSample } from "./ink.js";
+import { createLiveInk, guessNext, joinBoxes, paintStroke, synthesizeDisplayPoints, trustNext, widthAtSample } from "./ink.js";
 import {
   bboxHitsCircle,
   dist2,
   distPointSeg2,
+  inkReach,
   pointAsList,
   strokeBBox,
 } from "./kinds/stroke.js";
@@ -197,7 +198,7 @@ import { createViewSuggestions } from "./viewsuggestions.js";
    * Packed open-stroke capture buffer (IQ-1).
    * @type {null | {
    *   strokeId: string,
-   *   raw: Float32Array,
+   *   raw: Float64Array,
    *   rawCount: number,
    *   flushedCount: number,
    *   lastSampleKey: string,
@@ -1925,16 +1926,6 @@ import { createViewSuggestions } from "./viewsuggestions.js";
     if (openStroke) screenCtx.drawImage(liveLayer, x, y, w, h, x, y, w, h);
   }
 
-  function joinBoxes(a, b) {
-    if (!a || !b) return a || b;
-    return {
-      minX: Math.min(a.minX, b.minX),
-      minY: Math.min(a.minY, b.minY),
-      maxX: Math.max(a.maxX, b.maxX),
-      maxY: Math.max(a.maxY, b.maxY),
-    };
-  }
-
   function openStrokeStyle() {
     const page = documentState && documentState.pages ? documentState.pages[pageId()] : null;
     const stroke = page && page.strokes && page.strokes[openStroke.strokeId];
@@ -2002,7 +1993,7 @@ import { createViewSuggestions } from "./viewsuggestions.js";
   function createOpenStroke(strokeId) {
     return {
       strokeId,
-      raw: new Float32Array(OPEN_STROKE_INITIAL * 4),
+      raw: new Float64Array(OPEN_STROKE_INITIAL * 4), // 32 bits round the times of a page open for a day
       rawCount: 0,
       flushedCount: 0,
       lastSampleKey: "",
@@ -2013,7 +2004,7 @@ import { createViewSuggestions } from "./viewsuggestions.js";
 
 
   function growOpenStroke(os) {
-    const next = new Float32Array(os.raw.length * 2);
+    const next = new Float64Array(os.raw.length * 2);
     next.set(os.raw);
     os.raw = next;
   }
@@ -4944,11 +4935,12 @@ import { createViewSuggestions } from "./viewsuggestions.js";
     };
   }
 
-  function drawStrokePoints(points, style, opts) {
-    paintStroke((opts && opts.ctx) || ctx, points, style, opts);
+  function drawStroke(stroke, target) {
+    paintStroke(target, stroke.points || [], strokeStyleOf(stroke), { open: stroke.open });
   }
 
   function runsFromAlive(points, alive) {
+    if (points.length === 1) return alive[0] ? [points] : []; // a dot
     const runs = [];
     let run = [];
     for (let i = 0; i < points.length; i++) {
@@ -5335,7 +5327,7 @@ import { createViewSuggestions } from "./viewsuggestions.js";
         for (const sid of seg.ids) {
           const stroke = page.strokes[sid];
           if (!stroke) continue;
-          drawStrokePoints(stroke.points || [], strokeStyleOf(stroke), { ctx: layer.ctx });
+          drawStroke(stroke, layer.ctx);
         }
       }
     }
@@ -5373,7 +5365,7 @@ import { createViewSuggestions } from "./viewsuggestions.js";
     applyWorldTransform(layer.ctx);
     for (const sid of inkAppend) {
       const stroke = page.strokes[sid];
-      if (stroke) drawStrokePoints(stroke.points || [], strokeStyleOf(stroke), { ctx: layer.ctx });
+      if (stroke) drawStroke(stroke, layer.ctx);
     }
     inkAppend = [];
     inkDirty = false;
@@ -5386,8 +5378,8 @@ import { createViewSuggestions } from "./viewsuggestions.js";
     if (page) {
       for (const sid of strokeIdsOf(page)) {
         const stroke = page.strokes[sid];
-        if (!stroke || !stroke.points || stroke.points.length < 2) continue;
-        const bb = strokeBBox(stroke, 0);
+        if (!stroke || !stroke.points || !stroke.points.length) continue;
+        const bb = strokeBBox(stroke, inkReach(stroke));
         const x0 = Math.floor(bb.minX / SPATIAL_CELL);
         const x1 = Math.floor(bb.maxX / SPATIAL_CELL);
         const y0 = Math.floor(bb.minY / SPATIAL_CELL);
@@ -5427,9 +5419,10 @@ import { createViewSuggestions } from "./viewsuggestions.js";
     return ids;
   }
 
-  function decimateForCommit(points) {
+  /** Thin samples closer than the eye sees at `scale` (screen px per page px). */
+  function decimateForCommit(points, scale = 1) {
     if (!points || points.length <= 2) return points;
-    const min2 = MIN_POINT_DIST * MIN_POINT_DIST;
+    const min2 = (MIN_POINT_DIST / Math.max(scale, 1)) ** 2;
     const out = [points[0]];
     let last = points[0];
     const lastIdx = points.length - 1;
@@ -5451,25 +5444,6 @@ import { createViewSuggestions } from "./viewsuggestions.js";
       }
     }
     out.push(points[lastIdx]);
-    return out.length >= 2 ? out : points;
-  }
-
-
-  function decimatePoints(points) {
-    if (!points || points.length <= 2) return points;
-    const min2 = MIN_POINT_DIST * MIN_POINT_DIST;
-    const out = [points[0]];
-    let last = points[0];
-    for (let i = 1; i < points.length - 1; i++) {
-      const p = points[i];
-      const dx = p[0] - last[0];
-      const dy = p[1] - last[1];
-      if (dx * dx + dy * dy >= min2) {
-        out.push(p);
-        last = p;
-      }
-    }
-    out.push(points[points.length - 1]);
     return out.length >= 2 ? out : points;
   }
 
@@ -5532,7 +5506,7 @@ import { createViewSuggestions } from "./viewsuggestions.js";
       } else {
         for (const sid of seg.ids) {
           const stroke = page.strokes[sid];
-          if (stroke) drawStrokePoints(stroke.points || [], strokeStyleOf(stroke));
+          if (stroke) drawStroke(stroke, ctx);
         }
         inkRun += 1;
       }
@@ -5544,7 +5518,7 @@ import { createViewSuggestions } from "./viewsuggestions.js";
         const alive = partialSession.alive.get(sid);
         const runs = cachedPartialRuns(sid, orig, alive);
         const style = strokeStyleOf(orig);
-        for (const run of runs) drawStrokePoints(run, style, { fast: true });
+        for (const run of runs) paintStroke(ctx, run, style, { fast: true });
       }
     }
     baseFrameValid = true;
@@ -6271,7 +6245,7 @@ import { createViewSuggestions } from "./viewsuggestions.js";
     const end = openStroke.rawCount;
     if (end <= start) return;
     let points = packedRangeToList(openStroke.raw, start, end);
-    if (USE_DECIMATE) points = decimateForCommit(points);
+    if (USE_DECIMATE) points = decimateForCommit(points, view.scale);
     openStroke.flushedCount = end;
     if (!points.length) return;
     sendOp({
@@ -6329,7 +6303,7 @@ import { createViewSuggestions } from "./viewsuggestions.js";
 
   function adoptStrokeIntoSession(sid, stroke) {
     if (!partialSession || partialSession.originals.has(sid)) return false;
-    if (!stroke || !stroke.points || stroke.points.length < 2) return false;
+    if (!stroke || !stroke.points || !stroke.points.length) return false;
     const points = stroke.points.map(pointAsList);
     partialSession.originals.set(sid, {
       points,
@@ -6469,10 +6443,7 @@ import { createViewSuggestions } from "./viewsuggestions.js";
       const orig = originals.get(sid);
       if (!orig) continue;
       const flags = alive.get(sid);
-      let runs = runsFromAlive(orig.points, flags);
-      if (USE_DECIMATE) {
-        runs = runs.map((run) => decimatePoints(run));
-      }
+      const runs = runsFromAlive(orig.points, flags);
 
       if (runs.length === 0) {
         outOps.push({ op: "erase_stroke", stroke_id: sid, page_id: pageId() });

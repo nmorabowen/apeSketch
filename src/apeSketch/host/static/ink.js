@@ -4,66 +4,14 @@
  */
 
 import { dashArray, drawHeads, endDirection, headParts, isDecorated } from "./kinds/linestyle.js";
-
-export function strokeLen(points) {
-  if (!points) return 0;
-  if (points.packed) return points.count | 0;
-  return points.length;
-}
+import { createRibbon, isRibbon, ribbonRadius, ribbonStyle } from "./ribbon.js";
+import { catmullCentripetal, distPts, strokeAt, strokeLen } from "./samples.js";
 
 const _ptA = { x: 0, y: 0, t: 0, pressure: 0.5 };
 const _ptB = { x: 0, y: 0, t: 0, pressure: 0.5 };
 
-function strokeAt(points, i, out) {
-  if (points.packed) {
-    const o = i * 4;
-    out.x = points.packed[o];
-    out.y = points.packed[o + 1];
-    out.t = points.packed[o + 2];
-    out.pressure = points.packed[o + 3];
-    return out;
-  }
-  const p = points[i];
-  if (Array.isArray(p)) {
-    out.x = p[0];
-    out.y = p[1];
-    out.t = p[2] || 0;
-    out.pressure = p.length > 3 ? p[3] : 0.5;
-  } else {
-    out.x = p.x;
-    out.y = p.y;
-    out.t = p.t || 0;
-    out.pressure = typeof p.pressure === "number" ? p.pressure : 0.5;
-  }
-  return out;
-}
-
 function brushTable() {
-  return globalThis.apeSketchBrush || {
-    USE_INK_PREDICT: true,
-    SPEED_REF: 3,
-    SPLIT_PX: 3,
-    STEP_PX: 1.5,
-    MAX_SPLITS: 8,
-    PREDICT_MS: 16,
-    PREDICT_MAX_PX: 8,
-    NATIVE_MAX_PX: 24,
-    pen: {
-      round: { pressure: [0.35, 1.3], velocity: -0.15, inertia: 1 },
-      square: { pressure: [0.4, 1.2], velocity: -0.1, inertia: 1 },
-      chisel: { pressure: [0.5, 1.0], velocity: -0.05, inertia: 1 },
-    },
-    fountain: {
-      round: { pressure: [0.45, 1.8], velocity: -0.2, inertia: 0.35 },
-      square: { pressure: [0.45, 1.8], velocity: -0.2, inertia: 0.35 },
-      chisel: { pressure: [0.45, 1.8], velocity: -0.15, inertia: 0.35 },
-    },
-    chalk: {
-      round: { pressure: [0.55, 1.05], velocity: -0.08, inertia: 1 },
-      square: { pressure: [0.55, 1.05], velocity: -0.08, inertia: 1 },
-      chisel: { pressure: [0.55, 1.05], velocity: -0.06, inertia: 1 },
-    },
-  };
+  return globalThis.apeSketchBrush;
 }
 
 function brushConfig(kind, tip) {
@@ -95,7 +43,6 @@ const _c0 = { x: 0, y: 0, t: 0, pressure: 0.5 };
 const _c1 = { x: 0, y: 0, t: 0, pressure: 0.5 };
 const _c2 = { x: 0, y: 0, t: 0, pressure: 0.5 };
 const _c3 = { x: 0, y: 0, t: 0, pressure: 0.5 };
-const _cr = { x: 0, y: 0 };
 
 function synthPush(x, y, t, pressure) {
   const need = (synth.count + 1) * 4;
@@ -110,46 +57,6 @@ function synthPush(x, y, t, pressure) {
   synth.packed[o + 2] = t;
   synth.packed[o + 3] = pressure;
   synth.count += 1;
-}
-
-function distPts(a, b) {
-  return Math.hypot(b.x - a.x, b.y - a.y);
-}
-
-const _mA1 = { x: 0, y: 0 };
-const _mA2 = { x: 0, y: 0 };
-const _mA3 = { x: 0, y: 0 };
-const _mB1 = { x: 0, y: 0 };
-const _mB2 = { x: 0, y: 0 };
-
-function mix2(ax, ay, bx, by, ta, tb, tq, out) {
-  if (Math.abs(tb - ta) < 1e-9) {
-    out.x = ax;
-    out.y = ay;
-    return out;
-  }
-  const u = (tq - ta) / (tb - ta);
-  out.x = ax + (bx - ax) * u;
-  out.y = ay + (by - ay) * u;
-  return out;
-}
-
-/** Centripetal Catmull-Rom between p1 and p2; t in [0,1]. Writes _cr. */
-function catmullCentripetal(p0, p1, p2, p3, t) {
-  const d01 = Math.pow(distPts(p0, p1), 0.5);
-  const d12 = Math.pow(distPts(p1, p2), 0.5);
-  const d23 = Math.pow(distPts(p2, p3), 0.5);
-  const t0 = 0;
-  const t1 = t0 + Math.max(d01, 1e-6);
-  const t2 = t1 + Math.max(d12, 1e-6);
-  const t3 = t2 + Math.max(d23, 1e-6);
-  const tt = t1 + t * (t2 - t1);
-  mix2(p0.x, p0.y, p1.x, p1.y, t0, t1, tt, _mA1);
-  mix2(p1.x, p1.y, p2.x, p2.y, t1, t2, tt, _mA2);
-  mix2(p2.x, p2.y, p3.x, p3.y, t2, t3, tt, _mA3);
-  mix2(_mA1.x, _mA1.y, _mA2.x, _mA2.y, t0, t2, tt, _mB1);
-  mix2(_mA2.x, _mA2.y, _mA3.x, _mA3.y, t1, t3, tt, _mB2);
-  return mix2(_mB1.x, _mB1.y, _mB2.x, _mB2.y, t1, t2, tt, _cr);
 }
 
 function controlAt(points, i, n, extra, out) {
@@ -257,9 +164,9 @@ function synthesizeRange(points, opts, from, to, pressure) {
     }
     for (let s = 1; s <= splits; s++) {
       const u = s / splits;
-      if (splits > 1) catmullCentripetal(_c0, _c1, _c2, _c3, u);
-      const x = splits > 1 ? _cr.x : _c1.x + (_c2.x - _c1.x) * u;
-      const y = splits > 1 ? _cr.y : _c1.y + (_c2.y - _c1.y) * u;
+      const c = splits > 1 ? catmullCentripetal(_c0, _c1, _c2, _c3, u) : null;
+      const x = c ? c.x : _c1.x + (_c2.x - _c1.x) * u;
+      const y = c ? c.y : _c1.y + (_c2.y - _c1.y) * u;
       const t = _c1.t + (_c2.t - _c1.t) * u;
       const pr = pDisp;
       if (s === splits) {
@@ -330,9 +237,16 @@ function drawDecoratedStroke(points, style, target) {
     xy.push([p.x, p.y]);
     sumP += p.pressure;
   }
-  const width = widthAtSample(style.width, sumP / n, 0, kind, tip);
+  // A real pen's line is as wide as its ribbon, so a head does not thin it.
+  const width = isRibbon(points, style)
+    ? 2 * ribbonRadius(style.width, meanPressure(points))
+    : widthAtSample(style.width, sumP / n, 0, kind, tip);
   const alpha = kind === "chalk" ? 0.7 : 1;
   const closed = !!style.closed && n >= 3;
+  if (onOneSpot(points)) {
+    dot(target, xy[0][0], xy[0][1], width / 2, style.color, alpha);
+    return;
+  }
   target.save();
   target.globalAlpha = alpha;
   applyTipCaps(target, tip);
@@ -363,16 +277,142 @@ function drawDecoratedStroke(points, style, target) {
   }
 }
 
-/** Paint a whole stroke. `opts.fast` is the plain look strokes have while drawn. */
-export function paintStroke(target, points, style, opts) {
-  const fast = !!(opts && opts.fast);
-  if (!fast && isDecorated(style)) {
-    drawDecoratedStroke(points, style, target);
+function meanPressure(points) {
+  const n = strokeLen(points);
+  let sum = 0;
+  for (let i = 0; i < n; i++) sum += strokeAt(points, i, _ptA).pressure;
+  return sum / n;
+}
+
+/** Whether every sample from `from` on is where the first one is. */
+function onOneSpot(points, from = 1) {
+  const { x, y } = strokeAt(points, 0, _ptA);
+  for (let i = from; i < strokeLen(points); i++) {
+    const p = strokeAt(points, i, _ptA);
+    if (p.x !== x || p.y !== y) return false;
+  }
+  return true;
+}
+
+function dot(target, x, y, r, color, alpha) {
+  target.fillStyle = color;
+  target.globalAlpha = alpha;
+  target.beginPath();
+  target.arc(x, y, r, 0, Math.PI * 2);
+  target.fill();
+  target.globalAlpha = 1;
+}
+
+/** A tap: a dot as wide as the brush at its hardest press (a line would paint nothing). */
+function paintDot(target, points, style, fast) {
+  const n = strokeLen(points);
+  let press = 0;
+  for (let i = 0; i < n; i++) press = Math.max(press, strokeAt(points, i, _ptA).pressure);
+  const { x, y } = _ptA;
+  const kind = fast && style.kind === "chalk" ? "pen" : style.kind || "pen";
+  const w = widthAtSample(style.width, press, 0, kind, style.tip || "round");
+  if (kind === "chalk") {
+    for (const pass of CHALK_PASSES) dot(target, x + pass.ox, y + pass.oy, (w * pass.wMul) / 2, style.color, pass.a);
+  } else {
+    dot(target, x, y, w / 2, style.color, kind === "fountain" ? 0.92 : 1);
+  }
+  return { minX: x - w, minY: y - w, maxX: x + w, maxY: y + w };
+}
+
+/** Hulls filled as one path: the cost of filling a path grows with its square. */
+const HULLS_PER_FILL = 64;
+
+/**
+ * Fill the ribbon through circles `from` .. `to - 1` of `data`; returns its
+ * bounds or null. Every piece winds the same way, so overlaps add up under the
+ * nonzero rule and leave no holes; neighbouring paths share a circle, and as the
+ * ink is opaque only an edge pixel or two darkens there. Circles that differ less than
+ * `slack` px from the last one drawn are passed over: a pen held still piles up
+ * thousands on one spot, too slow to fill in every live frame.
+ */
+function paintRibbon(target, data, from, to, color, slack = 0) {
+  if (from >= to) return null;
+  target.fillStyle = color;
+  target.globalAlpha = 1;
+  target.beginPath();
+  if (to - from === 1) circle(target, data, from * 3);
+  let a = from * 3;
+  let hulls = 0;
+  const end = (to - 1) * 3;
+  for (let o = a + 3; o <= end; o += 3) {
+    const change = slack && Math.hypot(data[o] - data[a], data[o + 1] - data[a + 1]) + Math.abs(data[o + 2] - data[a + 2]);
+    if (change < slack && o < end) continue;
+    if (hulls === HULLS_PER_FILL) {
+      target.fill();
+      target.beginPath();
+      hulls = 0;
+    }
+    hull(target, data, a, o);
+    hulls += 1;
+    a = o;
+  }
+  target.fill();
+  const box = { minX: Infinity, minY: Infinity, maxX: -Infinity, maxY: -Infinity };
+  for (let o = from * 3; o < to * 3; o += 3) {
+    const r = data[o + 2];
+    box.minX = Math.min(box.minX, data[o] - r);
+    box.minY = Math.min(box.minY, data[o + 1] - r);
+    box.maxX = Math.max(box.maxX, data[o] + r);
+    box.maxY = Math.max(box.maxY, data[o + 1] + r);
+  }
+  return box;
+}
+
+function circle(target, data, o) {
+  target.moveTo(data[o] + data[o + 2], data[o + 1]);
+  target.arc(data[o], data[o + 1], data[o + 2], 0, Math.PI * 2);
+  target.closePath();
+}
+
+/** The outline around the circles at `a` and `b`: an arc on each and their common tangents. */
+function hull(target, data, a, b) {
+  const dx = data[b] - data[a];
+  const dy = data[b + 1] - data[a + 1];
+  const ra = data[a + 2];
+  const rb = data[b + 2];
+  const d = Math.hypot(dx, dy);
+  if (d <= Math.abs(ra - rb) + 1e-4) {
+    circle(target, data, ra > rb ? a : b);
     return;
   }
-  const display = synthesizeDisplayPoints(points, { kind: style.kind, tip: style.tip });
-  paintDisplay(target, display, style, fast);
+  const along = Math.atan2(dy, dx);
+  const open = Math.acos((ra - rb) / d);
+  target.moveTo(data[b] + rb * Math.cos(along - open), data[b + 1] + rb * Math.sin(along - open));
+  target.arc(data[b], data[b + 1], rb, along - open, along + open);
+  target.arc(data[a], data[a + 1], ra, along + open, along - open + Math.PI * 2);
+  target.closePath();
 }
+
+/**
+ * Paint a whole stroke. `opts.fast` is the plain look strokes have while drawn;
+ * `opts.open` says that its pen has not lifted yet (someone else's live ink).
+ */
+export function paintStroke(target, points, style, opts) {
+  const fast = !!(opts && opts.fast);
+  if (!strokeLen(points)) return;
+  if (!fast && isDecorated(style)) {
+    drawDecoratedStroke(points, style, target);
+  } else if (isRibbon(points, style)) {
+    const ribbon = createRibbon();
+    ribbon.update(points, style.width, null, !(opts && opts.open));
+    paintRibbon(target, ribbon.data, 0, ribbon.count, style.color);
+  } else if (onOneSpot(points)) {
+    paintDot(target, points, style, fast);
+  } else {
+    paintDisplay(target, synthesizeDisplayPoints(points, { kind: style.kind, tip: style.tip }), style, fast);
+  }
+}
+
+const CHALK_PASSES = [
+  { ox: 0, oy: 0, wMul: 1.7, a: 0.38 },
+  { ox: 0.8, oy: -0.6, wMul: 1.1, a: 0.28 },
+  { ox: -0.7, oy: 0.5, wMul: 0.9, a: 0.22 },
+];
 
 function paintDisplay(target, display, style, fast) {
   const kind = style.kind || "pen";
@@ -389,12 +429,7 @@ function paintDisplay(target, display, style, fast) {
   if (renderKind === "chalk") {
     applyTipCaps(target, tip);
     target.strokeStyle = style.color;
-    const passDefs = [
-      { ox: 0, oy: 0, wMul: 1.7, a: 0.38 },
-      { ox: 0.8, oy: -0.6, wMul: 1.1, a: 0.28 },
-      { ox: -0.7, oy: 0.5, wMul: 0.9, a: 0.22 },
-    ];
-    for (const pass of passDefs) {
+    for (const pass of CHALK_PASSES) {
       for (let i = 1; i < n; i++) {
         const a = strokeAt(display, i - 1, _ptA);
         const b = strokeAt(display, i, _ptB);
@@ -469,38 +504,103 @@ function boundsOf(display, style) {
   return { minX: minX - pad, minY: minY - pad, maxX: maxX + pad, maxY: maxY + pad };
 }
 
+/** How much a live ribbon may differ from the finished one (page px). */
+const LIVE_SLACK_PX = 0.1;
+
+/** The box around two boxes, either of which may be null. */
+export function joinBoxes(a, b) {
+  if (!a || !b) return a || b;
+  return {
+    minX: Math.min(a.minX, b.minX),
+    minY: Math.min(a.minY, b.minY),
+    maxX: Math.max(a.maxX, b.maxX),
+    maxY: Math.max(a.maxY, b.maxY),
+  };
+}
+
 /**
  * The stroke being drawn, painted once per piece instead of whole every frame.
  *
  * A curve segment depends on the point after its end, so all but the last two
  * segments never change again: `settle` paints those onto a layer that keeps
- * them, and `tail` paints the rest, prediction included, where the caller can
- * wipe it next frame. Together they paint exactly what paintStroke would.
+ * them, and then `tail` paints the rest, prediction included, where the caller
+ * can wipe it next frame. Together they paint what paintStroke would.
+ *
+ * A stroke is a ribbon (ribbon.js) from the first sample whose pressure
+ * differs. What the plain brush settled before that comes off the layer.
  */
 export function createLiveInk() {
-  let settled = 0; // segments already on the layer
-  let pressure = null; // smoothed pressure where they end
+  let settled; // segments already on the layer; circles, for a ribbon
+  let pressure; // smoothed pressure where they end
+  let ribbon;
+  let seen; // samples looked at so far
+  let still; // they are all on one spot
+  let inked; // bounds of the plain pieces on the layer
+  const reset = () => {
+    settled = 0;
+    pressure = null;
+    ribbon = null;
+    seen = 0;
+    still = true;
+    inked = null;
+  };
+  reset();
   const piece = (points, style, to, next) =>
     synthesizeRange(points, { kind: style.kind, tip: style.tip, next }, settled, to, pressure);
+
+  function look(target, points, style) {
+    const n = strokeLen(points);
+    if (still) still = onOneSpot(points, seen);
+    if (!ribbon && ribbonStyle(style)) {
+      const first = strokeAt(points, 0, _ptA).pressure;
+      for (let i = seen; i < n && !ribbon; i++) {
+        if (strokeAt(points, i, _ptA).pressure !== first) ribbon = createRibbon();
+      }
+      if (ribbon && settled) {
+        target.save();
+        target.setTransform(1, 0, 0, 1, 0, 0);
+        target.clearRect(0, 0, target.canvas.width, target.canvas.height);
+        target.restore();
+        settled = 0;
+      }
+    }
+    seen = n;
+  }
+
   return {
-    reset() {
-      settled = 0;
-      pressure = null;
-    },
-    /** Paint what became final since the last call; returns its bounds or null. */
+    reset,
+    /** Paint what became final since the last call; returns the bounds of what changed or null. */
     settle(target, points, style) {
+      if (!strokeLen(points)) return null;
+      const plain = !ribbon;
+      look(target, points, style);
+      if (ribbon) {
+        ribbon.update(points, style.width);
+        const wiped = plain ? inked : null;
+        if (ribbon.settled <= settled) return wiped;
+        const box = paintRibbon(target, ribbon.data, Math.max(settled - 1, 0), ribbon.settled, style.color, LIVE_SLACK_PX);
+        settled = ribbon.settled;
+        return joinBoxes(wiped, box);
+      }
       const to = strokeLen(points) - 2;
-      if (to <= settled) return null;
+      if (still || to <= settled) return null;
       const display = piece(points, style, to, null);
       paintDisplay(target, display, style, true);
       settled = to;
       pressure = display.pressure;
-      return boundsOf(display, style);
+      const box = boundsOf(display, style);
+      inked = joinBoxes(inked, box);
+      return box;
     },
     /** Paint the rest, up to the predicted point `next` if any; returns its bounds or null. */
     tail(target, points, style, next) {
       const n = strokeLen(points);
       if (n < 1) return null;
+      if (ribbon) {
+        ribbon.update(points, style.width, next);
+        return paintRibbon(target, ribbon.data, Math.max(settled - 1, 0), ribbon.count, style.color, LIVE_SLACK_PX);
+      }
+      if (still && !next) return paintDot(target, points, style, true);
       const display = piece(points, style, n - 1 + (next ? 1 : 0), next);
       paintDisplay(target, display, style, true);
       return boundsOf(display, style);

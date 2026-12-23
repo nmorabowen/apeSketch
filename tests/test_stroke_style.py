@@ -189,8 +189,10 @@ def test_end_direction_points_out_of_the_line() -> None:
 
 def test_decorated_stroke_is_one_shape_even_with_varying_pressure() -> None:
     pts = tuple(InkPoint(10.0 * i, 0.0, float(i), 0.1 + 0.15 * i) for i in range(6))
-    plain = Stroke(stroke_id="p", points=list(pts), style=StrokeStyle())
-    dashed = Stroke(stroke_id="d", points=list(pts), style=StrokeStyle(dash="dashed"))
+    plain = Stroke(stroke_id="p", points=list(pts), style=StrokeStyle(tip="square"))
+    dashed = Stroke(
+        stroke_id="d", points=list(pts), style=StrokeStyle(tip="square", dash="dashed")
+    )
     assert len(stroke_shapes(plain)) > 1
     (shape,) = stroke_shapes(dashed)
     assert shape.dash and len(shape.points) == 6

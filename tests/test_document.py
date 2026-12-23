@@ -123,7 +123,7 @@ def test_svg_pressure_varying_width() -> None:
         BeginStroke(
             stroke_id="press",
             author="t",
-            style=StrokeStyle(color="#112233", width=2.0, kind="pen", tip="round"),
+            style=StrokeStyle(color="#112233", width=2.0, kind="pen", tip="square"),
         )
     )
     doc.apply(

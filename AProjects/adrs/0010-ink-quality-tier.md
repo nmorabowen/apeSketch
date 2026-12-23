@@ -67,3 +67,33 @@ live stroke reaches the screen.
 - **Prediction** uses the browser's (`getPredictedEvents`), else the straight
   guess. Caps are in screen px, and a tip nothing confirms is taken back after
   50 ms.
+
+## Amendment A2 — a real pen paints one smooth ribbon (2026-12-23)
+
+Written with the S Pen, the board felt fine but less polished than a native
+notes app: the line showed the digitizer's jitter, and its ends were blunt.
+
+- **The smooth brush** (`ribbon.js`; its numbers are `apeSketchBrush.ribbon` in
+  `brush.js`). Samples are averaged over a symmetric window, no sample moving
+  more than 0.5 page px, so the line gains no lag and keeps its corners. The
+  stroke is the filled hull of a line of circles. Its ends taper by pen speed: a
+  slow stop stays round, a flick runs out fine.
+- **Who gets it:** kind pen, tip round, and pressures that are not all equal.
+  Mouse, finger and agent strokes have constant pressure and keep their look, as
+  do the other kinds and tips. A dashed, headed or closed pen stroke is drawn at
+  the ribbon's width for its mean pressure.
+- **A tap is a dot** in every brush. It used to draw nothing.
+- **Exports draw the same brush** (`kinds/_ribbon.py`). This replaces "SVG export
+  may stay per-segment" for these strokes. `tests/test_ribbon.py` compares the
+  two implementations, so change both together.
+- **The Document is unchanged:** raw samples, no new field. Old pen strokes
+  therefore look slightly different when opened. Thinning at commit now follows
+  the zoom, so strokes written zoomed in keep more samples.
+- **Pieces (A1) stay.** A ribbon settles circles instead of segments. Fill at
+  most 64 hulls per path: one path for a 5 s scribble froze the page for a third
+  of a second, which the benches, with 180-sample strokes, do not show.
+
+Accepted for now: an end cut by the partial eraser tapers as if flicked, because
+the samples next to the cut are fast. A blunt cut would need a mark in the
+Document. A cut piece of a few samples that share one pressure falls back to the
+plain brush.
