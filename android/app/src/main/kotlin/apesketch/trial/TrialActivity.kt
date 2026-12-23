@@ -85,9 +85,24 @@ class TrialActivity : Activity() {
         next.prediction = predict.isChecked
         surface = next
         page.addView(next.view, FrameLayout.LayoutParams(MATCH_PARENT, MATCH_PARENT))
-        next.view.post {
-            val hz = next.view.display?.refreshRate ?: 0f
+    }
+
+    /** The screen's rate now: the system may lower it, and a film at 60 Hz proves nothing. */
+    private val showRate = object : Runnable {
+        override fun run() {
+            val hz = page.display?.refreshRate ?: 0f
             info.text = "${Build.MODEL} · Android ${Build.VERSION.RELEASE} · %.0f Hz".format(hz)
+            page.postDelayed(this, 1000)
         }
+    }
+
+    override fun onResume() {
+        super.onResume()
+        page.post(showRate)
+    }
+
+    override fun onPause() {
+        page.removeCallbacks(showRate)
+        super.onPause()
     }
 }

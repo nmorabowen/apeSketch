@@ -8,7 +8,7 @@ import kotlin.math.sqrt
 
 /** Samples as `x, y, t, pressure`, packed as floats like the board's open stroke. */
 class Samples(capacity: Int = 256) {
-    var data = FloatArray(capacity * 4)
+    var data = FloatArray(max(capacity, 1) * 4)
         private set
     var count = 0
         private set
@@ -48,6 +48,11 @@ class Pieces(val data: FloatArray, val count: Int) {
  * Not ported: chalk and the chisel tip (they do not paint single lines).
  */
 class LiveInk(private val points: Samples, private val style: Style) {
+    init {
+        require(style.kind == "pen" || style.kind == "fountain") { "brush not ported: ${style.kind}" }
+        require(style.tip == "round" || style.tip == "square") { "tip not ported: ${style.tip}" }
+    }
+
     private var settled = 0
     private var pressure = Double.NaN
 

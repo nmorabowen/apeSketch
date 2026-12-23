@@ -3,7 +3,6 @@ package apesketch.trial
 import android.annotation.SuppressLint
 import android.content.Context
 import android.graphics.Canvas
-import android.graphics.Color
 import android.graphics.Matrix
 import android.view.MotionEvent
 import android.view.View
@@ -15,11 +14,14 @@ import androidx.ink.brush.Brush
 import androidx.ink.brush.StockBrushes
 import androidx.ink.rendering.android.canvas.CanvasStrokeRenderer
 import androidx.ink.strokes.Stroke
-import androidx.input.motionprediction.MotionEventPredictor
 
-/** Google's ink library with its own pressure pen: the yardstick for [OurInk]. */
+/**
+ * Google's ink library with its own pressure pen: the yardstick for [OurInk].
+ * Its prediction is not capped as ours is, so compare with prediction off too.
+ */
 @SuppressLint("ViewConstructor", "ClickableViewAccessibility")
-class GoogleInk(context: Context) : FrameLayout(context), InkSurface, InProgressStrokesFinishedListener {
+class GoogleInk(context: Context) :
+    FrameLayout(context), InkSurface, PenInput.Listener, InProgressStrokesFinishedListener {
     override val view get() = this
     override var prediction = true
 
@@ -27,30 +29,41 @@ class GoogleInk(context: Context) : FrameLayout(context), InkSurface, InProgress
     private val renderer = CanvasStrokeRenderer.create()
     private val brush = Brush.createWithColorIntArgb(
         family = StockBrushes.pressurePen(),
-        colorIntArgb = Color.rgb(17, 17, 17),
-        size = 2f * resources.displayMetrics.density,
+        colorIntArgb = OurInk.INK,
+        size = OurInk.WIDTH.toFloat() * resources.displayMetrics.density,
         epsilon = 0.1f,
     )
-    private val predictor = MotionEventPredictor.newInstance(this)
-    private var pen = -1
     private var stroke: InProgressStrokeId? = null
 
     private val paper = object : View(context) {
         override fun onDraw(canvas: Canvas) {
-            canvas.drawColor(OurInk.PAPER)
+            canvas.drawColor(Paper.COLOR)
             for (s in finished) renderer.draw(canvas, s, IDENTITY)
         }
     }
     private val live = InProgressStrokesView(context)
+    private val input = PenInput(live, this)
 
     init {
         addView(paper)
         addView(live)
+        live.eagerInit()
         live.addFinishedStrokesListener(this)
-        live.setOnTouchListener { v, event -> touch(v, event) }
+        live.setOnTouchListener { _, event ->
+            input.onTouch(event)
+            true
+        }
+    }
+
+    override fun onAttachedToWindow() {
+        super.onAttachedToWindow()
+        post { input.attached() }
     }
 
     override fun clear() {
+        input.reset()
+        stroke = null
+        live.cancelUnfinishedStrokes()
         finished.clear()
         paper.invalidate()
     }
@@ -61,37 +74,28 @@ class GoogleInk(context: Context) : FrameLayout(context), InkSurface, InProgress
         live.removeFinishedStrokes(strokes.keys)
     }
 
-    private fun touch(v: View, event: MotionEvent): Boolean {
-        val i = event.actionIndex
-        when (event.actionMasked) {
-            MotionEvent.ACTION_DOWN, MotionEvent.ACTION_POINTER_DOWN -> {
-                if (pen < 0 && event.getToolType(i) == MotionEvent.TOOL_TYPE_STYLUS) {
-                    v.requestUnbufferedDispatch(event)
-                    predictor.record(event)
-                    pen = event.getPointerId(i)
-                    stroke = live.startStroke(event, pen, brush)
-                }
-            }
-            MotionEvent.ACTION_MOVE -> stroke?.let {
-                predictor.record(event)
-                val ahead = if (prediction) predictor.predict() else null
-                live.addToStroke(event, pen, it, ahead)
-                ahead?.recycle()
-            }
-            MotionEvent.ACTION_UP, MotionEvent.ACTION_POINTER_UP -> {
-                if (pen >= 0 && event.getPointerId(i) == pen) {
-                    stroke?.let { live.finishStroke(event, pen, it) }
-                    pen = -1
-                    stroke = null
-                }
-            }
-            MotionEvent.ACTION_CANCEL -> {
-                stroke?.let { live.cancelStroke(it, event) }
-                pen = -1
-                stroke = null
-            }
+    override fun down(event: MotionEvent, index: Int) {
+        stroke = live.startStroke(event, event.getPointerId(index), brush)
+    }
+
+    override fun move(event: MotionEvent, index: Int) {
+        val id = stroke ?: return
+        val ahead = if (prediction) input.predict() else null
+        try {
+            live.addToStroke(event, event.getPointerId(index), id, ahead)
+        } finally {
+            ahead?.recycle()
         }
-        return true
+    }
+
+    override fun up(event: MotionEvent, index: Int) {
+        stroke?.let { live.finishStroke(event, event.getPointerId(index), it) }
+        stroke = null
+    }
+
+    override fun cancel(event: MotionEvent) {
+        stroke?.let { live.cancelStroke(it, event) }
+        stroke = null
     }
 
     private companion object {

@@ -25,6 +25,16 @@ adb install -r app\build\outputs\apk\release\app-release.apk
 
 Judge latency on the release build only: a debug build is slower.
 
+## Filming the trial
+
+- Compare our ink, `androidx.ink` and the board in Chrome, all with the default
+  2.5 px pen. The app shows the screen's rate; it must say 120 Hz.
+- Film ours and Google's twice, with prediction off and on. Off compares the
+  drawing paths. On is what the person feels, but the predictions differ: ours
+  is capped at 24 px ahead like the board's, Google's is not.
+- Chrome over USB, without opening the LAN: start a host on a scratch root, then
+  `adb reverse` its HTTP and WebSocket ports and open `http://localhost:<port>/`.
+
 ## Changing the brush
 
 `brush.js` and `ink.js` come first. Then regenerate the fixture (the command is
