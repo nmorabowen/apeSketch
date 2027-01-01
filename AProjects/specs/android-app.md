@@ -9,6 +9,34 @@ agents. Target: **Samsung Galaxy Tab S8** with S Pen (owner, 2026-12-23). It
 shipped with Android 12, above the Android 10 (API 29) the ink surface needs.
 Its screen runs at up to 120 Hz, so one frame is about 8.3 ms.
 
+## Where it stands (2027-01-01)
+
+**Paused in A0, waiting for the owner's verdict.** The trial app works on the
+tablet. Its "Smooth ink" brush is on the web board too (PR #28, open), so a
+nicer line is no longer a reason to go native: only pen-to-ink lag decides.
+
+1. **Try the web board with the real S Pen** from `feature/smooth-ink`: no jump
+   at pen up, a tap leaves a dot, no shift when zoomed in, no pause after a 5 s
+   scribble, and whether pointed ends after the partial eraser are acceptable.
+   If it feels right, merge PR #28. It was checked in headless Chromium only.
+2. **Compare lag:** does Smooth ink in the trial app follow the pen tip closer
+   than that board in Chrome?
+   - **Closer:** film both, and `androidx.ink`, at 240 fps. Record the lag here,
+     merge PR #26, choose the application id (question 2) and start A1.
+   - **Same:** record it, close the trial, and plan a wrapper of the web board.
+   - **Unsure:** film Smooth ink and Chrome only.
+3. **Whichever of #26 and #28 merges second** reconciles the brush:
+   `tests/fixtures/brush_cases.json`, `tests/js/brush_cases.mjs` and "Our ink"
+   here port the round pen from before #28.
+4. **When the trial ends, on the tablet:** uninstall `dev.apesketch.trial`, and
+   run `adb shell settings put global stay_on_while_plugged_in 0` (the trial set
+   it to 15 to keep the screen on).
+
+To run the trial: `android/README.md`. To show a PC board on the tablet over
+USB, start the host on a scratch `--root`, run `adb reverse tcp:<port>
+tcp:<port>` for both ports in its `host.json`, and open
+`http://localhost:<http_port>/` in Chrome.
+
 The phases run in order, and each stops for review on the real tablet. Ink
 comes first because the app has no reason to exist if it does not beat the
 browser. Text and shapes come last because they carry the most layout to match
