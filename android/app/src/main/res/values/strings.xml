@@ -1,0 +1,9 @@
+<?xml version="1.0" encoding="utf-8"?>
+<resources>
+    <string name="app_name">apeSketch ink trial</string>
+    <string name="ours">Our ink</string>
+    <string name="smooth">Smooth ink</string>
+    <string name="google">androidx.ink</string>
+    <string name="prediction">Prediction</string>
+    <string name="clear">Clear</string>
+</resources>
