@@ -143,6 +143,15 @@ export function answerIds(page, questionId) {
 }
 
 /**
+ * Whether a press at (x, y) with the pen tool may be a click to type an answer.
+ * Only a mouse: a stylus or finger tap is ink (the dot of an "i"). The board
+ * types on release, and draws as usual if the mouse moves first.
+ */
+export function clickMayType(page, pointerType, x, y) {
+  return pointerType === "mouse" && questionAt(page, x, y) !== null;
+}
+
+/**
  * A text box the person places with a click at (x, y): when the click is in an
  * open question's zone, the box answers that question explicitly (the click
  * decides, not the box's centre) and is narrowed to end at the zone's right

@@ -58,6 +58,16 @@ out.probe = {};
   out.probe.inZone = answers.typedAnswer(page, 200, 100, 400, 40);
   out.probe.nearEdge = answers.typedAnswer(page, 280, 100, 400, 40);
   out.probe.outside = answers.typedAnswer(page, 200, 20, 400, 40);
+  const may = (kind, x, y) => answers.clickMayType(page, kind, x, y);
+  out.probe.clicks = {
+    mouse: may("mouse", 200, 100),
+    pen: may("pen", 200, 100),
+    touch: may("touch", 200, 100),
+    band: may("mouse", 200, 20),
+  };
+  page.questions.q.status = "answered";
+  out.probe.clicks.closed = may("mouse", 200, 100);
+  page.questions.q.status = "open";
   const hit = questionMod.default.hit;
   const q = page.questions.q;
   out.probe.hits = {

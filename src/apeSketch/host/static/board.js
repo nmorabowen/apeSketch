@@ -15,7 +15,7 @@ import {
 } from "./mathclient.js";
 import { createEquationEditor } from "./equationeditor.js";
 import { equationMath } from "./kinds/equation.js";
-import { typedAnswer } from "./kinds/answers.js";
+import { clickMayType, questionAt, typedAnswer } from "./kinds/answers.js";
 import { pointInBox as pointInImage, setBox } from "./kinds/box.js";
 import Kinds from "./kinds/index.js";
 import { styleExtras } from "./kinds/linestyle.js";
@@ -281,6 +281,8 @@ import { createViewSuggestions } from "./viewsuggestions.js";
   let selectedTextId = null;
   let textGesture = null;
   let textPress = null;
+  /** The pen tool's mouse press in a question's zone: a click types there, a drag draws. */
+  let answerPress = null;
   /** @type {Set<string>} */
   const selectedIds = new Set();
   /** @type {"tap"|"rect"|"lasso"} */
@@ -358,6 +360,7 @@ import { createViewSuggestions } from "./viewsuggestions.js";
   const IMAGE_CORNER_HANDLES = new Set(["nw", "ne", "se", "sw"]);
   const LONG_PRESS_MS = 550;
   const LONG_PRESS_MOVE_PX = 10;
+  const CLICK_MOVE_PX = 3;
 
   let panMode = false;
   let spaceHeld = false;
@@ -6825,6 +6828,14 @@ import { createViewSuggestions } from "./viewsuggestions.js";
           ev.preventDefault();
           return;
         }
+        if (!top && questionAt(getPage(), p.x, p.y)) {
+          // A double tap in a question's empty zone types an answer there.
+          lastSelectPress = null;
+          if (selectDrag) selectDrag = null;
+          pendingTextEdit = { textId: placeTextAt(p.x, p.y), selectAll: true };
+          ev.preventDefault();
+          return;
+        }
       }
       // A selected table: drag a column border to resize the column (a press in a
       // cell is remembered: released without a drag, it edits the cell).
@@ -6882,6 +6893,12 @@ import { createViewSuggestions } from "./viewsuggestions.js";
     }
 
     if (tool === "pen") {
+      if (editingTextId && ev.pointerType === "mouse") {
+        // As with the text tool: a click away from the box finishes it, no more.
+        commitTextEditor();
+        ev.preventDefault();
+        return;
+      }
       const selectedImg = selectedImageId ? getImage(selectedImageId) : null;
       const selectedTxt = selectedTextId ? getText(selectedTextId) : null;
 
@@ -6990,6 +7007,12 @@ import { createViewSuggestions } from "./viewsuggestions.js";
       }
 
       const hitTextId = hitTopTextAt(p.x, p.y);
+      if (clickMayType(getPage(), ev.pointerType, p.x, p.y)) {
+        const screen = pointerScreen(ev);
+        answerPress = { textId: hitTextId, start: p, sx: screen.sx, sy: screen.sy, pointerId: ev.pointerId };
+        ev.preventDefault();
+        return;
+      }
       if (hitTextId) {
         const screen = pointerScreen(ev);
         clearImagePress();
@@ -7159,6 +7182,18 @@ import { createViewSuggestions } from "./viewsuggestions.js";
       }
     }
 
+    if (answerPress && answerPress.pointerId === ev.pointerId) {
+      const screen = pointerScreen(ev);
+      if (Math.hypot(screen.sx - answerPress.sx, screen.sy - answerPress.sy) <= CLICK_MOVE_PX) {
+        ev.preventDefault();
+        return;
+      }
+      const start = answerPress.start;
+      answerPress = null;
+      clearSelection();
+      beginStrokeAt(start);
+    }
+
     if (textCreateDrag && textCreateDrag.pointerId === ev.pointerId) {
       textCreateDrag.curX = p.x;
       textCreateDrag.curY = p.y;
@@ -7322,6 +7357,21 @@ import { createViewSuggestions } from "./viewsuggestions.js";
     // A press in a cell of the selected table, released without a drag: edit that cell.
     const tableTap = tableTool && !pendingTextEdit ? tableTool.tapped(ev.pointerId) : null;
 
+    if (answerPress && answerPress.pointerId === ev.pointerId) {
+      const press = answerPress;
+      answerPress = null;
+      try {
+        canvas.releasePointerCapture(ev.pointerId);
+      } catch (_) {}
+      if (ev.type !== "pointercancel") {
+        const textId = press.textId || placeTextAt(press.start.x, press.start.y);
+        setSelectedText(textId);
+        requestAnimationFrame(() => openTextEditor(textId, !press.textId));
+      }
+      ev.preventDefault();
+      return;
+    }
+
     if (textCreateDrag && textCreateDrag.pointerId === ev.pointerId) {
       try {
         canvas.releasePointerCapture(ev.pointerId);
@@ -7411,7 +7461,11 @@ import { createViewSuggestions } from "./viewsuggestions.js";
     if (textGesture) {
       const textId = textGesture.textId;
       const orig = textGesture.orig;
+      const box = getText(textId);
+      const clicked = textGesture.mode === "move" && ev.pointerType === "mouse" && ev.type !== "pointercancel" &&
+        box && box.answer_of && box.x === orig.x && box.y === orig.y;
       textGesture = null;
+      if (clicked) requestAnimationFrame(() => openTextEditor(textId, false));
       commitTextTransform(textId, orig);
       scheduleOverlay();
       updateCursor();

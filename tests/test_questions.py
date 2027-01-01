@@ -541,4 +541,8 @@ def test_the_board_cards_label_and_typed_answers(board: dict[str, Any]) -> None:
     assert typed_case["inZone"] == {"answer_of": "q", "width": 94}
     assert typed_case["nearEdge"] == {"answer_of": "q", "width": 40}
     assert typed_case["outside"] is None
+    # A mouse click may type with the pen tool; a stylus or finger tap stays ink.
+    assert typed_case["clicks"] == {
+        "mouse": True, "pen": False, "touch": False, "band": False, "closed": False,
+    }
     assert typed_case["hits"] == {"band": True, "zoneInside": False, "border": True}
